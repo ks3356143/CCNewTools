@@ -114,6 +114,20 @@ function onEditResult(i: number, e: Event): void {
   }
 }
 
+/** 标识类列（变量名含 Id/标识/章节号）用等宽小字——长串视觉降噪（2026-11-29 用户反馈） */
+const monoColIdx = computed(() => {
+  const t = viewSpec.value
+  if (t === null) return new Set<number>()
+  const s = new Set<number>()
+  t.vars?.forEach((v, i) => {
+    if (v === 'caseId' || v === 'itemItemId' || v === 'outlineChapter' || v === 'sysChapter' || v === 'srsChapter' || v === 'taskBookChapter' || v === 'caseChapter' || v === 'no') s.add(i)
+  })
+  return s
+})
+function isMonoCol(c: number): boolean {
+  return monoColIdx.value.has(c)
+}
+
 /** 复制表格：text/html（含 colspan/rowspan，Word 直贴成合并单元格）+ text/plain TSV 兜底 */
 async function copyTable(): Promise<void> {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -222,7 +236,7 @@ async function download(): Promise<void> {
           <tbody>
             <tr v-for="(r, i) in previewRows" :key="i">
               <template v-for="c in totalCols" :key="c">
-                <td v-if="r.span[c - 1] !== 0" :rowspan="r.span[c - 1] > 1 ? r.span[c - 1] : undefined" :class="{ num: c === 1, editable: c - 1 === editableCol }">
+                <td v-if="r.span[c - 1] !== 0" :rowspan="r.span[c - 1] > 1 ? r.span[c - 1] : undefined" :class="{ num: c === 1, editable: c - 1 === editableCol, mono: isMonoCol(c - 1) }">
                   <input
                     v-if="c - 1 === editableCol"
                     class="res-input" :value="r.cells[c - 1]"
@@ -341,7 +355,7 @@ async function download(): Promise<void> {
   padding: 8px 9px;
   border-right: 1px solid var(--cn-border);
   border-bottom: 1px solid var(--cn-border);
-  text-align: left; vertical-align: top;
+  text-align: left; vertical-align: middle;
   line-height: 1.55;
 }
 .pv-scroll th:last-child, .pv-scroll td:last-child { border-right: 0; }
@@ -361,6 +375,14 @@ async function download(): Promise<void> {
 .v-theme--dark .pv-scroll tbody tr:hover td { background: #12273c; }
 .pv-scroll td { color: var(--cn-fg-soft); }
 .pv-scroll td.num { font-family: var(--cn-font-mono); color: var(--cn-subtle); }
+/* 标识类长串：等宽小字号 + 按下划线/字符断行，不再挤成一团（2026-11-29 用户反馈） */
+.pv-scroll td.mono {
+  font-family: var(--cn-font-mono);
+  font-size: 11px;
+  color: var(--cn-subtle);
+  word-break: break-all;
+  line-height: 1.5;
+}
 .pv-empty { margin: 16px; padding: 28px 20px; font-size: 12px; }
 .res-input {
   width: 100%; padding: 4px 6px;

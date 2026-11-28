@@ -75,6 +75,7 @@ if (typeof window !== 'undefined') {
   // 验收演示数据（?demo=trace2）：注入最小示例追踪表——隐藏预览面板下无法运行切屏过渡，
   // 只能靠首帧挂载截图核对视觉；无参数时行为完全不变
   if (q.get('demo') === 'trace2') {
+    store.view = 'trace'
     store.traceType = 'spec'
     store.traceParsed = true
     store.traceScreen = 2
@@ -84,6 +85,7 @@ if (typeof window !== 'undefined') {
     store.traceStats = { items: 4, cases: 4, steps: 16 }
     store.traceSpec = {
       type: 'spec',
+      vars: ['no', 'srsChapter', 'srsName', 'outlineChapter', 'itemName', 'itemItemId', 'caseName', 'caseId', 'remark'],
       heads: [
         { group: '序号', cols: ['序号'] },
         { group: '软件需求规格说明', cols: ['章节号', '章节名称'] },
