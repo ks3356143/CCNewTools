@@ -375,6 +375,9 @@ async function download(): Promise<void> {
 .v-theme--dark .pv-scroll tbody tr:hover td { background: #12273c; }
 .pv-scroll td { color: var(--cn-fg-soft); }
 .pv-scroll td.num { font-family: var(--cn-font-mono); color: var(--cn-subtle); }
+/* 序号列收窄到 4 位数字宽（2026-11-29 用户反馈）；合并场景 rowspan 格也在首列 */
+.pv-scroll td.num, .pv-scroll tbody td:first-child { width: 44px; min-width: 44px; max-width: 44px; padding: 8px 4px; }
+.pv-scroll thead th:first-child { width: 44px; min-width: 44px; max-width: 44px; padding: 8px 4px; }
 /* 标识类长串：等宽小字号 + 按下划线/字符断行，不再挤成一团（2026-11-29 用户反馈） */
 .pv-scroll td.mono {
   font-family: var(--cn-font-mono);

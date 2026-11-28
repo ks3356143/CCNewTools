@@ -191,10 +191,10 @@ function issueCounts(): string {
       <p>选择追踪类型，导入对应文档，自动生成追踪表，复制贴入你的文档。</p>
     </div>
 
-    <!-- 四 tab -->
+    <!-- 四 tab：卡片式（图标+名称+去向文档，选中描边浮起，2026-11-29 用户反馈"炫酷明显"） -->
     <div class="tabs" role="tablist">
       <button
-        v-for="t in TRACE_TABS" :key="t.key"
+        v-for="(t, ti) in TRACE_TABS" :key="t.key"
         type="button" role="tab"
         class="tab" :class="{ on: store.traceType === t.key }"
         :aria-selected="store.traceType === t.key"
@@ -202,7 +202,12 @@ function issueCounts(): string {
         @keydown.left.prevent="moveTab(-1)" @keydown.right.prevent="moveTab(1)"
         @click="setTraceType(t.key as TraceType)"
       >
-        {{ t.label }}
+        <span class="tab-no">{{ ti + 1 }}</span>
+        <span class="tab-main">
+          <span class="tab-label">{{ t.label }}</span>
+          <span class="tab-doc">{{ t.doc }}</span>
+        </span>
+        <v-icon size="15" class="tab-check">mdi-check-circle</v-icon>
       </button>
     </div>
     <!-- tab 内容整体过渡（切换类型时淡入淡出，与工具一屏切换同风格） -->
@@ -344,24 +349,37 @@ function issueCounts(): string {
 .hero h1 { margin: 0; font-family: var(--cn-font-display); font-size: 24px; font-weight: 650; letter-spacing: -0.025em; color: var(--cn-fg); }
 .hero p { margin: 7px 0 0; color: var(--cn-muted); font-size: 12px; line-height: 1.7; }
 
-/* ---- 四类追踪 tab：下划线式（设计稿 track-tabs） ---- */
+/* ---- 四类追踪 tab：卡片式（2026-11-29 用户反馈"炫酷明显"） ---- */
 .tabs {
-  display: flex; align-items: center; gap: 0;
-  border-bottom: 1px solid var(--cn-border);
-  margin-top: 4px;
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
+  margin-top: 14px;
 }
 .tab {
-  position: relative; min-height: 40px; padding: 0 16px;
-  border: 0; background: transparent; cursor: pointer;
-  color: var(--cn-muted); font-size: 12.5px;
-  transition: color var(--cn-dur-2) var(--cn-ease-out), background var(--cn-dur-2) var(--cn-ease-out);
+  position: relative; display: flex; align-items: center; gap: 9px;
+  min-height: 56px; padding: 9px 12px;
+  border: 1px solid var(--cn-border); border-radius: var(--cn-r-2);
+  background: var(--cn-surface); cursor: pointer;
+  color: var(--cn-muted); text-align: left;
+  transition: border-color var(--cn-dur-2) var(--cn-ease-out), box-shadow var(--cn-dur-2) var(--cn-ease-out), background var(--cn-dur-2) var(--cn-ease-out);
 }
-.tab:hover { color: var(--cn-fg); background: var(--cn-surface-soft); }
-.tab.on { color: var(--cn-accent); font-weight: 650; }
-.tab.on::after {
-  content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px;
-  height: 2px; background: var(--cn-accent);
+.tab:hover { border-color: var(--cn-accent-line); box-shadow: var(--cn-shadow-1); }
+.tab.on {
+  border-color: var(--cn-accent); background: var(--cn-accent-soft);
+  box-shadow: 0 0 0 1px var(--cn-accent), var(--cn-shadow-1);
 }
+.tab-no {
+  flex: none; width: 22px; height: 22px; border-radius: var(--cn-r-1);
+  display: grid; place-items: center;
+  background: var(--cn-surface-soft); color: var(--cn-subtle);
+  font-family: var(--cn-font-mono); font-size: 11px; font-weight: 650;
+  transition: background var(--cn-dur-2) var(--cn-ease-out), color var(--cn-dur-2) var(--cn-ease-out);
+}
+.tab.on .tab-no { background: var(--cn-accent); color: #fff; }
+.tab-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.tab-label { font-size: 13px; font-weight: 650; color: var(--cn-fg); line-height: 1.3; }
+.tab-doc { font-size: 10.5px; color: var(--cn-subtle); font-family: var(--cn-font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tab-check { position: absolute; top: 7px; right: 8px; color: var(--cn-accent); opacity: 0; transform: scale(0.6); transition: opacity var(--cn-dur-2) var(--cn-ease-out), transform var(--cn-dur-2) var(--cn-ease-out); }
+.tab.on .tab-check { opacity: 1; transform: scale(1); }
 .tab-hint { text-align: left; font-size: 11px; margin: 10px 2px 14px; color: var(--cn-subtle); }
 
 /* ---- 大纲配对区 ---- */
