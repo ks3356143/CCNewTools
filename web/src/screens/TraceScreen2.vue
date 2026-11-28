@@ -29,9 +29,9 @@ const headTop = computed(() => (spec.value ? headRowsOf(spec.value.heads)[0] : [
 const headSub = computed(() => (spec.value ? headRowsOf(spec.value.heads)[1] : []))
 const totalCols = computed(() => spec.value?.heads.reduce((a, g) => a + g.cols.length, 0) ?? 0)
 
-// —— 列设置抽屉 ——
+// —— 列设置抽屉（2026-11-29 重构：全列常驻，取消勾选=灰显原地保留不再消失） ——
 const colDrawer = ref(false)
-/** 全量叶子列（配置清单的候选；label = 组名·子列名） */
+/** 全量叶子列（label = 组名·子列名） */
 const allCols = computed(() => {
   const t = fullSpec.value
   if (t === null) return []
@@ -42,25 +42,41 @@ const allCols = computed(() => {
   }
   return vars.map((v, i) => ({ v, label: labels[i] ?? v }))
 })
-/** 抽屉工作副本（打开时从 store 拷贝；确定时写回） */
-const draftCols = ref<string[]>([])
+/** 抽屉工作副本 = 全量列的启用序（未勾选的列也占位，位置=显示序；勾选集 = 顺序表头） */
+const draftOrder = ref<string[]>([])
+const draftOff = ref<Set<string>>(new Set())
 function openDrawer(): void {
   const t = fullSpec.value
   const vars = t ? (t.vars ?? t.heads.flatMap(g => g.cols)) : []
-  draftCols.value = store.traceCols ? [...store.traceCols] : [...vars]
+  if (store.traceCols !== null) {
+    // 已有配置：配置序在前（=显示序），未勾选的列按全量序接在后（灰显区）
+    const off = vars.filter(v => !store.traceCols.includes(v))
+    draftOrder.value = [...store.traceCols, ...off]
+    draftOff.value = new Set(off)
+  } else {
+    draftOrder.value = [...vars]
+    draftOff.value = new Set()
+  }
   colDrawer.value = true
 }
 function moveCol(i: number, dir: -1 | 1): void {
   const j = i + dir
-  if (j < 0 || j >= draftCols.value.length) return
-  const a = draftCols.value
+  if (j < 0 || j >= draftOrder.value.length) return
+  const a = draftOrder.value
+  if (draftOff.value.has(a[i]) && draftOff.value.has(a[j])) return // 灰显区内部顺序无意义
   ;[a[i], a[j]] = [a[j], a[i]]
 }
 function toggleCol(v: string): void {
-  const a = draftCols.value
-  const at = a.indexOf(v)
-  if (at >= 0) a.splice(at, 1)
-  else a.push(v)
+  const off = new Set(draftOff.value)
+  if (off.has(v)) {
+    // 勾回：仅在灰显区中它前面还有灰显列时后移到灰显区首（保持显示区纯勾选序）
+    off.delete(v)
+  } else {
+    // 取消：原地灰显（位置不动，用户还能移回来）
+    if (draftOrder.value.filter(x => !off.has(x)).length <= 1) return // 至少留一列
+    off.add(v)
+  }
+  draftOff.value = off
 }
 function resetCols(): void {
   saveTraceCols(null)
@@ -68,18 +84,19 @@ function resetCols(): void {
   showToast('已恢复默认列')
 }
 function applyCols(): void {
-  if (draftCols.value.length === 0) {
+  const keep = draftOrder.value.filter(v => !draftOff.value.has(v))
+  if (keep.length === 0) {
     showToast('至少保留一列')
     return
   }
-  saveTraceCols([...draftCols.value])
+  saveTraceCols(keep)
   colDrawer.value = false
   showToast('列配置已应用（复制/下载同步生效）')
 }
-/** 抽屉条目显示序：按 draftCols（已含顺序） */
+/** 抽屉条目 = 全量列按 draftOrder（勾选+灰显同列展示） */
 const draftEntries = computed(() => {
   const all = allCols.value
-  return draftCols.value.map(v => all.find(e => e.v === v) ?? { v, label: v })
+  return draftOrder.value.map(v => ({ v, label: (all.find(e => e.v === v) ?? { label: v }).label, on: !draftOff.value.has(v) }))
 })
 
 /** 预览行上限（复制/下载不受此限）；截断处的合并块 rowspan 收缩到边界，不出"悬空合并" */
@@ -258,12 +275,12 @@ async function download(): Promise<void> {
         <span>列设置</span>
         <v-btn icon="mdi-close" size="small" variant="text" @click="colDrawer = false" />
       </div>
-      <div class="cd-tip">勾选要显示的列，箭头调整顺序；对复制与下载文档同样生效。</div>
-      <div class="cd-list">
-        <div v-for="(e, i) in draftEntries" :key="e.v" class="cd-row">
+      <div class="cd-tip">勾选=显示，取消=该行灰显保留（随时可勾回）；箭头调顺序，对复制与下载文档同样生效。</div>
+      <TransitionGroup name="cdlist" tag="div" class="cd-list">
+        <div v-for="(e, i) in draftEntries" :key="e.v" class="cd-row" :class="{ off: !e.on }">
           <v-checkbox
             density="compact" hide-details
-            :model-value="draftCols.includes(e.v)"
+            :model-value="e.on"
             @update:model-value="toggleCol(e.v)"
           />
           <span class="cd-label" :title="e.label">{{ e.label }}</span>
@@ -272,7 +289,7 @@ async function download(): Promise<void> {
             <v-btn icon="mdi-arrow-down" size="x-small" variant="text" :disabled="i === draftEntries.length - 1" @click="moveCol(i, 1)" />
           </span>
         </div>
-      </div>
+      </TransitionGroup>
       <div class="cd-acts">
         <v-btn variant="text" @click="resetCols">恢复默认</v-btn>
         <v-btn color="primary" rounded="pill" @click="applyCols">应用</v-btn>
@@ -358,6 +375,9 @@ async function download(): Promise<void> {
   text-align: left; vertical-align: middle;
   line-height: 1.55;
 }
+/* 表头文字水平居中；序号列数据格水平居中（2026-11-29 用户反馈） */
+.pv-scroll thead th { text-align: center; }
+.pv-scroll td.num, .pv-scroll tbody td:first-child { text-align: center; }
 .pv-scroll th:last-child, .pv-scroll td:last-child { border-right: 0; }
 .pv-scroll thead th {
   position: sticky; top: 0; z-index: 2;
@@ -449,4 +469,13 @@ async function download(): Promise<void> {
   display: flex; justify-content: flex-end; gap: 10px;
   padding: 12px 16px; border-top: 1px solid var(--cn-border);
 }
+.cd-row.off .cd-label { color: var(--cn-subtle); text-decoration: line-through; opacity: 0.55; }
+.cd-row.off :deep(.v-checkbox .v-selection-control) { opacity: 0.55; }
+/* 行重排 FLIP 动效（TransitionGroup move）+ 勾选状态过渡 */
+.cdlist-move { transition: transform 0.24s cubic-bezier(0.2, 0, 0, 1); }
+.cdlist-leave-active { display: none; }
+.cdlist-enter-active { transition: opacity 0.18s var(--cn-ease-out); }
+.cdlist-enter-from { opacity: 0; }
+.cd-row { transition: background var(--cn-dur-1) var(--cn-ease-out); }
+.cd-row.off { background: var(--cn-surface-soft); border-radius: var(--cn-r-1); }
 </style>
