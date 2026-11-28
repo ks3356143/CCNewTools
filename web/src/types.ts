@@ -22,6 +22,16 @@ export interface ParseResponse {
 }
 
 /** 项目元信息（GET /api/projects 返回的每一行，见 SRS/设计/09-本地数据管理.md） */
+/** 同名项目去重（updatedAt 最新者胜）——最近列表不再堆同一文件的多轮版本（2026-11-29 用户反馈） */
+export function dedupeByName(list: ProjectMeta[]): ProjectMeta[] {
+  const best = new Map<string, ProjectMeta>()
+  for (const p of list) {
+    const prev = best.get(p.name)
+    if (prev === undefined || prev.updatedAt < p.updatedAt) best.set(p.name, p)
+  }
+  return [...best.values()].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+}
+
 export interface ProjectMeta {
   id: string
   name: string

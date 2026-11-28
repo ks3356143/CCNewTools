@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, useTemplateRef, onMounted } from 'vue'
 import { store, loadProjects, showToast } from '../store.ts'
-import { reportGenerate, downloadBase64, type ReportGenerateResponse } from '../api.ts'
-import type { ProjectMeta } from '../types.ts'
+import { reportGenerate, downloadBase64, deleteProject, type ReportGenerateResponse } from '../api.ts'
+import { dedupeByName, type ProjectMeta } from '../types.ts'
 
 /** 工具四（F14 报告统计与需求符合性）第一版：单屏选输入 → 生成表38 需求符合性对照。
  *  v1 范围（用户拍板"重点是需求符合性，先做一版"）：只生成表38，其余批注位置保留原文。 */
@@ -17,15 +17,37 @@ const alignFileName = ref('')
 let outlineFileRef: File | null = null
 const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
 const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
-const outlineProjects = computed(() => store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline'))
+const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline')))
 
 /** 首轮测试记录：项目库或新上传 */
 const recordPick = ref<ProjectMeta | null>(null)
+// 项目删除（两击确认，2026-11-29 用户反馈"支持删除"——大纲/记录列表同款）
+const delArmed = ref<string | null>(null)
+let delTimer: ReturnType<typeof setTimeout> | undefined
+async function removeOne(p: ProjectMeta): Promise<void> {
+  if (delArmed.value !== p.id) {
+    delArmed.value = p.id
+    clearTimeout(delTimer)
+    delTimer = setTimeout(() => (delArmed.value = null), 3000)
+    return
+  }
+  clearTimeout(delTimer)
+  delArmed.value = null
+  const ok = await deleteProject(p.id).catch(() => false)
+  if (!ok) {
+    showToast('删除失败')
+    return
+  }
+  if (alignProject.value?.id === p.id) alignProject.value = null
+  if (recordPick.value?.id === p.id) recordPick.value = null
+  showToast('已删除项目')
+  await loadProjects()
+}
 const recordFileName = ref('')
 let recordFileRef: File | null = null
 const recordReady = computed(() => recordPick.value !== null || recordFileName.value !== '')
 const recordLabel = computed(() => recordPick.value?.name ?? recordFileName.value)
-const recordProjects = computed(() => store.projects.filter(p => p.sourceType === 'record'))
+const recordProjects = computed(() => dedupeByName(store.projects.filter(p => p.sourceType === 'record')))
 
 /** 回归测试记录（可选）：仅现场上传，每次生成现传 */
 const regFileName = ref('')
@@ -193,6 +215,13 @@ onMounted(() => {
           <v-icon size="14">{{ alignProject?.id === p.id ? 'mdi-check-circle' : 'mdi-folder-text-outline' }}</v-icon>
           <span class="chip-name">{{ stripDocx(p.name) }}</span>
           <span class="chip-tag">大纲</span>
+          <span
+            class="chip-x" :class="{ armed: delArmed === p.id }"
+            :title="delArmed === p.id ? '再点一次确认删除' : '删除该大纲项目'"
+            @click.stop="removeOne(p)"
+          >
+            <v-icon size="12">{{ delArmed === p.id ? 'mdi-alert' : 'mdi-close' }}</v-icon>
+          </span>
         </button>
       </div>
     </div>
@@ -225,9 +254,14 @@ onMounted(() => {
             <div class="r-name">{{ stripDocx(p.name) }}</div>
             <div class="r-meta"><span>{{ fmtTime(p.updatedAt) }}</span><span v-if="p.stats"> · {{ p.stats.cases }} 例</span></div>
           </div>
-          <v-btn size="small" :variant="recordPick?.id === p.id ? 'flat' : 'tonal'" color="primary" @click="pickRecord(p)">
-            {{ recordPick?.id === p.id ? '已选择' : '选择' }}
-          </v-btn>
+          <div class="r-acts">
+            <v-btn size="small" :variant="recordPick?.id === p.id ? 'flat' : 'tonal'" color="primary" @click="pickRecord(p)">
+              {{ recordPick?.id === p.id ? '已选择' : '选择' }}
+            </v-btn>
+            <v-btn size="small" :variant="delArmed === p.id ? 'flat' : 'text'" color="error" @click="removeOne(p)">
+              {{ delArmed === p.id ? '确认删除' : '删除' }}
+            </v-btn>
+          </div>
         </div>
       </div>
     </div>
@@ -439,4 +473,14 @@ onMounted(() => {
 @media (prefers-reduced-motion: reduce) {
   .hero { animation: none; }
 }
+
+.chip-x {
+  display: inline-grid; place-items: center;
+  width: 16px; height: 16px; margin-left: 2px; margin-right: -2px;
+  border-radius: var(--cn-r-1); color: var(--cn-subtle);
+  transition: color var(--cn-dur-1) var(--cn-ease-out), background var(--cn-dur-1) var(--cn-ease-out);
+}
+.chip-x:hover { color: var(--cn-danger); background: var(--cn-surface-soft); }
+.chip-x.armed { color: #fff; background: var(--cn-danger); }
+.r-acts { display: flex; align-items: center; gap: 4px; flex: none; }
 </style>

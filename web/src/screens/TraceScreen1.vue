@@ -2,7 +2,7 @@
 import { ref, computed, useTemplateRef, onMounted, watch, nextTick } from 'vue'
 import { store, TRACE_TABS, traceNeedsOutline, setTraceType, doTraceParse, loadProjects, openTraceProject, showToast } from '../store.ts'
 import { deleteProject } from '../api.ts'
-import type { ProjectMeta, TraceType } from '../types.ts'
+import { dedupeByName, type ProjectMeta, type TraceType } from '../types.ts'
 
 // 四 tab 追踪（12-追踪文档工具 v2）：主文档上传 + report/returnSpec 的大纲配对 + 按类型过滤的最近项目
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
@@ -33,9 +33,9 @@ const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.valu
 const wantType = computed<'outline' | 'record' | 'returnSpec'>(() =>
   store.traceType === 'report' ? 'record' : store.traceType === 'returnSpec' ? 'returnSpec' : 'outline'
 )
-const visibleProjects = computed(() => store.projects.filter(p => (p.sourceType ?? 'outline') === wantType.value))
+const visibleProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === wantType.value)))
 /** 大纲配对候选 = 全部大纲项目 */
-const outlineProjects = computed(() => store.projects.filter(p => { const st = p.sourceType ?? 'outline'; return st === 'outline' || st === 'spec' }))
+const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => { const st = p.sourceType ?? 'outline'; return st === 'outline' || st === 'spec' })))
 
 function pick(): void {
   if (phase.value === 'idle') fileInput.value?.click()
@@ -64,6 +64,29 @@ function onOutlineFile(e: Event): void {
 function chooseAlign(p: ProjectMeta): void {
   alignFileName.value = ''
   alignProject.value = p
+}
+/** 配对候选列表的项目删除（两击确认；2026-11-29 用户反馈） */
+async function removeAlignOne(p: ProjectMeta): Promise<void> {
+  const key = 'a:' + p.id
+  if (delArmed.value !== key) {
+    delArmed.value = key
+    clearTimeout(confirmTimer)
+    confirmTimer = setTimeout(() => (delArmed.value = null), 3000)
+    return
+  }
+  clearTimeout(confirmTimer)
+  delArmed.value = null
+  const ok = await deleteProject(p.id).catch(() => false)
+  if (!ok) {
+    showToast('删除失败')
+    return
+  }
+  if (alignProject.value?.id === p.id) {
+    alignProject.value = null
+    alignFileName.value = ''
+  }
+  showToast('已删除项目')
+  await loadProjects()
 }
 
 async function startParse(f: File): Promise<void> {
@@ -238,14 +261,22 @@ function issueCounts(): string {
         </v-btn>
       </div>
       <div v-if="outlineProjects.length > 0" class="a-list">
-        <button
+        <div
           v-for="p in outlineProjects.slice(0, 4)" :key="p.id"
-          type="button" class="a-item" :class="{ on: alignProject?.id === p.id }"
-          @click="chooseAlign(p)"
+          class="a-item" :class="{ on: alignProject?.id === p.id }"
         >
-          <v-icon size="14">{{ alignProject?.id === p.id ? 'mdi-check-circle' : 'mdi-folder-text-outline' }}</v-icon>
-          <span class="a-item-name">{{ stripDocx(p.name) }}</span><span class="a-item-tag" :class="{ isSpec: (p.sourceType ?? 'outline') === 'spec' }">{{ (p.sourceType ?? 'outline') === 'spec' ? '说明' : '大纲' }}</span>
-        </button>
+          <button type="button" class="a-pick" @click="chooseAlign(p)">
+            <v-icon size="14">{{ alignProject?.id === p.id ? 'mdi-check-circle' : 'mdi-folder-text-outline' }}</v-icon>
+            <span class="a-item-name">{{ stripDocx(p.name) }}</span><span class="a-item-tag" :class="{ isSpec: (p.sourceType ?? 'outline') === 'spec' }">{{ (p.sourceType ?? 'outline') === 'spec' ? '说明' : '大纲' }}</span>
+          </button>
+          <button
+            type="button" class="a-x" :class="{ armed: delArmed === 'a:' + p.id }"
+            :title="delArmed === 'a:' + p.id ? '再点一次确认删除' : '删除该项目'"
+            @click.stop="removeAlignOne(p)"
+          >
+            <v-icon size="12">{{ delArmed === 'a:' + p.id ? 'mdi-alert' : 'mdi-close' }}</v-icon>
+          </button>
+        </div>
       </div>
     </div>
     <input ref="outlineInput" id="trace-outline" type="file" accept=".docx" hidden @change="onOutlineFile" />
@@ -406,6 +437,16 @@ function issueCounts(): string {
 }
 .a-item:hover { border-color: var(--cn-accent-line); color: var(--cn-fg); }
 .a-item.on { border-color: var(--cn-accent); color: var(--cn-accent); background: var(--cn-surface); }
+.a-pick { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; background: transparent; border: 0; padding: 0; cursor: pointer; color: inherit; font-size: inherit; }
+.a-x {
+  display: inline-grid; place-items: center; flex: none;
+  width: 18px; height: 18px; margin-left: 2px;
+  border: 0; border-radius: var(--cn-r-1); background: transparent;
+  color: var(--cn-subtle); cursor: pointer;
+  transition: color var(--cn-dur-1) var(--cn-ease-out), background var(--cn-dur-1) var(--cn-ease-out);
+}
+.a-x:hover { color: var(--cn-danger); background: var(--cn-surface-soft); }
+.a-x.armed { color: #fff; background: var(--cn-danger); }
 .a-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-item-tag {
   flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1);

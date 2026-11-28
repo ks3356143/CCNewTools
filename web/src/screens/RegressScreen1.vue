@@ -3,7 +3,7 @@ import { ref, computed, useTemplateRef, onMounted } from 'vue'
 import { store, doRegressParse, loadProjects, showToast, clearRegressDraft } from '../store.ts'
 import { loadSettings, deleteProject } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
-import type { ProjectMeta } from '../types.ts'
+import { dedupeByName, type ProjectMeta } from '../types.ts'
 
 // 回归测试说明 第 1 步（F11/13）：配对大纲 + 上传测试记录（或从最近记录项目打开）
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
@@ -21,8 +21,8 @@ let outlineFileRef: File | null = null
 
 const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
 const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
-const outlineProjects = computed(() => store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline'))
-const recordProjects = computed(() => store.projects.filter(p => p.sourceType === 'record'))
+const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline')))
+const recordProjects = computed(() => dedupeByName(store.projects.filter(p => p.sourceType === 'record')))
 const parsed = computed(() => store.regressDraft !== null)
 
 /** 必填测试信息（2026-11-22 用户拍板"没填不能进下一步"）：人员 + 时间范围（工具按范围在用例间自动铺开测试时间） */
