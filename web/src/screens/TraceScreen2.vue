@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { store, doTraceGenerate, saveTraceCols, showToast } from '../store.ts'
 import { downloadBase64 } from '../api.ts'
 import { headRowsOf, applyTraceCols } from '../../../src/core/trace/table.ts'
@@ -91,18 +91,28 @@ const draftEntries = computed(() => {
   return draftOrder.value.map(v => ({ v, label: (all.find(e => e.v === v) ?? { label: v }).label, on: !draftOff.value.has(v) }))
 })
 
-/** 预览行上限（复制/下载不受此限）；截断处的合并块 rowspan 收缩到边界，不出"悬空合并" */
-const PREVIEW_LIMIT = 200
+/** 预览分页（200/页，复制/下载不受此限）；页边界的合并块独立成格显示本行值，不出"悬空合并" */
+const PAGE_SIZE = 200
+const page = ref(0)
+const pageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / PAGE_SIZE)))
 const previewRows = computed<TraceRowVM[]>(() => {
   const all = rows.value
-  if (all.length <= PREVIEW_LIMIT) return all
-  return all.slice(0, PREVIEW_LIMIT).map(r => ({
+  const at = page.value * PAGE_SIZE
+  const seg = all.slice(at, at + PAGE_SIZE).map(r => ({
     cells: r.cells,
-    span: r.span.map(s => s)
-  })).map((r, i) => {
-    r.span = r.span.map(s => (s > 1 && i + s > PREVIEW_LIMIT ? PREVIEW_LIMIT - i : s))
-    return r
-  })
+    span: r.span.map(x => x)
+  }))
+  for (let i = 0; i < seg.length; i++) {
+    for (let c = 0; c < seg[i].span.length; c++) {
+      if (seg[i].span[c] !== 0) continue
+      let head = false
+      for (let k = i - 1; k >= 0; k--) {
+        if (seg[k].span[c] > 0) { head = seg[k].span[c] > i - k; break }
+      }
+      if (!head) seg[i].span[c] = 1
+    }
+  }
+  return seg
 })
 
 onMounted(() => {
@@ -146,7 +156,16 @@ function locate(dir: 1 | -1 = 1): void {
     const i = (start + n) % all.length
     if (all[i].cells.some(c => c.toUpperCase().includes(q))) {
       hitRow.value = i
-      document.querySelectorAll('.pv-scroll tbody tr')[i]?.scrollIntoView({ block: 'center' })
+      // 命中行不在当前页 → 切页后再滚动定位
+      const pg = Math.floor(i / PAGE_SIZE)
+      if (pg !== page.value) {
+        page.value = pg
+        void nextTick(() => {
+          document.querySelectorAll('.pv-scroll tbody tr')[i - pg * PAGE_SIZE]?.scrollIntoView({ block: 'center' })
+        })
+      } else {
+        document.querySelectorAll('.pv-scroll tbody tr')[i - pg * PAGE_SIZE]?.scrollIntoView({ block: 'center' })
+      }
       return
     }
   }
@@ -156,6 +175,12 @@ function clearSearch(): void {
   searchQ.value = ''
   hitRow.value = -1
 }
+
+/** 换数据源（重新解析/打开项目/切 tab）→ 回第 1 页并清高亮 */
+watch(() => store.traceSpec, () => {
+  page.value = 0
+  hitRow.value = -1
+})
 
 // —— 未对上清单复制（落空告警的落地动作：一键带走人工补齐） ——
 const missIssues = computed(() => store.traceIssues.filter(i => i.code === 'TRACE_ALIGN_MISS'))
@@ -278,8 +303,8 @@ async function download(): Promise<void> {
     <div class="pv-card glass" :aria-busy="store.traceGenerating">
       <div class="pv-head">
         <span>表格预览</span>
-        <span v-if="rows.length > PREVIEW_LIMIT" class="pv-note">仅显示前 {{ PREVIEW_LIMIT }} 行，完整内容以下载文档与复制为准</span>
-        <span v-else-if="rows.length === 0" class="pv-note warn">没有可生成的行</span>
+        <span v-if="rows.length === 0" class="pv-note warn">没有可生成的行</span>
+        <span v-else-if="pageCount > 1" class="pv-note">共 {{ rows.length }} 行，仅预览不完整内容，以下载文档与复制为准</span>
         <span class="pv-ops">
           <span v-if="missIssues.length > 0" class="pv-miss">
             <v-icon size="13" color="warning">mdi-alert-outline</v-icon>{{ missIssues.length }} 条未对上
@@ -302,7 +327,7 @@ async function download(): Promise<void> {
             <tr v-if="headSub.length > 0"><th v-for="(h, i) in headSub" :key="'s' + i" :style="{ top: theadSubTop + 'px' }">{{ h.text }}</th></tr>
           </thead>
           <tbody>
-            <tr v-for="(r, i) in previewRows" :key="i" :class="{ hit: i === hitRow }">
+            <tr v-for="(r, i) in previewRows" :key="page * PAGE_SIZE + i" :class="{ hit: page * PAGE_SIZE + i === hitRow }">
               <template v-for="c in totalCols" :key="c">
                 <td v-if="r.span[c - 1] !== 0" :rowspan="r.span[c - 1] > 1 ? r.span[c - 1] : undefined" :class="{ num: c === 1, editable: editableCols.has(c - 1), mono: isMonoCol(c - 1) }">
                   <input
@@ -317,6 +342,11 @@ async function download(): Promise<void> {
           </tbody>
         </table>
         <div v-if="rows.length === 0" class="pv-empty u-empty">暂无可显示的追踪表行</div>
+      </div>
+      <div v-if="pageCount > 1" class="pv-pager">
+        <v-btn size="x-small" variant="tonal" rounded="pill" icon="mdi-chevron-left" :disabled="page === 0" @click="page--" />
+        <span class="pg-info">第 <b>{{ page + 1 }}</b> / {{ pageCount }} 页 · 每页 {{ PAGE_SIZE }} 行</span>
+        <v-btn size="x-small" variant="tonal" rounded="pill" icon="mdi-chevron-right" :disabled="page >= pageCount - 1" @click="page++" />
       </div>
     </div>
 
@@ -427,6 +457,15 @@ async function download(): Promise<void> {
 /* 搜索命中行高亮（定位后短暂驻留，改输入再定位即清） */
 .pv-scroll tbody tr.hit td { background: #fdf3d8 !important; }
 .v-theme--dark .pv-scroll tbody tr.hit td { background: #3a2f14 !important; }
+/* 翻页条 */
+.pv-pager {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 9px 0 11px;
+  border-top: 1px solid var(--cn-border);
+  background: var(--cn-surface-soft);
+}
+.pg-info { font-size: 11.5px; color: var(--cn-muted); }
+.pg-info b { color: var(--cn-accent); font-family: var(--cn-font-mono); }
 
 .pv-scroll { max-height: 60vh; overflow: auto; background: var(--cn-surface); }
 .pv-scroll table {
