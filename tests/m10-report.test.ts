@@ -99,11 +99,11 @@ function parseFixtures(): { outline: ReturnType<typeof extractOutline>; first: R
 }
 
 describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
-  test('列4 规则：通过=记录用例文字（无图）；不通过=经过测试符合要求；未测试', () => {
+  test('列4 规则：通过=简单证明文字（测了几步+符合要求）；不通过=经过测试符合要求；未测试', () => {
     const { outline, first, reg } = parseFixtures()
     const data = buildConfData(outline, first, reg, PARAMS)
     expect(data.rows.map(r => r.result)).toEqual([
-      '期望文字甲',
+      '执行测试步骤 1 步，测试结果与预期一致，符合要求',  // 项甲：1 用例 1 步全过
       '经过测试符合要求',   // 项乙：首轮不通过 → 拍板不写未通过
       '经过测试符合要求',   // 项丙：首轮不通过且回归仍未过 → 同上（回归未过出告警）
       '未测试'
@@ -129,7 +129,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
   test('未上传回归记录：不通过项照写「经过测试符合要求」+ 告警提示尽量上传回归记录', () => {
     const { outline, first } = parseFixtures()
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['期望文字甲', '经过测试符合要求', '经过测试符合要求', '未测试'])
+    expect(data.rows.map(r => r.result)).toEqual(['执行测试步骤 1 步，测试结果与预期一致，符合要求', '经过测试符合要求', '经过测试符合要求', '未测试'])
     expect(data.stats.firstFail).toBe(2)
     expect(data.stats.regLeft).toBe(2)
     const warn = data.issues.find(i => i.code === 'REPORT_REG_MISSING')
@@ -186,7 +186,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['未测试', '期望文字乙'])
+    expect(data.rows.map(r => r.result)).toEqual(['未测试', '执行测试步骤 1 步，测试结果与预期一致，符合要求'])
     expect(data.stats.untested).toBe(1)
     expect(data.stats.firstPass).toBe(1)
   })
@@ -211,7 +211,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
     // 记录结果重定位到「关键词检索」；凭据检索不再错收别人的结果
-    expect(data.rows.map(r => r.result)).toEqual(['未测试', '期望文字关键词'])
+    expect(data.rows.map(r => r.result)).toEqual(['未测试', '执行测试步骤 1 步，测试结果与预期一致，符合要求'])
     expect(data.stats.untested).toBe(1)
     expect(data.stats.firstPass).toBe(1)
     const w = data.issues.find(i => i.code === 'REPORT_MATCH_BY_NAME')
@@ -235,7 +235,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['期望文字甲'])
+    expect(data.rows.map(r => r.result)).toEqual(['执行测试步骤 1 步，测试结果与预期一致，符合要求'])
     expect(data.stats.untested).toBe(0)
   })
 
@@ -258,7 +258,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['期望文字X', '未测试'])
+    expect(data.rows.map(r => r.result)).toEqual(['执行测试步骤 1 步，测试结果与预期一致，符合要求', '未测试'])
     const w = data.issues.find(i => i.code === 'REPORT_DUP_CASEID')
     expect(w !== undefined && w.message.includes('2 行') && w.message.includes('项甲') && w.message.includes('未测试')).toBe(true)
   })
@@ -282,7 +282,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
     // 段级对齐前 matchRow 落空 → 该项凭空「未测试」；现在按用例名落到检索正常这例，项级结果取记录期望文字
-    expect(data.rows.map(r => r.result)).toEqual(['期望文字检索'])
+    expect(data.rows.map(r => r.result)).toEqual(['执行测试步骤 1 步，测试结果与预期一致，符合要求'])
     expect(data.stats.untested).toBe(0)
     expect(data.stats.firstPass).toBe(1)
   })
@@ -395,7 +395,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
         recordTable('YL_B_001', '用例乙', 'XQ_B', ['通过'], '期望文字乙')
       ]
     }), new IssueCollector())
-    const smart = buildConfData(outline, first, [], PARAMS)
+    const smart = buildConfData(outline, first, [], PARAMS, 'smart')
     expect(smart.rows[0].metric).toBe('该功能用于核验甲能力。')
     expect(smart.rows[1].metric).toBe('乙功能概述如下。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
     expect(smart.issues.some(i => i.code === 'REPORT_DESC_LONG' && i.message.includes('智能精简'))).toBe(true)
@@ -439,7 +439,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
         recordTable('YL_C_001', '用例丙', 'XQ_C', ['通过'], '期望文字丙')
       ]
     }), new IssueCollector())
-    const data = buildConfData(outline, first, [], PARAMS)
+    const data = buildConfData(outline, first, [], PARAMS, 'smart')
     // 项甲：段头截断 + 过程句剔除，只剩能力句
     expect(data.rows[0].metric).toBe('能将给定二进制函数中的变量恢复为有明确含义的名称。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
     // 项乙：无段头「流程从…开讲」也算流程段，只留需求句
@@ -485,7 +485,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
         recordTable('YL_E_001', '用例戊', 'XQ_E', ['通过'], '期望文字戊')
       ]
     }), new IssueCollector())
-    const data = buildConfData(outline, first, [], PARAMS)
+    const data = buildConfData(outline, first, [], PARAMS, 'smart')
     // 项甲：图题句「主要流程如下图所示：」即流程起点——表38 无图，指图句不悬空留在正文
     expect(data.rows[0].metric).toBe('问答引擎子功能负责接收用户问题并生成精准答案。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
     // 项乙：句号式指针句「…工作流程如图所示。」也是流程起点
@@ -519,15 +519,25 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
     expect(data.rows[0].metric).toBe('系统界面如图3-1所示，支持甲功能。')
-    expect(data.rows[0].result).toBe('实测界面见图5-2')
+    // 列4 短文案后记录期望结果文字不再进表 → 图片引用告警只剩需求侧（FIG_RESULT 已删）
+    expect(data.rows[0].result).toContain('执行测试步骤 1 步')
     const figreq = data.issues.find(i => i.code === 'REPORT_FIG_REQ')
     expect(figreq !== undefined && (figreq.context ?? '').includes('项甲')).toBe(true)
-    expect(data.issues.some(i => i.code === 'REPORT_FIG_RESULT' && i.message.includes('人工改写'))).toBe(true)
+    expect(data.issues.some(i => i.code === 'REPORT_FIG_RESULT')).toBe(false)
+  })
+
+  test('brief 默认档：句级提取后只留 ≤120 字需求关键句，多出的句子省略标记', () => {
+    const { outline, first, reg } = parseFixtures()
+    const data = buildConfData(outline, first, reg, PARAMS, 'brief')
+    // 项丁 600 字无句读长描述（甲乙丙各 200 字）：句级切不开 → 单句硬截 120 字兜底
+    expect(data.rows[3].metric).toBe('甲'.repeat(120) + '……')
+    // 短描述原样（不超 120 字无省略标记）
+    expect(data.rows[0].metric).toBe('功能甲需求描述原文。')
   })
 
   test('列3 超长精简：按段落边界截断并标记省略；短文原样', () => {
     const { outline, first, reg } = parseFixtures()
-    const data = buildConfData(outline, first, reg, PARAMS)
+    const data = buildConfData(outline, first, reg, PARAMS, 'clip')
     const m = data.rows[3].metric
     expect(m.includes('（内容过长，已截断')).toBe(true)
     expect(m.includes('丙')).toBe(false)
@@ -568,8 +578,8 @@ describe('M10 /api/report 端到端', () => {
     expect(text).toContain('功能测试11001')
     expect(text).toContain('小计21101')
     expect(text).toContain('另有 1 个用例未执行')
-    // 表38 列4：通过=记录文字；不通过=经过测试符合要求；未测试
-    expect(text).toContain('期望文字甲')
+    // 表38 列4：通过=证明句；不通过=经过测试符合要求；未测试
+    expect(text).toContain('执行测试步骤 1 步，测试结果与预期一致，符合要求')
     expect(text).toContain('经过测试符合要求')
     expect(text).toContain('未测试')
     // 换行是真回车段落（产物零软换行 br）；产物不带批注

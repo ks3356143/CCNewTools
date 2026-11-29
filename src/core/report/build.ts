@@ -20,10 +20,10 @@ import { FAIL_RE, matchRow } from '../regress/build.ts'
 /** 用户定义的静态测试类型（2026-11-22 拍板），其余全部按动态测试统计 */
 export const STATIC_TYPES = new Set(['文档审查', '静态分析', '代码审查', '代码走查'])
 
-/** 表38 列3「功能性能指标」（需求描述）超长处理模式（2026-11-24 用户需求，二轮口径修正）：
- *  「智能识别如果太长，流程就不需要了，只描述需求的关键部分」——
- *  smart = 智能精简（默认）：砍掉流程段（含其步骤），剩余部分句级提取需求关键句；clip = 400 字截断；full = 全文照排 */
-export type DescMode = 'smart' | 'clip' | 'full'
+/** 表38 列3「功能性能指标」（需求描述）超长处理模式（2026-11-24 用户需求；2026-11-29 加 brief 默认档）：
+ *  brief = 精简（默认）：句级提取后只保留累计 ≤120 字的需求关键句——「需求也不需要那么多内容」；
+ *  smart = 智能精简：砍流程段+句级提取（不设 120 字上限）；clip = 400 字截断；full = 全文照排 */
+export type DescMode = 'brief' | 'smart' | 'clip' | 'full'
 
 /* —— 流程段识别（2026-11-24 真实大纲 128 个超长描述校准 + 全量过度截断审计修正）——
  *  真实主流形态是「『项名』的处理流程：」（带项名前缀的短段+冒号结尾），其次「流程：」「处理流程如下：」
@@ -117,8 +117,8 @@ interface RoundAgg {
   execStepsByType: Map<string, number>
   /** 通过步骤行数（按类型分桶） */
   passStepsByType: Map<string, number>
-  /** 项键 → 各用例的记录文字（步骤期望结果，表38 列4） */
-  caseExpects: Map<string, string[]>
+  /** 项键 → 执行步骤行数（表38 列4 证明句「测了什么」用） */
+  execStepsByKey: Map<string, number>
   matched: number
 }
 
@@ -134,7 +134,7 @@ function aggregate(
   const agg: RoundAgg = {
     failedCases: new Map(), passedCases: new Map(),
     failStepsByType: new Map(), execStepsByType: new Map(), passStepsByType: new Map(),
-    caseExpects: new Map(), matched: 0
+    execStepsByKey: new Map(), matched: 0
   }
   /** 项名与追踪名归一比对：去空白后互含（关键词检索 ↔ 关键词检索测试项），长度 ≥3 防误配 */
   const nameHit = (itemName: string, traceName: string): boolean => {
@@ -207,12 +207,9 @@ function aggregate(
     agg.execStepsByType.set(type, (agg.execStepsByType.get(type) ?? 0) + exec)
     agg.failStepsByType.set(type, (agg.failStepsByType.get(type) ?? 0) + fail)
     agg.passStepsByType.set(type, (agg.passStepsByType.get(type) ?? 0) + (exec - fail))
-    // 记录文字：步骤的期望结果与评估标准（无该列的旧格式 → 空串，后续回退判定词）
-    const exp = rec.stepExpects.map(s => s.trim()).filter(s => s !== '')
-    if (exp.length > 0) {
-      if (!agg.caseExpects.has(key)) agg.caseExpects.set(key, [])
-      agg.caseExpects.get(key)!.push(exp.join('\n'))
-    }
+    // 按项累计执行步骤数（列4 证明句「测了什么」）
+    agg.execStepsByKey.set(key, (agg.execStepsByKey.get(key) ?? 0) + exec)
+    // 记录文字聚合已随列4 短文案下线（2026-11-29 用户口径：列4 = 简单证明文字）
   }
   return agg
 }
@@ -339,13 +336,36 @@ function smartTrim(text: string): string {
 function metricOf(raw: string, mode: DescMode): string {
   const t = raw === '--' ? '' : raw
   if (mode === 'full') return t.trim() === '' ? '' : t
+  if (mode === 'brief') return briefTrim(t)
   return mode === 'smart' ? smartTrim(t) : clipLong(t)
+}
+
+/** 精简档（2026-11-29 用户口径「需求也不需要那么多内容」默认档）：句级提取后再只保留累计
+ *  ≤120 字的需求关键句（句子完整保留，超限即停并附省略标记）——表38 一行的体量级 */
+function briefTrim(text: string): string {
+  const base = smartTrim(text)
+  const body = base.split('\n').filter(l => !l.startsWith('……（')).join('\n')
+  if (body === '') return body
+  const sentences = splitSentences(body)
+  const out: string[] = []
+  let n = 0
+  for (const s of sentences) {
+    if (n + s.length > 120 && out.length > 0) break
+    out.push(s)
+    n += s.length
+    if (n >= 120) break
+  }
+  if (out.length === 0) return body.length > 120 ? body.slice(0, 120) + '……' : body
+  let joined = out.join('')
+  // 单句超 120 且无句读切不开时（长枚举段），整体硬截兜底
+  if (joined.length > 124) joined = joined.slice(0, 120) + '……'
+  return n >= 120 && body.length > n ? joined + '\n……（详见需求规格说明）' : joined
 }
 
 /** 表34 的固定类型列（模板形状固定，其余类型只进总计并告警） */
 const T34_COLS = ['文档审查', '功能测试', '性能测试', '人机交互界面测试']
 
-export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: RecordCase[], params: GlobalParams, descMode: DescMode = 'smart'): ConfData {
+export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: RecordCase[], params: GlobalParams, descMode: DescMode = 'brief'): ConfData {
   const issues = new IssueCollector()
   const rows = convertToTemplateData(parsed, params).cases
   const itemByKey = new Map(parsed.items.map(it => [keyOf(it.itemId, it.chapter), it]))
@@ -468,9 +488,8 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
   const untestedNames: string[] = []
   const untestedItems: typeof parsed.items = []
   const noRecord: string[] = []
-  // 图片引用（表38 不含图）：需求描述/记录期望结果里带「如图/见图」等，文字会与图相关内容脱节
+  // 图片引用（表38 不含图）：需求描述带「如图/见图」等，文字会与图相关内容脱节
   const figReqNames: string[] = []
-  const figResNames: string[] = []
   // 需求描述实际被精简的行（含短描述：有流程段即砍——不能只按 >400 提示，生成后逐项点名）
   const changedDescs: Array<{ name: string; len: number }> = []
   // 需求描述超长（>400 字）：full 模式下的篇幅提示
@@ -507,11 +526,11 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
       untestedNames.push(it.name)
       untestedItems.push(it)
     } else {
-      // 首轮全通过：列4 = 该项各用例的记录文字（期望结果与评估标准拼接，截断同列3）
-      const exps = f.caseExpects.get(key) ?? []
-      const joined = exps.join('\n')
-      if (joined !== '' && FIG_RE.test(joined)) figResNames.push(it.name)
-      result = exps.length > 0 ? clipLong(joined) : '经过测试符合要求'
+      // 首轮全通过 → 列4 = 简单证明文字（2026-11-29 用户口径「测了什么验证正确即可」，不再抄记录期望结果长文）
+      const steps = f.execStepsByKey.get(key) ?? 0
+      result = steps > 0
+        ? '执行测试步骤 ' + steps + ' 步，测试结果与预期一致，符合要求'
+        : '经过测试符合要求'
       stats.firstPass++
       if (myRows.length > passed.size) noRecord.push(it.name + '（' + (myRows.length - passed.size) + ' 例未见记录）')
     }
@@ -558,10 +577,6 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
   if (figReqNames.length > 0) {
     issues.info('REPORT_FIG_REQ',
       figReqNames.length + ' 个测试项的需求描述引用了图片（如「如图」），表38 不含图片，对应「功能性能指标」文字可能与图相关内容不连贯，请人工核对', joinNames(figReqNames))
-  }
-  if (figResNames.length > 0) {
-    issues.warning('REPORT_FIG_RESULT',
-      figResNames.length + ' 个测试项的测评结果文字（取自记录「期望结果与评估标准」）引用了图片，表38 无图时表述可能不符合逻辑——请参照记录中的预期与需求描述，将对应行测评结果人工改写为文字描述', joinNames(figResNames))
   }
   // 改名嫌疑（2026-11-22 用户质疑"28 项肯定能找到"探针实证）：记录里存在同名用例但所属标识不同
   // → 大纲改版改名（如 关键词检索 XQ_SU_GCRT ↔ 记录旧标识 XQ_SU_PJRT），点名提示人工核对；不做自动改配（同名跨多项有歧义）

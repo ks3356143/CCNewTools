@@ -53,15 +53,20 @@ const recordProjects = computed(() => dedupeByName(store.projects.filter(p => p.
 const regFileName = ref('')
 let regFileRef: File | null = null
 
-/** 需求描述较长时的处理（2026-11-24 用户需求）：生成后在告警区点名哪些项被精简，可换模式重新生成 */
-type DescModeOpt = 'smart' | 'clip' | 'full'
+/** 需求描述较长时的处理（2026-11-24 用户需求；2026-11-29 加 brief 精简默认档） */
+type DescModeOpt = 'brief' | 'smart' | 'clip' | 'full'
 const DESC_OPTS: Array<{ v: DescModeOpt; label: string; note: string }> = [
-  { v: 'smart', label: '智能精简', note: '只保留需求关键描述，处理流程等过程内容省略' },
+  { v: 'brief', label: '精简（推荐）', note: '只保留约 120 字内的需求关键句——需求符合性一行说清' },
+  { v: 'smart', label: '智能精简', note: '保留全部需求关键描述，处理流程等过程内容省略' },
   { v: 'clip', label: '400 字截断', note: '按段落边界截断并标记省略' },
   { v: 'full', label: '全文保留', note: '不删任何内容，表38 篇幅会明显变大' }
 ]
 const savedDescMode = localStorage.getItem('cn-report-desc-mode')
-const descMode = ref<DescModeOpt>(savedDescMode === 'clip' || savedDescMode === 'full' ? savedDescMode : 'smart')
+const descMode = ref<DescModeOpt>(
+  savedDescMode === 'brief' || savedDescMode === 'clip' || savedDescMode === 'full' || savedDescMode === 'smart'
+    ? savedDescMode as DescModeOpt
+    : 'brief'
+)
 function pickDescMode(v: DescModeOpt): void {
   descMode.value = v
   localStorage.setItem('cn-report-desc-mode', v)
@@ -408,9 +413,9 @@ onMounted(() => {
 .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip-tag { flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1); background: var(--cn-accent-soft); color: var(--cn-accent); }
 
-/* 需求描述较长时：三选项分段选择（选中 = 集中色轨 + 浅底） */
-.d-opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
-@media (max-width: 860px) { .d-opts { grid-template-columns: 1fr; } }
+/* 需求描述较长时：四选项分段选择（选中 = 集中色轨 + 浅底） */
+.d-opts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+@media (max-width: 860px) { .d-opts { grid-template-columns: repeat(2, 1fr); } }
 .d-opt {
   text-align: left; cursor: pointer;
   padding: 10px 12px 10px 14px;

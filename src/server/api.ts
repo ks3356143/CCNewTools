@@ -1006,7 +1006,7 @@ async function apiReportGenerate(req: Request): Promise<Response> {
     }
     // 需求描述超长处理模式（2026-11-24）：smart=智能精简省略流程段（默认）/ clip=400字截断 / full=全文
     const descModeRaw = String(form.get('descMode') ?? '')
-    const descMode: DescMode = descModeRaw === 'clip' || descModeRaw === 'full' ? descModeRaw : 'smart'
+    const descMode: DescMode = descModeRaw === 'clip' || descModeRaw === 'full' || descModeRaw === 'smart' ? descModeRaw : 'brief'
     const data = buildConfData(outline.parsed, records, regRecords, DEFAULT_PARAMS, descMode)
     const t0 = Date.now()
     // v2（2026-11-22 用户七点反馈）：段落统计 + 表26/33/34 + 表38 全量渲染
