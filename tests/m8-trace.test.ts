@@ -227,7 +227,7 @@ describe('M8 /api/trace/parse（四 tab 第 1 步）', () => {
     expect(spec.rows[0].cells[11]).toBe('通过')
     expect(spec.rows[0].cells[12]).toBe('--')
     expect(spec.rows[0].cells[8]).toBe('功能测试')
-    expect(spec.editableCol).toBe(11)
+    expect(spec.editableVars).toEqual(['result'])
   })
 
   test('report：缺大纲 → 400 明确报错', async () => {
@@ -386,7 +386,7 @@ describe('M8 vmerge 后处理与表构建单元', () => {
       ],
       rows: [{ cells: ['1', '4.1', '能力', '6.2', '项A', 'XQ_A', '功能测试', '备注A'], span: [1, 1, 1, 1, 1, 1, 1, 1] }],
       vars: ['no', 'sysChapter', 'sysName', 'outlineChapter', 'itemName', 'itemItemId', 'typeName', 'remark'],
-      editableCol: 6
+      editableVars: ['typeName']
     }
     // 全选原序 → 原表返回（零拷贝）
     expect(applyTraceCols(tbl, tbl.vars!)).toBe(tbl)
@@ -397,12 +397,12 @@ describe('M8 vmerge 后处理与表构建单元', () => {
     expect(p1.heads[1].cols).toEqual(['章节号', '测试类型', '测试项名称', '测试项标识'])
     expect(p1.rows[0].cells).toEqual(['1', '6.2', '功能测试', '项A', 'XQ_A', '备注A'])
     expect(p1.vars).toEqual(['no', 'outlineChapter', 'typeName', 'itemName', 'itemItemId', 'remark'])
-    // 全量隐藏可编辑列 → editableCol 消失
+    // 全量隐藏可编辑列 → editableVars 消失
     const p2 = applyTraceCols(tbl, ['no', 'sysChapter', 'remark'])
-    expect(p2.editableCol).toBeUndefined()
-    // 可编辑列前移 → 位置跟随（typeName 从 6 → 2）
+    expect(p2.editableVars).toBeUndefined()
+    // 可编辑列保留（重排后按变量名跟随，位置无关）
     const p3 = applyTraceCols(tbl, ['no', 'typeName', 'sysChapter', 'remark'])
-    expect(p3.editableCol).toBe(1)
+    expect(p3.editableVars).toEqual(['typeName'])
     // 脏变量名被忽略
     const p4 = applyTraceCols(tbl, ['no', 'bogus' as string, 'remark'])
     expect(p4.vars).toEqual(['no', 'remark'])
@@ -653,6 +653,8 @@ describe('M8 vmerge 后处理与表构建单元', () => {
     expect(t1.rows[0].cells[3]).toBe('6.2.1.1')
     expect(t1.rows[0].span[1]).toBe(2)
     expect(t1.rows[1].span[1]).toBe(0)
+    // SRS 留空人工补 → 预览屏可编辑（章节号+描述两列，2026-11-29 同事需求闭环）
+    expect(t1.editableVars).toEqual(['srsChapter', 'srsDesc'])
     // 报告表说明源：系统规格说明/SRS 空 + 大纲章节号/项名/项标识/类型从说明用例表追踪关系行提取
     const rec: RecordCase = {
       caseName: '用例1', caseId: 'YL_A_001', traceChapter: '', traceItemName: '', traceItemId: '',

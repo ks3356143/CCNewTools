@@ -29,9 +29,9 @@ export interface TraceTable {
   rows: TraceRowVM[]
   /** 全量列变量名（与 heads 的叶子列一一对应；列显隐/顺序配置按变量名投影） */
   vars?: string[]
-  /** 可编辑列下标（报告追踪的执行结果列，预览里可改）；其余表 undefined */
-  /** 可编辑列下标（报告追踪的执行结果列，预览里可改）；其余表 undefined */
-  editableCol?: number
+  /** 可编辑列的变量名清单（报告追踪=执行结果列；说明作源=SRS 章节号/描述两列，预览里可改）。
+   *  用变量名而非下标：列配置重排后预览列号漂移，写回按变量名映射不随重排错位。 */
+  editableVars?: string[]
 }
 
 /** 总列数 = 各组子列数之和 */
@@ -133,14 +133,10 @@ export function applyTraceCols(t: TraceTable, cols: string[]): TraceTable {
     cells: order.map(i => r.cells[i]),
     span: order.map(i => r.span[i])
   }))
-  // 可编辑列跟随移动；被移除 → 编辑能力消失
-  let editableCol: number | undefined
-  if (t.editableCol !== undefined) {
-    const at = order.indexOf(t.editableCol)
-    editableCol = at >= 0 ? at : undefined
-  }
+  // 可编辑列跟随（按变量名过滤）；可编辑列全被移除 → 编辑能力消失
   const out: TraceTable = { ...t, heads: newHeads, rows: rows, vars: keep }
-  if (editableCol !== undefined) out.editableCol = editableCol
-  else delete out.editableCol
+  const ev = t.editableVars?.filter(v => keep.includes(v))
+  if (ev !== undefined && ev.length > 0) out.editableVars = ev
+  else delete out.editableVars
   return out
 }

@@ -442,7 +442,7 @@ function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueC
   }
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   applyVmerge(rows, MERGE_COLS.report)
-  return { type: 'report', heads: HEADS_REPORT, rows: rows, vars: TYPE_VARS.report, editableCol: 11 }
+  return { type: 'report', heads: HEADS_REPORT, rows: rows, vars: TYPE_VARS.report, editableVars: ['result'] }
 }
 
 /**
@@ -532,7 +532,8 @@ function buildSpecTableFromSpec(rs: ReturnSpecData, issues: IssueCollector): Tra
   }
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   applyVmerge(rows, MERGE_COLS.spec)
-  return { type: 'spec', heads: HEADS_SPEC, rows: rows, vars: TYPE_VARS.spec }
+  // 说明作源 SRS 两列全空留人工补 → 预览屏可编辑（写回随生成落 docx）
+  return { type: 'spec', heads: HEADS_SPEC, rows: rows, vars: TYPE_VARS.spec, editableVars: ['srsChapter', 'srsDesc'] }
 }
 
 /** 四类追踪表构建统一入口 */

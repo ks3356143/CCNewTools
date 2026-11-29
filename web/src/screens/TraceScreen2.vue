@@ -9,22 +9,14 @@ import type { TraceRowVM } from '../types.ts'
 // 第 2 步：追踪表预览（双层表头 + vmerge rowspan）+ 列显隐/顺序配置 + 执行结果编辑 + 复制/下载（12 v2，2026-11-28 列配置）
 
 const fullSpec = computed(() => store.traceSpec)
-/** 投影后的追踪表（列显隐/顺序按 store.traceCols；null = 全量原序）。执行结果编辑写回 fullSpec */
+/** 投影后的追踪表（列显隐/顺序按 store.traceCols；null = 全量原序）。编辑写回 fullSpec */
 const viewSpec = computed<TraceTable | null>(() => {
   const t = fullSpec.value
   if (t === null) return null
   return store.traceCols !== null ? applyTraceCols(t, store.traceCols) : t
 })
 const spec = computed(() => viewSpec.value)
-/** 编辑列的偏移 = 投影列序 - 全量列序（执行结果列在两形态中的位置差） */
-const editShift = computed(() => {
-  const full = fullSpec.value
-  const view = viewSpec.value
-  if (full === null || view === null || full.editableCol === undefined) return 0
-  return (view.editableCol ?? 0) - full.editableCol
-})
 const rows = computed<TraceRowVM[]>(() => spec.value?.rows ?? [])
-const editableCol = computed(() => spec.value?.editableCol)
 const headTop = computed(() => (spec.value ? headRowsOf(spec.value.heads)[0] : []))
 const headSub = computed(() => (spec.value ? headRowsOf(spec.value.heads)[1] : []))
 const totalCols = computed(() => spec.value?.heads.reduce((a, g) => a + g.cols.length, 0) ?? 0)
@@ -120,14 +112,60 @@ onMounted(() => {
   }
 })
 
-/** 报告追踪的执行结果列编辑：预览行是投影形态，写回全量 rows（行号一致、列号按偏移换算），生成随请求发送 */
+/** 可编辑列（变量名在 spec.editableVars 里的预览列下标集合） */
+const editableCols = computed<Set<number>>(() => {
+  const t = spec.value
+  if (t === null || t.editableVars === undefined) return new Set()
+  const s = new Set<number>()
+  t.vars?.forEach((v, i) => { if (t.editableVars!.includes(v)) s.add(i) })
+  return s
+})
+
+/** 报告执行结果/说明作源 SRS 列编辑：预览行按变量名映射写回全量 rows，生成随请求发送 */
 function onEditResult(i: number, e: Event): void {
   const v = (e.target as HTMLInputElement).value
-  const col = editableCol.value
-  const full = store.traceSpec
-  if (col !== undefined && full !== null) {
-    const fullCol = col - editShift.value
-    if (fullCol >= 0 && fullCol < full.rows[i].cells.length) full.rows[i].cells[fullCol] = v
+  const view = viewSpec.value
+  const full = fullSpec.value
+  if (view === null || full === null) return
+  const varName = view.vars?.[i]
+  const fullCol = view.vars && full.vars ? full.vars.indexOf(varName) : -1
+  if (varName !== undefined && fullCol >= 0 && fullCol < full.rows[i].cells.length) full.rows[i].cells[fullCol] = v
+}
+
+// —— 搜索定位（300+ 行找标识不用肉眼滚；只定位不过滤——vmerge 合并块一过滤就断裂） ——
+const searchQ = ref('')
+const hitRow = ref(-1)
+function locate(dir: 1 | -1 = 1): void {
+  const q = searchQ.value.trim().toUpperCase()
+  const all = rows.value
+  if (q === '' || all.length === 0) return
+  let start = hitRow.value + dir
+  if (start >= all.length) start = 0
+  if (start < 0) start = all.length - 1
+  for (let n = 0; n < all.length; n++) {
+    const i = (start + n) % all.length
+    if (all[i].cells.some(c => c.toUpperCase().includes(q))) {
+      hitRow.value = i
+      document.querySelectorAll('.pv-scroll tbody tr')[i]?.scrollIntoView({ block: 'center' })
+      return
+    }
+  }
+  showToast('没有包含「' + searchQ.value.trim() + '」的行')
+}
+function clearSearch(): void {
+  searchQ.value = ''
+  hitRow.value = -1
+}
+
+// —— 未对上清单复制（落空告警的落地动作：一键带走人工补齐） ——
+const missIssues = computed(() => store.traceIssues.filter(i => i.code === 'TRACE_ALIGN_MISS'))
+async function copyMiss(): Promise<void> {
+  const text = missIssues.value.map(i => i.message).join('\r\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    showToast('已复制 ' + missIssues.value.length + ' 条未对上清单')
+  } catch {
+    showToast('复制失败')
   }
 }
 
@@ -231,8 +269,8 @@ async function download(): Promise<void> {
         <template v-if="store.traceAlignOutline"> · 配对大纲：<b>{{ store.traceAlignOutline.name }}</b></template>
         · 追踪表 <b class="n">{{ rows.length }}</b> 行
       </p>
-      <p v-if="editableCol !== undefined" class="sub edit-hint">
-        <v-icon size="13">mdi-pencil</v-icon> 执行结果列可直接编辑（默认"通过"，对不上的行已留空），改完再复制或下载
+      <p v-if="editableCols.size > 0" class="sub edit-hint">
+        <v-icon size="13">mdi-pencil</v-icon> {{ store.traceAlignKind === 'spec' ? '需求章节/描述列可直接编辑（留空待补），' : '' }}执行结果列可直接编辑（默认"通过"，对不上的行已留空），改完再复制或下载
       </p>
     </div>
 
@@ -242,7 +280,20 @@ async function download(): Promise<void> {
         <span>表格预览</span>
         <span v-if="rows.length > PREVIEW_LIMIT" class="pv-note">仅显示前 {{ PREVIEW_LIMIT }} 行，完整内容以下载文档与复制为准</span>
         <span v-else-if="rows.length === 0" class="pv-note warn">没有可生成的行</span>
-        <v-btn size="x-small" variant="tonal" rounded="pill" prepend-icon="mdi-view-column" @click="openDrawer">列设置</v-btn>
+        <span class="pv-ops">
+          <span v-if="missIssues.length > 0" class="pv-miss">
+            <v-icon size="13" color="warning">mdi-alert-outline</v-icon>{{ missIssues.length }} 条未对上
+            <v-btn size="x-small" variant="tonal" rounded="pill" prepend-icon="mdi-content-copy" @click="copyMiss">复制清单</v-btn>
+          </span>
+          <span class="pv-search">
+            <input
+              v-model="searchQ" class="s-input" placeholder="搜索标识/名称，回车定位"
+              @keydown.enter.prevent="locate(1)" @keydown.esc.prevent="clearSearch"
+            />
+            <v-icon v-if="searchQ !== ''" size="13" class="s-clear" @click="clearSearch">mdi-close-circle</v-icon>
+          </span>
+          <v-btn size="x-small" variant="tonal" rounded="pill" prepend-icon="mdi-view-column" @click="openDrawer">列设置</v-btn>
+        </span>
       </div>
       <div class="pv-scroll">
         <table>
@@ -251,11 +302,11 @@ async function download(): Promise<void> {
             <tr v-if="headSub.length > 0"><th v-for="(h, i) in headSub" :key="'s' + i" :style="{ top: theadSubTop + 'px' }">{{ h.text }}</th></tr>
           </thead>
           <tbody>
-            <tr v-for="(r, i) in previewRows" :key="i">
+            <tr v-for="(r, i) in previewRows" :key="i" :class="{ hit: i === hitRow }">
               <template v-for="c in totalCols" :key="c">
-                <td v-if="r.span[c - 1] !== 0" :rowspan="r.span[c - 1] > 1 ? r.span[c - 1] : undefined" :class="{ num: c === 1, editable: c - 1 === editableCol, mono: isMonoCol(c - 1) }">
+                <td v-if="r.span[c - 1] !== 0" :rowspan="r.span[c - 1] > 1 ? r.span[c - 1] : undefined" :class="{ num: c === 1, editable: editableCols.has(c - 1), mono: isMonoCol(c - 1) }">
                   <input
-                    v-if="c - 1 === editableCol"
+                    v-if="editableCols.has(c - 1)"
                     class="res-input" :value="r.cells[c - 1]"
                     @input="onEditResult(i, $event)"
                   />
@@ -361,6 +412,21 @@ async function download(): Promise<void> {
 }
 .pv-note { font-size: 10.5px; color: var(--cn-subtle); font-weight: 400; }
 .pv-note.warn { color: var(--cn-warning); }
+/* pv-head 右侧操作组：miss 计数 + 搜索框 + 列设置 */
+.pv-ops { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.pv-miss { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--cn-warning); }
+.pv-search { position: relative; display: flex; align-items: center; }
+.s-input {
+  width: 168px; padding: 4px 22px 4px 9px;
+  border: 1px solid var(--cn-border); border-radius: 999px;
+  background: var(--cn-surface); color: var(--cn-fg-soft); font-size: 11px;
+  transition: border-color var(--cn-dur-1) var(--cn-ease-out), box-shadow var(--cn-dur-1) var(--cn-ease-out);
+}
+.s-input:focus { outline: none; border-color: var(--cn-accent); box-shadow: 0 0 0 3px rgba(47, 128, 232, 0.16); }
+.s-clear { position: absolute; right: 7px; cursor: pointer; color: var(--cn-subtle); }
+/* 搜索命中行高亮（定位后短暂驻留，改输入再定位即清） */
+.pv-scroll tbody tr.hit td { background: #fdf3d8 !important; }
+.v-theme--dark .pv-scroll tbody tr.hit td { background: #3a2f14 !important; }
 
 .pv-scroll { max-height: 60vh; overflow: auto; background: var(--cn-surface); }
 .pv-scroll table {
