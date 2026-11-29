@@ -119,6 +119,8 @@ interface RoundAgg {
   passStepsByType: Map<string, number>
   /** 项键 → 各用例表证明（用例名+执行步数，按记录出现序；列4「每用例一条」用） */
   caseProofs: Map<string, Array<{ name: string; steps: number }>>
+  /** 项键 → 各用例表的步骤期望全文（列3「测评结果」提炼原料，2026-11-29 BCD星金标准口径） */
+  caseExpects: Map<string, string[]>
   matched: number
 }
 
@@ -134,7 +136,7 @@ function aggregate(
   const agg: RoundAgg = {
     failedCases: new Map(), passedCases: new Map(),
     failStepsByType: new Map(), execStepsByType: new Map(), passStepsByType: new Map(),
-    caseProofs: new Map(), matched: 0
+    caseProofs: new Map(), caseExpects: new Map(), matched: 0
   }
   /** 项名与追踪名归一比对：去空白后互含（关键词检索 ↔ 关键词检索测试项），长度 ≥3 防误配 */
   const nameHit = (itemName: string, traceName: string): boolean => {
@@ -207,12 +209,13 @@ function aggregate(
     agg.execStepsByType.set(type, (agg.execStepsByType.get(type) ?? 0) + exec)
     agg.failStepsByType.set(type, (agg.failStepsByType.get(type) ?? 0) + fail)
     agg.passStepsByType.set(type, (agg.passStepsByType.get(type) ?? 0) + (exec - fail))
-    // 每用例表一条证明（列4「每用例一条」：用例名+执行步数）
+    // 每用例表证明材料：用例名+步数（列4 汇总用）+ 全部步骤期望（列3「操作+结果」提炼原料）
     if (exec > 0) {
       if (!agg.caseProofs.has(key)) agg.caseProofs.set(key, [])
       agg.caseProofs.get(key)!.push({ name: rec.caseName, steps: exec })
+      if (!agg.caseExpects.has(key)) agg.caseExpects.set(key, [])
+      agg.caseExpects.get(key)!.push(rec.stepExpects.map(s => s.trim()).filter(s => s !== '').join('\n'))
     }
-    // 记录文字聚合已随列4 短文案下线（2026-11-29 用户口径：列4 = 简单证明文字）
   }
   return agg
 }
@@ -333,6 +336,26 @@ function smartTrim(text: string): string {
     return out + '\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）'
   }
   return out
+}
+
+/** 证明文字（列4 测评证明）定稿：句级累计 ≤120 字（金标准体量 30~90），超限截断并附出处标记；
+ *  行内无句读的步骤期望补「；」分隔（金标准分号枚举句式），句读结尾的原样 */
+function dedupeProof(text: string): string {
+  const sentences = text.split('\n').flatMap(splitSentences)
+  const out: string[] = []
+  let n = 0
+  for (const s of sentences) {
+    if (n + s.length > 120 && out.length > 0) break
+    out.push(s)
+    n += s.length
+    if (n >= 120) break
+  }
+  for (let i = 0; i < out.length - 1; i++) {
+    if (!/[。！？；!?;]$/.test(out[i]!)) out[i] = out[i]!.replace(/$/, '；')
+  }
+  const joined = out.join('')
+  if (joined.length > 124) return joined.slice(0, 120) + '……'
+  return n >= 120 && text.length > n ? joined + '\n……（详见测试记录）' : joined
 }
 
 /** 表38 列3 取文（按模式）：'--' 占位与空串一律置空 */
@@ -510,8 +533,24 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     const passed = f.passedCases.get(key) ?? new Set<string>()
     if (FIG_RE.test(it.reqDesc)) figReqNames.push(it.name)
     let result: string
+    /** 列4 证明部分 = 该项通过用例的步骤期望提炼（金标准 = BCD星报告表23 列3「测评结果」：
+     *  「执行<操作>，<结果要点>正确/正常」的浓缩叙述 30~90 字——非用例名+步数，
+     *  用户「也不是一句话，你太片面了」二轮纠正）。多表期望去重后句级累计 ≤120 字。 */
+    const proofOf = (agg: RoundAgg | null): string => {
+      if (agg === null) return ''
+      const exps = agg.caseExpects.get(key) ?? []
+      const seen = new Set<string>()
+      const lines: string[] = []
+      for (const e of exps) for (const l of e.split('\n')) {
+        const t = l.trim()
+        if (t !== '' && !seen.has(t)) { seen.add(t); lines.push(t) }
+      }
+      if (lines.length === 0) return ''
+      return dedupeProof(lines.join('\n'))
+    }
     if (failed.size > 0) {
-      // 用户拍板（2026-11-22）：不写未通过——首轮有不通过的需求行写「经过测试符合要求」
+      // 用户拍板（2026-11-22）维持：不写未通过——「经过测试符合要求」整列（证明只属于
+      // 通过行，批注60「这里就是首轮的通过的记录」；不通过行措辞等真实样例再调）
       result = '经过测试符合要求'
       if (g === null) {
         stats.firstFail++
@@ -529,20 +568,13 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
       untestedNames.push(it.name)
       untestedItems.push(it)
     } else {
-      // 首轮全通过 → 列4 = 每用例一条证明（2026-11-29 用户口径「测了什么验证正确即可」：
-      // 列出用例名+执行步数，末尾统一符合结论；>5 张表列前 5 张+「等 N 张」防又长回去）
-      const proofs = f.caseProofs.get(key) ?? []
-      if (proofs.length === 0) {
-        result = '经过测试符合要求'
-      } else {
-        const shown = proofs.slice(0, 5)
-        const parts = shown.map(p => '用例「' + p.name + '」（' + p.steps + ' 个测试步骤）')
-        const tail = proofs.length > 5 ? '等 ' + proofs.length + ' 张用例表' : ''
-        result = '执行' + parts.join('、') + tail + (proofs.length > 1 ? '，实测结果均与预期一致，符合要求' : '，实测结果与预期一致，符合要求')
-      }
+      // 首轮全通过 → 列4 = 期望提炼证明 + 符合结论（一列承载金标准的列3+列4）
+      const proof = proofOf(f)
+      result = proof !== '' ? proof + '，符合' : '经过测试符合要求'
       stats.firstPass++
       if (myRows.length > passed.size) noRecord.push(it.name + '（' + (myRows.length - passed.size) + ' 例未见记录）')
     }
+    // 列3 功能性能指标 = 需求描述精简（批注59 口径不变；记录证明进列4 不进列3）
     const metric = metricOf(it.reqDesc, descMode)
     if (descMode !== 'full' && metric !== normDesc(it.reqDesc)) {
       changedDescs.push({ name: it.name, len: it.reqDesc.length })

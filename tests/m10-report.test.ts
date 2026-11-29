@@ -103,7 +103,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     const { outline, first, reg } = parseFixtures()
     const data = buildConfData(outline, first, reg, PARAMS)
     expect(data.rows.map(r => r.result)).toEqual([
-      '执行用例「用例甲」（1 个测试步骤），实测结果与预期一致，符合要求',  // 项甲：1 用例 1 步全过
+      '期望文字甲，符合',  // 项甲：期望提炼证明 + 符合（BCD星金标准）
       '经过测试符合要求',   // 项乙：首轮不通过 → 拍板不写未通过
       '经过测试符合要求',   // 项丙：首轮不通过且回归仍未过 → 同上（回归未过出告警）
       '未测试'
@@ -129,7 +129,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
   test('未上传回归记录：不通过项照写「经过测试符合要求」+ 告警提示尽量上传回归记录', () => {
     const { outline, first } = parseFixtures()
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['执行用例「用例甲」（1 个测试步骤），实测结果与预期一致，符合要求', '经过测试符合要求', '经过测试符合要求', '未测试'])
+    expect(data.rows.map(r => r.result)).toEqual(['期望文字甲，符合', '经过测试符合要求', '经过测试符合要求', '未测试'])
     expect(data.stats.firstFail).toBe(2)
     expect(data.stats.regLeft).toBe(2)
     const warn = data.issues.find(i => i.code === 'REPORT_REG_MISSING')
@@ -186,7 +186,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['未测试', '执行用例「用例名乙」（1 个测试步骤），实测结果与预期一致，符合要求'])
+    expect(data.rows.map(r => r.result)).toEqual(['未测试', '期望文字乙，符合'])
     expect(data.stats.untested).toBe(1)
     expect(data.stats.firstPass).toBe(1)
   })
@@ -211,7 +211,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
     // 记录结果重定位到「关键词检索」；凭据检索不再错收别人的结果
-    expect(data.rows.map(r => r.result)).toEqual(['未测试', '执行用例「关键词检索」（1 个测试步骤），实测结果与预期一致，符合要求'])
+    expect(data.rows.map(r => r.result)).toEqual(['未测试', '期望文字关键词，符合'])
     expect(data.stats.untested).toBe(1)
     expect(data.stats.firstPass).toBe(1)
     const w = data.issues.find(i => i.code === 'REPORT_MATCH_BY_NAME')
@@ -236,7 +236,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
     // 用例名含零宽字符：证明文字按解析原值列出（含 U+200B），匹配不受影响
-    expect(data.rows.map(r => r.result)).toEqual(['执行用例「用例​甲」（1 个测试步骤），实测结果与预期一致，符合要求'])
+    expect(data.rows.map(r => r.result)).toEqual(['期望文字甲，符合'])
     expect(data.stats.untested).toBe(0)
   })
 
@@ -259,7 +259,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['执行用例「与两行都不同的用例名」（1 个测试步骤），实测结果与预期一致，符合要求', '未测试'])
+    expect(data.rows.map(r => r.result)).toEqual(['期望文字X，符合', '未测试'])
     const w = data.issues.find(i => i.code === 'REPORT_DUP_CASEID')
     expect(w !== undefined && w.message.includes('2 行') && w.message.includes('项甲') && w.message.includes('未测试')).toBe(true)
   })
@@ -283,7 +283,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
     // 段级对齐前 matchRow 落空 → 该项凭空「未测试」；现在按用例名落到检索正常这例，项级结果取记录期望文字
-    expect(data.rows.map(r => r.result)).toEqual(['执行用例「检索正常」（1 个测试步骤），实测结果与预期一致，符合要求'])
+    expect(data.rows.map(r => r.result)).toEqual(['期望文字检索，符合'])
     expect(data.stats.untested).toBe(0)
     expect(data.stats.firstPass).toBe(1)
   })
@@ -521,7 +521,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     const data = buildConfData(outline, first, [], PARAMS)
     expect(data.rows[0].metric).toBe('系统界面如图3-1所示，支持甲功能。')
     // 列4 短文案后记录期望结果文字不再进表 → 图片引用告警只剩需求侧（FIG_RESULT 已删）
-    expect(data.rows[0].result).toContain('执行用例「用例甲」（1 个测试步骤）')
+    expect(data.rows[0].result).toBe('实测界面见图5-2，符合')
     const figreq = data.issues.find(i => i.code === 'REPORT_FIG_REQ')
     expect(figreq !== undefined && (figreq.context ?? '').includes('项甲')).toBe(true)
     expect(data.issues.some(i => i.code === 'REPORT_FIG_RESULT')).toBe(false)
@@ -580,7 +580,7 @@ describe('M10 /api/report 端到端', () => {
     expect(text).toContain('小计21101')
     expect(text).toContain('另有 1 个用例未执行')
     // 表38 列4：通过=证明句；不通过=经过测试符合要求；未测试
-    expect(text).toContain('执行用例「用例甲」（1 个测试步骤），实测结果与预期一致，符合要求')
+    expect(text).toContain('期望文字甲，符合')
     expect(text).toContain('经过测试符合要求')
     expect(text).toContain('未测试')
     // 换行是真回车段落（产物零软换行 br）；产物不带批注
