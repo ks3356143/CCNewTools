@@ -117,8 +117,8 @@ interface RoundAgg {
   execStepsByType: Map<string, number>
   /** 通过步骤行数（按类型分桶） */
   passStepsByType: Map<string, number>
-  /** 项键 → 执行步骤行数（表38 列4 证明句「测了什么」用） */
-  execStepsByKey: Map<string, number>
+  /** 项键 → 各用例表证明（用例名+执行步数，按记录出现序；列4「每用例一条」用） */
+  caseProofs: Map<string, Array<{ name: string; steps: number }>>
   matched: number
 }
 
@@ -134,7 +134,7 @@ function aggregate(
   const agg: RoundAgg = {
     failedCases: new Map(), passedCases: new Map(),
     failStepsByType: new Map(), execStepsByType: new Map(), passStepsByType: new Map(),
-    execStepsByKey: new Map(), matched: 0
+    caseProofs: new Map(), matched: 0
   }
   /** 项名与追踪名归一比对：去空白后互含（关键词检索 ↔ 关键词检索测试项），长度 ≥3 防误配 */
   const nameHit = (itemName: string, traceName: string): boolean => {
@@ -207,8 +207,11 @@ function aggregate(
     agg.execStepsByType.set(type, (agg.execStepsByType.get(type) ?? 0) + exec)
     agg.failStepsByType.set(type, (agg.failStepsByType.get(type) ?? 0) + fail)
     agg.passStepsByType.set(type, (agg.passStepsByType.get(type) ?? 0) + (exec - fail))
-    // 按项累计执行步骤数（列4 证明句「测了什么」）
-    agg.execStepsByKey.set(key, (agg.execStepsByKey.get(key) ?? 0) + exec)
+    // 每用例表一条证明（列4「每用例一条」：用例名+执行步数）
+    if (exec > 0) {
+      if (!agg.caseProofs.has(key)) agg.caseProofs.set(key, [])
+      agg.caseProofs.get(key)!.push({ name: rec.caseName, steps: exec })
+    }
     // 记录文字聚合已随列4 短文案下线（2026-11-29 用户口径：列4 = 简单证明文字）
   }
   return agg
@@ -526,11 +529,17 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
       untestedNames.push(it.name)
       untestedItems.push(it)
     } else {
-      // 首轮全通过 → 列4 = 简单证明文字（2026-11-29 用户口径「测了什么验证正确即可」，不再抄记录期望结果长文）
-      const steps = f.execStepsByKey.get(key) ?? 0
-      result = steps > 0
-        ? '执行测试步骤 ' + steps + ' 步，测试结果与预期一致，符合要求'
-        : '经过测试符合要求'
+      // 首轮全通过 → 列4 = 每用例一条证明（2026-11-29 用户口径「测了什么验证正确即可」：
+      // 列出用例名+执行步数，末尾统一符合结论；>5 张表列前 5 张+「等 N 张」防又长回去）
+      const proofs = f.caseProofs.get(key) ?? []
+      if (proofs.length === 0) {
+        result = '经过测试符合要求'
+      } else {
+        const shown = proofs.slice(0, 5)
+        const parts = shown.map(p => '用例「' + p.name + '」（' + p.steps + ' 个测试步骤）')
+        const tail = proofs.length > 5 ? '等 ' + proofs.length + ' 张用例表' : ''
+        result = '执行' + parts.join('、') + tail + (proofs.length > 1 ? '，实测结果均与预期一致，符合要求' : '，实测结果与预期一致，符合要求')
+      }
       stats.firstPass++
       if (myRows.length > passed.size) noRecord.push(it.name + '（' + (myRows.length - passed.size) + ' 例未见记录）')
     }
