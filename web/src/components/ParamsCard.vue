@@ -75,7 +75,7 @@ function dateToStr(v: unknown): string {
               <v-date-picker
                 :model-value="strToDate(store.params.testTime)"
                 @update:model-value="v => { store.params.testTime = dateToStr(v); onInput(); menuSingle = false }"
-                width="320"
+                width="360"
               />
             </v-menu>
           </div>
@@ -93,7 +93,7 @@ function dateToStr(v: unknown): string {
               <v-date-picker
                 :model-value="strToDate(store.params.timeStart)"
                 @update:model-value="v => { store.params.timeStart = dateToStr(v); onInput(); menuStart = false }"
-                width="320"
+                width="360"
               />
             </v-menu>
             <div v-if="reqEmpty(store.params.timeStart)" class="param-error">
@@ -113,7 +113,7 @@ function dateToStr(v: unknown): string {
               <v-date-picker
                 :model-value="strToDate(store.params.timeEnd)"
                 @update:model-value="v => { store.params.timeEnd = dateToStr(v); onInput(); menuEnd = false }"
-                width="320"
+                width="360"
               />
             </v-menu>
             <div v-if="reqEmpty(store.params.timeEnd)" class="param-error">

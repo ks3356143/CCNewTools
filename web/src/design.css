@@ -430,3 +430,15 @@ textarea:focus-visible,
 .v-theme--dark .v-btn:not(.v-btn--disabled):focus-visible {
   box-shadow: 0 0 0 3px rgba(101, 169, 244, 0.28) !important;
 }
+
+/* 日期选择器弹层（ParamsCard 全局参数卡，2026-12-01 用户截图反馈）：
+   header 区 = 双「选择日期」标题 + 空值大字「输入日期」/旧值预览——占弹层 40% 高全是冗余
+   （值已在输入框展示），整块隐藏，弹层直接是日历网格 */
+.v-date-picker .v-picker__header-wrapper { display: none; }
+/* 日期格子是普通 v-btn（非 icon），被全局 .v-btn 的 min-height 40/padding 15 撑成 46px 宽 →
+   7 列溢出 320 弹层、最后一列贴边（用户指认的"右侧 padding 有问题"）——还原日历格默认方格尺寸 */
+.v-date-picker-month__day .v-btn {
+  min-height: 0 !important;
+  padding-inline: 0 !important;
+  min-width: 40px !important;
+}
