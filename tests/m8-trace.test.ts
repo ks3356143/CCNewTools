@@ -356,6 +356,43 @@ describe('M8 /api/trace/generate（rows 渲染 + vMerge 后处理）', () => {
     expect(res.status).toBe(400)
   })
 
+  test('全量 rows + cols 投影 → 服务端代投影生成（2026-11-30 用户实测"列设置后不能下载"真 bug）', async () => {
+    // spec 表全量 8 列行数据 + 只勾 4 列的配置 → 服务端按 fullVars→vars 映射投影行后照常生成
+    const fullRows: TraceRowVM[] = [
+      { cells: ['1', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 2, 2, 2, 2, 2, 1, 1] },
+      { cells: ['2', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例二', 'YL_A_B_002'], span: [1, 0, 0, 0, 0, 0, 1, 1] }
+    ]
+    const cols = ['no', 'outlineChapter', 'itemName', 'caseId']
+    const res = await fetch(URL0 + '/api/trace/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ traceType: 'spec', rows: fullRows, cols: cols, primary: { name: 'x' } })
+    })
+    const r = await res.json()
+    expect(r.ok).toBe(true)
+    // 产物按投影列渲染：SRS 章节名没勾 → 无；大纲章节号/项名/标识勾了 → 在
+    const text = textOf(Buffer.from(r.doc, 'base64'))
+    expect(text).toContain('6.2.1.4.1')
+    expect(text).toContain('YL_A_B_001')
+    expect(text).toContain('参数管理测试')
+    expect(text).not.toContain('3.1') // srsChapter 没勾 → SRS 列内容不进产物
+  })
+
+  test('全量 rows + cols 全选乱序 → 生成成功（列重排不拦下载）', async () => {
+    const fullRows: TraceRowVM[] = [
+      { cells: ['1', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 1, 1, 1, 1, 1, 1, 1] }
+    ]
+    const res = await fetch(URL0 + '/api/trace/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ traceType: 'spec', rows: fullRows, cols: ['no', 'caseId', 'srsChapter', 'srsDesc', 'outlineChapter', 'itemName', 'itemItemId', 'caseName'], primary: { name: 'x' } })
+    })
+    const r = await res.json()
+    expect(r.ok).toBe(true)
+    const text = textOf(Buffer.from(r.doc, 'base64'))
+    expect(text).toContain('YL_A_B_001')
+  })
+
   test('落盘交付：primary.hash 存在时写 数据/生成/<项目>/', async () => {
     const pr = await (await fetch(URL0 + '/api/parse', { method: 'POST', body: (() => { const f = new FormData(); f.append('file', new File([new Uint8Array(sampleOutline())], '大纲T.docx')); return f })() })).json()
     const rows: TraceRowVM[] = [

@@ -690,6 +690,23 @@ async function apiTraceGenerate(req: Request): Promise<Response> {
       return Response.json({ ok: false, error: '列配置为空，请至少保留一列' }, { status: 400 })
     }
   }
+  const fullVars = body.traceType === 'outline' ? (tmplName === OUTLINE_TASK_TEMPLATE ? OUTLINE_TASK_VARS : OUTLINE_VARS) : TYPE_VARS[body.traceType]
+  // 行数据形态兼容（2026-11-30 用户实测"提示有错误但不能下载"真 bug）：前端送的是全量 rows
+  // + cols 投影清单 → 按 fullVars→vars 下标映射投影行（cells/span 同步重排）；已投影形态原样；
+  // 两者都不是才是真不匹配。投影后再校验，别让列设置用户被 400 拦死（错误只提示，产物照给）
+  if (rows[0].cells.length !== vars.length) {
+    if (rows[0].cells.length !== fullVars.length) {
+      return Response.json({ ok: false, error: '追踪表行数据与列数不符，请回到第 1 步重新解析' }, { status: 400 })
+    }
+    const order = vars.map(v => fullVars.indexOf(v))
+    if (order.some(i => i < 0)) {
+      return Response.json({ ok: false, error: '追踪表行数据与列数不符，请回到第 1 步重新解析' }, { status: 400 })
+    }
+    for (const r of rows) {
+      r.cells = order.map(i => r.cells[i] ?? '')
+      r.span = order.map(i => r.span[i] ?? 1)
+    }
+  }
   for (const r of rows) {
     if (!Array.isArray(r.cells) || r.cells.length !== vars.length) {
       return Response.json({ ok: false, error: '追踪表行数据与列数不符，请回到第 1 步重新解析' }, { status: 400 })
@@ -705,7 +722,6 @@ async function apiTraceGenerate(req: Request): Promise<Response> {
   const configName = body.configName ?? settings.params?.configName ?? ''
   const t0 = Date.now()
   // 列配置 ≠ 全量原序 → 模板按投影后列序重塑（循环行/子列行/组行/tblGrid 四层同步）
-  const fullVars = body.traceType === 'outline' ? (tmplName === OUTLINE_TASK_TEMPLATE ? OUTLINE_TASK_VARS : OUTLINE_VARS) : TYPE_VARS[body.traceType]
   const heads = body.traceType === 'outline' ? (tmplName === OUTLINE_TASK_TEMPLATE ? HEADS_OUTLINE_TASK : HEADS_OUTLINE) : ({ spec: HEADS_SPEC, report: HEADS_REPORT, returnSpec: HEADS_RETURNSPEC } as const)[body.traceType]
   let tmpl = templateFile(tmplName)
   if (!fullVars.every((v, i) => v === vars[i])) {

@@ -275,8 +275,12 @@ onUnmounted(() => theadRO?.disconnect())
 
 async function download(): Promise<void> {
   const ok = await doTraceGenerate()
-  if (ok && store.traceResult?.doc) {
+  if (!ok) return
+  if (store.traceResult?.doc) {
     downloadBase64(store.traceResult.doc, store.traceResult.name)
+  } else {
+    // 大产物不附 base64（>10MB）：明确告知落盘位置，不再静默无反应
+    showToast('产物较大未附下载，已落盘：' + (store.traceResult?.path ?? '数据/生成 目录'))
   }
 }
 </script>
