@@ -291,8 +291,19 @@ export function parseTraceRel(text: string): { task: TraceDocRef; sys: TraceDocR
   if (t === '隐含需求') return { task: dash(), sys: dash(), srs: { chapter: '/', desc: '隐含需求' } }
   const task = traceDocOf(t, /(?:研制)?任务书/) ?? dash()
   // sys 位置 = 上游需求文档（系统规格说明/研制总要求/试验总案/技术要求，2026-12-07 内网反馈扩容）；
-  // 书名号格式《研制总要求》4.2.1 的标签文本本身命中正则，闭合书名号由 nm 的前导字符类吃掉
-  const sys = traceDocOf(t, /系统规格说明/) ?? traceDocOf(t, /(?:研制)?总要求/) ?? traceDocOf(t, /(?:试验)?总案/) ?? traceDocOf(t, /技术要求/) ?? dash()
+  // 书名号格式《研制总要求》4.2.1 的标签文本本身命中正则，闭合书名号由 nm 的前导字符类吃掉；
+  // 多上游引用时取**文本中最靠前出现**的（与书名抽取的"第一个上游"一致），不按标签优先级
+  const sysCands: TraceDocRef[] = []
+  const sysIdx: number[] = []
+  for (const re of [ /系统规格说明/, /(?:研制)?总要求/, /(?:试验)?总案/, /技术要求/ ]) {
+    const r = traceDocOf(t, re)
+    if (r !== null) {
+      sysCands.push(r)
+      sysIdx.push(re.exec(t)!.index)
+    }
+  }
+  const firstAt = Math.min(...sysIdx)
+  const sys = sysCands[sysIdx.indexOf(firstAt)] ?? dash()
   const srs = traceDocOf(t, /(?:软件)?需求规格说明/) ?? dash()
   // 无标签裸文本兜底：老写法"4.3.1.2 章节名称"整段当 SRS（与旧版逐字节一致）
   if (srs.chapter === '/' && sys.chapter === '/' && task.chapter === '/') {
