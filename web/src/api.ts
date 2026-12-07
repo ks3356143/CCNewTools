@@ -115,9 +115,14 @@ export async function traceGenerate(
   rows: import('../../src/core/trace/table.ts').TraceRowVM[],
   primary: { name: string; hash?: string },
   configName: string,
-  cols?: string[]
+  cols?: string[],
+  docName?: string
 ): Promise<TraceGenerateResponse> {
-  return post<TraceGenerateResponse>('/api/trace/generate', { traceType: traceType, rows: rows, primary: primary, configName: configName, ...(cols !== undefined ? { cols } : {}) })
+  return post<TraceGenerateResponse>('/api/trace/generate', {
+    traceType: traceType, rows: rows, primary: primary, configName: configName,
+    ...(cols !== undefined && cols !== null ? { cols } : {}),
+    ...(docName !== undefined && docName !== '' && docName !== '系统规格说明' ? { docName } : {})
+  })
 }
 
 /** 追踪工具打开最近项目（按项目 sourceType 重建追踪表；outline 项目用当前 tab 的 mode） */

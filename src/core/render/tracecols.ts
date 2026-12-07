@@ -66,12 +66,33 @@ export interface TraceReshapeInput {
 
 /**
  * 模板列重塑：返回改好 document.xml 的模板 buffer。
- * toVars 与 fromVars 完全同序时原样返回（零开销）；结构不符时原样返回（宁可不改不渲染坏文档）。
+ * toVars 与 fromVars 完全同序且组名未变时原样返回（零开销）；结构不符时原样返回（宁可不改不渲染坏文档）。
  */
 export function reshapeTraceTemplate(buf: Buffer, input: TraceReshapeInput): Buffer {
-  const { fromVars, toVars, toGroups, toSubHeads, toWidths } = input
+  const { fromVars, toVars, toGroups } = input
   const same = fromVars.length === toVars.length && fromVars.every((v, i) => v === toVars[i])
-  if (same) return buf
+  if (!same) return doReshape(buf, input)
+  // 同序：模板组名展开到叶子级（组格按 gridSpan 重复）与 toGroups 逐位比——全等才原样返回
+  //（组名覆写 2026-12-07：系统规格说明→研制总要求 等要继续走重塑）
+  const zip0 = new PizZip(buf)
+  const xml0 = zip0.file(DOC)?.asText() ?? ''
+  const t00 = xml0.indexOf('<w:tbl>')
+  const tbl0 = t00 >= 0 ? xml0.slice(t00, xml0.lastIndexOf('</w:tbl>') + 8) : ''
+  if (tbl0 === '') return buf
+  const grp0 = cellsOf(tbl0.split('</w:tr>')[0]!)
+  const leafGroups: string[] = []
+  for (const tc of grp0) {
+    const g = txtOf(tc)
+    for (let k = 0; k < spanOf(tc); k++) leafGroups.push(g)
+  }
+  const groupSame = leafGroups.length === toGroups.length && leafGroups.every((g, i) => g === toGroups[i])
+  if (groupSame) return buf
+  return doReshape(buf, input)
+}
+
+function doReshape(buf: Buffer, input: TraceReshapeInput): Buffer {
+  const { fromVars, toVars, toGroups, toSubHeads, toWidths } = input
+  // 同序捷径在外层 reshapeTraceTemplate（含组名覆写判定）——这里不再判 same 直接重塑
   const zip = new PizZip(buf)
   const doc = zip.file(DOC)
   if (doc === null) return buf
@@ -128,8 +149,21 @@ export function reshapeTraceTemplate(buf: Buffer, input: TraceReshapeInput): Buf
       donor = donor.replace(/<w:vMerge[^/]*\/>/, '')
       grpOut.push(setW(donor, toWidths[li]))
     } else {
-      const donor = grpCells.find(tc => txtOf(tc) === g)
-      if (donor === undefined) return buf
+      let donor = grpCells.find(tc => txtOf(tc) === g)
+      if (donor === undefined) {
+        // 模板无同名组（组名覆写：系统规格说明→研制总要求 等，2026-12-07）→ 原位组格做供体
+        // （按 gridSpan 累计定位 toVars[li] 落在哪格，样式随格走）
+        const at = fromVars.indexOf(toVars[li])
+        if (at < 0) return buf
+        let acc = 0
+        let gi = -1
+        for (let k = 0; k < grpCells.length; k++) {
+          acc += spanOf(grpCells[k]!)
+          if (acc > at) { gi = k; break }
+        }
+        if (gi < 0) return buf
+        donor = grpCells[gi]!
+      }
       grpOut.push(setW(setSpan(setText(donor, g), n), toWidths.slice(li, li + n).reduce((a, b) => a + b, 0)))
     }
     li += n

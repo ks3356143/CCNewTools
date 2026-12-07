@@ -132,6 +132,9 @@ export interface TestItem {
   traceSys?: { chapter: string; desc: string }
   /** 追踪关系格解析出的研制任务书信息（大纲追踪表用；老文档通常没有 → undefined） */
   traceTask?: { chapter: string; desc: string }
+  /** 追踪关系格里上游需求文档的实际书名（报告追踪表头组名用，如「系统规格说明」「研制总要求」
+   *  「试验总案」「技术要求」——2026-12-07 内网反馈：文档不一定是系统规格说明，按实际书名展示） */
+  traceSysDoc?: string
   /** 追踪关系格原文（F11 回归测试说明 4.1 表原文照抄用） */
   traceRaw: string
   /** 优先级（测试项表第 1 行第 6 格，F11；旧形态无此格 → 空串） */

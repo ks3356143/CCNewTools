@@ -166,7 +166,7 @@ function assembleItem(
   const cases = parseMethod(expandSoftBreaks(t.method), issues, ctx)
   const desc = parseDescription(expandSoftBreaks(t.description), issues, ctx)
   const critCell = parseCriteriaCell(expandSoftBreaks(t.criteria), issues, ctx)
-  const traceRel = parseTraceRel(t.traceText)
+  const traceRel = parseTraceRelEx(t.traceText)
   const item: TestItem = {
     name: t.name,
     itemId: t.itemId,
@@ -182,6 +182,7 @@ function assembleItem(
     traceSrs: traceRel.srs,
     traceSys: traceRel.sys,
     traceTask: traceRel.task,
+    traceSysDoc: traceRel.sysDocName,
     traceRaw: t.traceText,
     priority: t.priority,
     reqDesc: t.reqDesc,
@@ -247,10 +248,34 @@ function traceDocOf(t: string, labelRe: RegExp): TraceDocRef | null {
   if (nm === null) return null
   const rest = after.slice(nm[0].length).replace(/^\s*[）)】\]]?\s*节?\s*/, '')
   // 截到下一个文档标签为止；锚点带上标签前的《书名》前缀（"…功能；《XX需求规格说明》"不留残尾）
-  const next = /(?:《[^《》]*)?(?:研制)?任务书|(?:《[^《》]*)?系统规格说明|(?:《[^《》]*)?(?:软件)?需求规格说明/.exec(rest)
+  const next = /(?:《[^《》]*)?(?:研制)?任务书|(?:《[^《》]*)?系统规格说明|(?:《[^《》]*)?(?:软件)?需求规格说明|(?:《[^《》]*)?(?:研制)?总要求|(?:《[^《》]*)?(?:试验)?总案|(?:《[^《》]*)?技术要求/.exec(rest)
   let desc = (next !== null ? rest.slice(0, next.index) : rest).trim()
   desc = desc.replace(/[；;，,、。\s]+$/, '')
   return { chapter: nm[1], desc: desc !== '' ? desc : '/' }
+}
+
+/** 上游需求文档的书名集合：组名/归类按它判（2026-12-07 内网反馈——追踪的不一定是系统规格说明，
+ *  也可能是研制总要求/试验总案/技术要求等，按实际书名展示）。顺序即判定优先级。 */
+export const SYS_DOC_NAMES = ['系统规格说明', '研制总要求', '试验总案', '技术要求'] as const
+
+/** 追踪格文本 → { 三块解析, sys 块实际书名 }。书名优先归类：
+ *  《X》引用按 X 含的关键词分块（任务书/需求规格说明/其余上游文档→sys），多引用各归各位；
+ *  裸标签（无书名号）老路径兜底。sysDocName = sys 块实际书名（无 → undefined，表头用默认名）。 */
+export function parseTraceRelEx(text: string): { task: TraceDocRef; sys: TraceDocRef; srs: TraceDocRef; sysDocName?: string } {
+  const r: { task: TraceDocRef; sys: TraceDocRef; srs: TraceDocRef; sysDocName?: string } = parseTraceRel(text)
+  // 书名抽取：《某文档》后跟章节号（允许「第X节」噪声）——逐个书名归类
+  const re = /《([^《》]+)》[^《》]*?([0-9][0-9.]*)/g
+  for (const m of text.matchAll(re)) {
+    const name = m[1]!.replace(/\s+/g, '')
+    if (name.includes('需求规格说明')) continue // srs 块已有同名归属
+    if (name.includes('任务书')) continue
+    const key = SYS_DOC_NAMES.find(k => name.includes(k))
+    if (key !== undefined) {
+      r.sysDocName = key // 组名用短名（《XX系统规格说明》→「系统规格说明」，不带项目前缀）
+      break
+    }
+  }
+  return r
 }
 
 export function parseTraceRel(text: string): { task: TraceDocRef; sys: TraceDocRef; srs: TraceDocRef } {
@@ -265,7 +290,9 @@ export function parseTraceRel(text: string): { task: TraceDocRef; sys: TraceDocR
   // 「隐含需求」= 无外部文档引用的合法形态（2026-11-28 同事大纲实证 15 处全为此写法）：描述如实保留，不算解析失败
   if (t === '隐含需求') return { task: dash(), sys: dash(), srs: { chapter: '/', desc: '隐含需求' } }
   const task = traceDocOf(t, /(?:研制)?任务书/) ?? dash()
-  const sys = traceDocOf(t, /系统规格说明/) ?? dash()
+  // sys 位置 = 上游需求文档（系统规格说明/研制总要求/试验总案/技术要求，2026-12-07 内网反馈扩容）；
+  // 书名号格式《研制总要求》4.2.1 的标签文本本身命中正则，闭合书名号由 nm 的前导字符类吃掉
+  const sys = traceDocOf(t, /系统规格说明/) ?? traceDocOf(t, /(?:研制)?总要求/) ?? traceDocOf(t, /(?:试验)?总案/) ?? traceDocOf(t, /技术要求/) ?? dash()
   const srs = traceDocOf(t, /(?:软件)?需求规格说明/) ?? dash()
   // 无标签裸文本兜底：老写法"4.3.1.2 章节名称"整段当 SRS（与旧版逐字节一致）
   if (srs.chapter === '/' && sys.chapter === '/' && task.chapter === '/') {

@@ -36,6 +36,8 @@ export const store = reactive({
   traceType: 'spec' as TraceType,
   traceParsing: false,
   traceParsed: false,
+  /** 解析失败原因（解析被拦/400 时常驻显示在第一屏上传区，toast 2.6s 后仍可见） */
+  traceLastError: null as string | null,
   /** 主文档（outline/spec tab=大纲；report=测试记录；returnSpec=回归说明） */
   tracePrimary: { name: '', hash: '' } as { name: string; hash: string },
   /** report/returnSpec 配对的文档（大纲或说明，自动识别） */
@@ -316,6 +318,7 @@ export function setTraceType(t: TraceType): void {
 function resetTraceParse(): void {
   store.traceParsing = false
   store.traceParsed = false
+  store.traceLastError = null
   store.tracePrimary = { name: '', hash: '' }
   store.traceAlignOutline = null
   store.traceAlignKind = null
@@ -366,15 +369,18 @@ export function saveTraceCols(cols: string[] | null): void {
 /** 四 tab 上传解析：主文档 + report/returnSpec 的大纲配对（项目库 hash 或新文件） */
 export async function doTraceParse(file: File, outline?: { hash?: string; file?: File }): Promise<void> {
   store.traceParsing = true
+  store.traceLastError = null
   try {
     const res = await traceParse(store.traceType, file, outline)
     if (!res.ok) {
-      showToast(res.error ?? '解析失败')
+      store.traceLastError = res.error ?? '解析失败'
+      showToast(store.traceLastError)
       return
     }
     applyTraceResult(res)
   } catch (e) {
-    showToast(e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务')
+    store.traceLastError = e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务'
+    showToast(store.traceLastError)
   } finally {
     store.traceParsing = false
   }
@@ -408,7 +414,14 @@ export async function doTraceGenerate(): Promise<boolean> {
   }
   store.traceGenerating = true
   try {
-    const r = await traceGenerate(store.traceType, store.traceSpec.rows, store.tracePrimary, '', store.traceCols ?? undefined)
+    // 上游文档实际书名（表头组名，2026-12-07）：从 spec.heads 里 sysChapter 所在组取
+    const sysVar = store.traceSpec.vars?.indexOf('sysChapter') ?? -1
+    let docName: string | undefined
+    if (sysVar >= 0) {
+      let n = 0
+      for (const g of store.traceSpec.heads) { n += g.cols.length; if (n > sysVar) { docName = g.group; break } }
+    }
+    const r = await traceGenerate(store.traceType, store.traceSpec.rows, store.tracePrimary, '', store.traceCols ?? undefined, docName)
     if (!r.ok) {
       showToast(r.error ?? '生成失败')
       return false

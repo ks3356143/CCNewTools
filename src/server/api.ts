@@ -9,7 +9,7 @@ import { convertToTemplateData } from '../core/convert/index.ts'
 import type { CaseRow } from '../core/convert/rows.ts'
 import { renderTemplate, renderTemplateBatched, stripAnchorMarks, type LoopSpec } from '../core/render/docx.ts'
 import { applyVmergeToDocx } from '../core/render/vmerge.ts'
-import { buildTraceTable, TYPE_VARS, TRACE_TEMPLATE_NAMES, OUTLINE_VARS, OUTLINE_TASK_VARS, OUTLINE_TEMPLATE, OUTLINE_TASK_TEMPLATE, HEADS_OUTLINE, HEADS_OUTLINE_TASK, HEADS_SPEC, HEADS_REPORT, HEADS_RETURNSPEC } from '../core/trace/build.ts'
+import { buildTraceTable, TYPE_VARS, TRACE_TEMPLATE_NAMES, OUTLINE_VARS, OUTLINE_TASK_VARS, OUTLINE_TEMPLATE, OUTLINE_TASK_TEMPLATE, HEADS_OUTLINE, HEADS_OUTLINE_TASK, HEADS_SPEC, HEADS_REPORT, HEADS_RETURNSPEC, withSysDocName } from '../core/trace/build.ts'
 import { reshapeTraceTemplate } from '../core/render/tracecols.ts'
 import { selectRegressCases, buildRegressData } from '../core/regress/build.ts'
 import { regressPost } from '../core/regress/post.ts'
@@ -110,9 +110,9 @@ const TRACE_MODES = ['outline', 'spec', 'report', 'returnSpec'] as const
 type TraceMode = (typeof TRACE_MODES)[number]
 
 /** 解析大纲 → 转换层用例行（恢复编辑保持排除口径；trace/parse 的大纲通道与 /api/parse 同源） */
-function parseOutlineCases(name: string, hash: string, bytes: Uint8Array): { cases: CaseRow[]; stats: { items: number; cases: number; steps: number } } {
+function parseOutlineCases(name: string, hash: string, bytes: Uint8Array): { cases: CaseRow[]; stats: { items: number; cases: number; steps: number }; sysDocName?: string } {
   const r = parseAndRestore(name, hash, bytes)
-  return { cases: r.cases, stats: r.stats }
+  return { cases: r.cases, stats: r.stats, sysDocName: r.sysDocName }
 }
 
 /** 解析大纲并套回项目内已存编辑（/api/parse 与 打开项目 共用，09） */
@@ -144,6 +144,8 @@ function parseAndRestore(name: string, hash: string, bytes: Uint8Array) {
   return {
     outline: { name: name, hash: hash },
     stats: parsed.stats,
+    // 上游需求文档实际书名（追踪关系格里写的，2026-12-07：不一定是系统规格说明——报告追踪表头按它显示）
+    sysDocName: parsed.items.find(it => it.traceSysDoc !== undefined && it.traceSysDoc !== '')?.traceSysDoc,
     // 解析层 + 转换层告警都要上界面（2026-10-01 对抗审查：此前 fresh.issues 被丢弃，
     // 准则条数不等/一句话共用/用例标识撞号等转换层告警在界面不可见）
     issues: parsed.issues.concat(fresh.issues),
@@ -389,7 +391,7 @@ async function apiGenerate(req: Request): Promise<Response> {
 async function resolveAlign(
   outlineHash: string,
   outlineFile: File | null
-): Promise<{ kind: 'outline'; cases: CaseRow[]; info: { name: string; hash: string } } | { kind: 'spec'; rs: ReturnSpecData; info: { name: string; hash: string } } | { err: string }> {
+): Promise<{ kind: 'outline'; cases: CaseRow[]; sysDocName?: string; info: { name: string; hash: string } } | { kind: 'spec'; rs: ReturnSpecData; info: { name: string; hash: string } } | { err: string }> {
   if (outlineHash !== '') {
     const p = loadProject(outlineHash.slice(0, 12))
     if (p === null || !p.meta.hasSource) {
@@ -398,7 +400,8 @@ async function resolveAlign(
     const st = sourceTypeOf(p.meta)
     if (st === 'outline') {
       const ob = new Uint8Array(readFileSync(sourceFileOf(p.meta.id, 'outline')))
-      return { kind: 'outline', cases: parseOutlineCases(p.meta.name, p.meta.hash, ob).cases, info: { name: p.meta.name, hash: p.meta.hash } }
+      const r = parseOutlineCases(p.meta.name, p.meta.hash, ob)
+      return { kind: 'outline', cases: r.cases, sysDocName: r.sysDocName, info: { name: p.meta.name, hash: p.meta.hash } }
     }
     if (st === 'spec') {
       const ob = new Uint8Array(readFileSync(sourceFileOf(p.meta.id, 'spec')))
@@ -419,7 +422,7 @@ async function resolveAlign(
     try {
       const r = parseOutlineCases(n, oh, ob)
       recordParse(n, oh, ob, r.stats, 'outline')
-      return { kind: 'outline', cases: r.cases, info: { name: n, hash: oh } }
+      return { kind: 'outline', cases: r.cases, sysDocName: r.sysDocName, info: { name: n, hash: oh } }
     } catch {
       const iss = new IssueCollector()
       const rs = extractReturnSpec(readDocx(ob), iss)
@@ -462,6 +465,7 @@ async function apiTraceParse(req: Request): Promise<Response> {
     // 配对文档（report 必须配大纲或说明；回归说明仍只配大纲）。自动识别：大纲/说明二选一
     let alignCases: CaseRow[] = []
     let alignSpec: ReturnSpecData | null = null
+    let alignSysDocName: string | undefined
     let outlineInfo: { name: string; hash: string } | null = null
     let alignKind: 'outline' | 'spec' | null = null
     if (needOutline) {
@@ -475,6 +479,7 @@ async function apiTraceParse(req: Request): Promise<Response> {
       }
       alignKind = aligned.kind
       outlineInfo = aligned.info
+      alignSysDocName = aligned.kind === 'outline' ? aligned.sysDocName : undefined
       if (aligned.kind === 'outline') alignCases = aligned.cases
       else alignSpec = aligned.rs
     }
@@ -485,7 +490,7 @@ async function apiTraceParse(req: Request): Promise<Response> {
     if (mode === 'outline' || mode === 'spec') {
       // 主文档自动识别：先按大纲解析（找「测试项及方法」章），失败转说明文档解析
       let specAlign: ReturnSpecData | null = null
-      let r: { cases: CaseRow[]; stats: { items: number; cases: number; steps: number } }
+      let r: { cases: CaseRow[]; stats: { items: number; cases: number; steps: number }; sysDocName?: string }
       let parsedAs: 'outline' | 'spec' = 'outline'
       try {
         r = parseOutlineCases(name, hash, bytes)
@@ -503,7 +508,7 @@ async function apiTraceParse(req: Request): Promise<Response> {
         }
         spec = buildTraceTable({ type: 'spec', specAlign: specAlign! }, issues)
       } else {
-        spec = buildTraceTable({ type: mode, outlineCases: r.cases }, issues)
+        spec = buildTraceTable({ type: mode, outlineCases: r.cases, sysDocName: r.sysDocName }, issues)
       }
       recordParse(name, hash, bytes, r.stats, parsedAs)
       outlineInfo = { name: name, hash: hash }
@@ -518,7 +523,7 @@ async function apiTraceParse(req: Request): Promise<Response> {
       spec = buildTraceTable(
         alignKind === 'spec'
           ? { type: 'report', specAlign: alignSpec!, records: records }
-          : { type: 'report', outlineCases: alignCases, records: records },
+          : { type: 'report', outlineCases: alignCases, records: records, sysDocName: alignSysDocName },
         issues
       )
     } else {
@@ -529,7 +534,7 @@ async function apiTraceParse(req: Request): Promise<Response> {
       }
       primaryStats = { items: rs.items.length, cases: rs.cases.length, steps: 0 }
       recordParse(name, hash, bytes, primaryStats, 'returnSpec', outlineInfo?.hash)
-      spec = buildTraceTable({ type: 'returnSpec', outlineCases: alignCases, returnSpec: rs }, issues)
+      spec = buildTraceTable({ type: 'returnSpec', outlineCases: alignCases, returnSpec: rs, sysDocName: alignSysDocName }, issues)
     }
 
     appendLog(`追踪解析[${mode}]：${name}，${spec.rows.length} 行${outlineInfo !== null ? '，配对' + (alignKind === 'spec' ? '说明' : '大纲') + ' ' + outlineInfo.name : ''}，告警 ${issues.issues.filter(i => i.level !== 'info').length}`)
@@ -590,7 +595,7 @@ async function apiTraceOpen(req: Request): Promise<Response> {
         })
       }
       const r = parseOutlineCases(p.meta.name, p.meta.hash, buf)
-      const spec = buildTraceTable({ type: mode, outlineCases: r.cases }, issues)
+      const spec = buildTraceTable({ type: mode, outlineCases: r.cases, sysDocName: r.sysDocName }, issues)
       appendLog(`追踪打开[${mode}] ` + p.meta.name)
       return Response.json({
         ok: true, traceType: mode, spec: spec, issues: issues.issues, stats: r.stats,
@@ -614,14 +619,14 @@ async function apiTraceOpen(req: Request): Promise<Response> {
       spec = buildTraceTable(
         aligned.kind === 'spec'
           ? { type: 'report', specAlign: aligned.rs, records: records }
-          : { type: 'report', outlineCases: aligned.cases, records: records },
+          : { type: 'report', outlineCases: aligned.cases, records: records, sysDocName: aligned.sysDocName },
         issues
       )
     } else {
       const office = readDocx(buf)
       const rs = extractReturnSpec(office, issues)
       stats = { items: rs.items.length, cases: rs.cases.length, steps: 0 }
-      spec = buildTraceTable({ type: 'returnSpec', outlineCases: aligned.kind === 'outline' ? aligned.cases : [], returnSpec: rs }, issues)
+      spec = buildTraceTable({ type: 'returnSpec', outlineCases: aligned.kind === 'outline' ? aligned.cases : [], returnSpec: rs, sysDocName: aligned.kind === 'outline' ? aligned.sysDocName : undefined }, issues)
     }
     appendLog(`追踪打开[${st}] ` + p.meta.name + '，配对' + (aligned.kind === 'spec' ? '说明' : '大纲') + ' ' + aligned.info.name)
     return Response.json({
@@ -648,6 +653,8 @@ async function apiTraceGenerate(req: Request): Promise<Response> {
     configName?: string
     /** 列配置（勾选列的变量名有序清单）；不传 = 全量列原序（老前端兼容） */
     cols?: string[]
+    /** 上游需求文档实际书名（追踪关系里写的；表头组名「系统规格说明」按它覆写，2026-12-07） */
+    docName?: string
   }
   if (!TRACE_MODES.includes(body.traceType)) {
     return Response.json({ ok: false, error: '未知追踪类型' }, { status: 400 })
@@ -721,10 +728,12 @@ async function apiTraceGenerate(req: Request): Promise<Response> {
   const settings = loadSettings()
   const configName = body.configName ?? settings.params?.configName ?? ''
   const t0 = Date.now()
-  // 列配置 ≠ 全量原序 → 模板按投影后列序重塑（循环行/子列行/组行/tblGrid 四层同步）
-  const heads = body.traceType === 'outline' ? (tmplName === OUTLINE_TASK_TEMPLATE ? HEADS_OUTLINE_TASK : HEADS_OUTLINE) : ({ spec: HEADS_SPEC, report: HEADS_REPORT, returnSpec: HEADS_RETURNSPEC } as const)[body.traceType]
+  // 列配置 ≠ 全量原序 → 模板按投影后列序重塑（循环行/子列行/组行/tblGrid 四层同步）；
+  // 组名按上游文档实际书名覆写（docName，2026-12-07）
+  const headsBase = body.traceType === 'outline' ? (tmplName === OUTLINE_TASK_TEMPLATE ? HEADS_OUTLINE_TASK : HEADS_OUTLINE) : ({ spec: HEADS_SPEC, report: HEADS_REPORT, returnSpec: HEADS_RETURNSPEC } as const)[body.traceType]
+  const heads = withSysDocName(headsBase, body.docName)
   let tmpl = templateFile(tmplName)
-  if (!fullVars.every((v, i) => v === vars[i])) {
+  if (!fullVars.every((v, i) => v === vars[i]) || (body.docName !== undefined && body.docName !== '' && body.docName !== '系统规格说明')) {
     const leafHeads = heads.flatMap(g => g.cols)
     const groupsOf: string[] = []
     const widthsOf: number[] = []

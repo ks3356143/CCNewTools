@@ -41,7 +41,9 @@ function pick(): void {
   if (phase.value === 'idle') fileInput.value?.click()
 }
 function onFile(e: Event): void {
-  const f = (e.target as HTMLInputElement).files?.[0]
+  const el = e.target as HTMLInputElement
+  const f = el.files?.[0]
+  el.value = '' // 同文件重选也能触发 change（v1.8.3 工具一同款坑：不复位则第二次选同名文件无反应）
   if (f) void startParse(f)
 }
 function onDrop(e: DragEvent): void {
@@ -54,7 +56,9 @@ function pickOutline(): void {
   outlineInput.value?.click()
 }
 function onOutlineFile(e: Event): void {
-  const f = (e.target as HTMLInputElement).files?.[0]
+  const el = e.target as HTMLInputElement
+  const f = el.files?.[0]
+  el.value = '' // 同款复位：同文件重选配对大纲也能触发
   if (f) {
     alignProject.value = null
     alignFileName.value = f.name
@@ -113,6 +117,13 @@ onMounted(() => {
     fileName.value = store.tracePrimary.name
   }
   void loadProjects()
+})
+
+// 解析开始即清上一次的错误（新尝试 = 新状态）
+watch(phase, p => { if (p !== 'idle') store.traceLastError = null })
+// 兜底：解析成功/失败都会走 finally 复位，双保险清残留
+watch(store, s => {
+  if (s.traceParsed) store.traceLastError = null
 })
 
 // 切 tab 丢弃解析结果时，本屏的展示状态同步复位（store 已被 setTraceType 重置，
@@ -310,6 +321,10 @@ function issueCounts(): string {
       </template>
     </div>
     <input ref="fileInput" id="trace-record" type="file" accept=".docx" hidden @change="onFile" />
+    <!-- 解析失败原因常驻（toast 2.6s 后仍可见），下次上传或切 tab 自动清 -->
+    <v-alert v-if="store.traceLastError && phase === 'idle'" type="error" variant="tonal" density="compact" class="last-err">
+      <span>{{ store.traceLastError }}</span>
+    </v-alert>
 
     <!-- 最近项目（按 tab 类型过滤） -->
     <div v-if="visibleProjects.length > 0" class="projects">
@@ -515,6 +530,7 @@ function issueCounts(): string {
 
 /* tab 内容切换过渡 */
 .tabbody-enter-active, .tabbody-leave-active { transition: opacity 0.2s var(--cn-ease-out), transform 0.2s var(--cn-ease-out); }
+.last-err { margin-top: 10px; font-size: 12px; }
 .tabbody-enter-from { opacity: 0; transform: translateY(8px); }
 .tabbody-leave-to { opacity: 0; transform: translateY(-4px); }
 

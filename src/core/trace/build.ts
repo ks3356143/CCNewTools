@@ -22,6 +22,9 @@ export interface TraceBuildInput {
   records?: RecordCase[]
   /** 回归说明解析结果（returnSpec） */
   returnSpec?: ReturnSpecData
+  /** 上游需求文档实际书名（report 表「系统规格说明」组名按它显示——追踪的不一定是系统规格说明，
+   *  也可能是研制总要求/试验总案/技术要求，2026-12-07 内网反馈） */
+  sysDocName?: string
 }
 
 /**
@@ -139,7 +142,15 @@ function tbDash(v: string): string {
  * 研制任务书块仅当任一测试项解析出任务书信息才出现（全部没有 → 整块省略，10 列形态）。
  * 默认列配置 = 旧形态（无系统规格说明块、无测试类型）；列显隐/顺序由前端列配置层控制。
  */
-function buildOutlineTable(cases: CaseRow[]): TraceTable {
+/** 表头组名按上游文档实际书名覆写（2026-12-07 内网反馈：追踪的不一定是系统规格说明，
+ *  也可能是研制总要求/试验总案/技术要求）；docName 空/默认 → 原表头 */
+export function withSysDocName(heads: TraceHeadGroup[], docName?: string): TraceHeadGroup[] {
+  return docName === undefined || docName === '' || docName === '系统规格说明'
+    ? heads
+    : heads.map(g => (g.group === '系统规格说明' ? { group: docName, cols: g.cols } : g))
+}
+
+function buildOutlineTable(cases: CaseRow[], sysDocName?: string): TraceTable {
   const items = outlineItemRows(cases)
   const hasTask = items.some(c => {
     const ch = c.taskBookChapter ?? '/'
@@ -157,14 +168,14 @@ function buildOutlineTable(cases: CaseRow[]): TraceTable {
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   return {
     type: 'outline',
-    heads: hasTask ? HEADS_OUTLINE_TASK : HEADS_OUTLINE,
+    heads: withSysDocName(hasTask ? HEADS_OUTLINE_TASK : HEADS_OUTLINE, sysDocName),
     rows: rows,
     vars: hasTask ? OUTLINE_TASK_VARS : OUTLINE_VARS
   }
 }
 
 /** 说明追踪表（8 列，每用例一行；SRS 无对应写 '/'，与真实文档一致） */
-function buildSpecTable(cases: CaseRow[]): TraceTable {
+function buildSpecTable(cases: CaseRow[], sysDocName?: string): TraceTable {
   const cellsList = cases.map((c, i) => [
     String(i + 1),
     c.srsChapter,
@@ -177,7 +188,7 @@ function buildSpecTable(cases: CaseRow[]): TraceTable {
   ])
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   applyVmerge(rows, MERGE_COLS.spec)
-  return { type: 'spec', heads: HEADS_SPEC, rows: rows, vars: TYPE_VARS.spec }
+  return { type: 'spec', heads: withSysDocName(HEADS_SPEC, sysDocName), rows: rows, vars: TYPE_VARS.spec }
 }
 
 /** 用例标识的对比基形：去尾部序号（YL_DC_001 → YL_DC）——记录/回归说明多用老工具的无序号写法 */
@@ -391,7 +402,8 @@ function deriveRemark(rec: RecordCase): string {
  * 用例名/步骤范围/执行结果/备注来自记录。对不上的行需求列留空 + 告警，不拦截。
  * 系统规格说明与 SRS 两块仅在配对大纲时有值——说明作源时说明文档里没有，留空人工补。
  */
-function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueCollector): TraceTable {
+function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueCollector, sysDocName?: string): TraceTable {
+  const heads = withSysDocName(HEADS_REPORT, sysDocName)
   const cellsList: string[][] = []
   const segN: string[] = []
   const segNameN: string[] = []
@@ -442,7 +454,7 @@ function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueC
   }
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   applyVmerge(rows, MERGE_COLS.report)
-  return { type: 'report', heads: HEADS_REPORT, rows: rows, vars: TYPE_VARS.report, editableVars: ['result'] }
+  return { type: 'report', heads: heads, rows: rows, vars: TYPE_VARS.report, editableVars: ['result'] }
 }
 
 /**
@@ -451,7 +463,7 @@ function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueC
  * SRS 优先用回归说明测试项表追踪关系行的解析值（回归文档自己的更准），空时兜底大纲的；
  * 用例章节号 = 回归说明里用例表所在标题的编号。
  */
-function buildReturnSpecTable(rs: ReturnSpecData, outlineCases: CaseRow[], issues: IssueCollector): TraceTable {
+function buildReturnSpecTable(rs: ReturnSpecData, outlineCases: CaseRow[], issues: IssueCollector, sysDocName?: string): TraceTable {
   const idx = rowsToAlign(outlineCases)
   // 回归说明测试项表的 SRS 按项标识备用（用例行对不上大纲时兜底）
   const srsByItem = new Map<string, { chapter: string; desc: string }>()
@@ -505,7 +517,7 @@ function buildReturnSpecTable(rs: ReturnSpecData, outlineCases: CaseRow[], issue
   }
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   applyVmerge(rows, MERGE_COLS.returnSpec)
-  return { type: 'returnSpec', heads: HEADS_RETURNSPEC, rows: rows, vars: TYPE_VARS.returnSpec }
+  return { type: 'returnSpec', heads: withSysDocName(HEADS_RETURNSPEC, sysDocName), rows: rows, vars: TYPE_VARS.returnSpec }
 }
 
 /**
@@ -513,7 +525,7 @@ function buildReturnSpecTable(rs: ReturnSpecData, outlineCases: CaseRow[], issue
  * 大纲章节号/项名/项标识取用例表追踪关系行解析值，vmerge 按"非空列"合并
  * （SRS 全空 → 按大纲章节号+项名+项标识整块合并）。
  */
-function buildSpecTableFromSpec(rs: ReturnSpecData, issues: IssueCollector): TraceTable {
+function buildSpecTableFromSpec(rs: ReturnSpecData, issues: IssueCollector, sysDocName?: string): TraceTable {
   const cellsList: string[][] = []
   for (const rc of rs.cases) {
     if (rc.caseId === '') {
@@ -533,7 +545,7 @@ function buildSpecTableFromSpec(rs: ReturnSpecData, issues: IssueCollector): Tra
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   applyVmerge(rows, MERGE_COLS.spec)
   // 说明作源 SRS 两列全空留人工补 → 预览屏可编辑（写回随生成落 docx）
-  return { type: 'spec', heads: HEADS_SPEC, rows: rows, vars: TYPE_VARS.spec, editableVars: ['srsChapter', 'srsDesc'] }
+  return { type: 'spec', heads: withSysDocName(HEADS_SPEC, sysDocName), rows: rows, vars: TYPE_VARS.spec, editableVars: ['srsChapter', 'srsDesc'] }
 }
 
 /** 四类追踪表构建统一入口 */
@@ -542,24 +554,24 @@ export function buildTraceTable(input: TraceBuildInput, issues: IssueCollector):
   const cases = (input.outlineCases ?? []).filter(c => !c.excluded)
   switch (input.type) {
     case 'outline':
-      return buildOutlineTable(cases)
+      return buildOutlineTable(cases, input.sysDocName)
     case 'spec':
       // 说明文档作源（自动识别后）：SRS 留空，追踪关系取自说明用例表
-      if (input.specAlign) return buildSpecTableFromSpec(input.specAlign, issues)
-      return buildSpecTable(cases)
+      if (input.specAlign) return buildSpecTableFromSpec(input.specAlign, issues, input.sysDocName)
+      return buildSpecTable(cases, input.sysDocName)
     case 'report': {
       if (!input.records || input.records.length === 0) {
         throw new Error('报告追踪需要测试记录解析结果')
       }
       // 对齐源二选一：大纲（SRS 自动）或说明文档（SRS 留空）——服务端自动识别后必传其一
       const align = input.outlineCases !== undefined ? rowsToAlign(cases) : alignIndexOfSpec(input.specAlign ?? { items: [], cases: [] })
-      return buildReportTable(input.records, align, issues)
+      return buildReportTable(input.records, align, issues, input.sysDocName)
     }
     case 'returnSpec': {
       if (!input.returnSpec) {
         throw new Error('回归说明追踪需要回归说明解析结果')
       }
-      return buildReturnSpecTable(input.returnSpec, cases, issues)
+      return buildReturnSpecTable(input.returnSpec, cases, issues, input.sysDocName)
     }
   }
 }

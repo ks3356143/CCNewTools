@@ -8,8 +8,8 @@ import { buildDocxBuffer, itemTable, DESC, METHOD } from './helpers/ooxml.ts'
 import { handle } from '../src/server/app.ts'
 import { renderTemplate, stripAnchorMarks } from '../src/core/render/docx.ts'
 import { applyVmergeToDocx } from '../src/core/render/vmerge.ts'
-import { buildTraceTable } from '../src/core/trace/build.ts'
-import { parseTraceRel } from '../src/core/parse/outline.ts'
+import { buildTraceTable, TYPE_VARS } from '../src/core/trace/build.ts'
+import { parseTraceRel, parseTraceRelEx } from '../src/core/parse/outline.ts'
 import { DEFAULT_PARAMS, IssueCollector } from '../src/core/domain.ts'
 import { applyTraceCols } from '../src/core/trace/table.ts'
 import type { TraceRowVM, TraceTable } from '../src/core/trace/table.ts'
@@ -705,6 +705,66 @@ describe('M8 vmerge 后处理与表构建单元', () => {
     expect(t2.rows[0].cells[6]).toBe('项A')
     expect(t2.rows[0].cells[8]).toBe('功能测试')
     expect(t2.rows[0].cells[9]).toBe('YL_A_001')
+  })
+})
+
+describe('M8 上游文档名灵活识别（2026-12-07 内网反馈：追踪的不一定是系统规格说明）', () => {
+  test('parseTraceRelEx：《研制总要求/试验总案/技术要求》归类 sys 块 + 短名书名', () => {
+    const a = parseTraceRelEx('《XX研制总要求》4.2.1 任务下达；《XX需求规格说明》3.2.8.1.1 函数调用构建')
+    expect(a.sys.chapter).toBe('4.2.1')
+    expect(a.sys.desc).toBe('任务下达')
+    expect(a.sysDocName).toBe('研制总要求')
+    expect(a.srs.chapter).toBe('3.2.8.1.1')
+    const b = parseTraceRelEx('《XX试验总案》5.1.2 试验项目')
+    expect(b.sys.chapter).toBe('5.1.2')
+    expect(b.sysDocName).toBe('试验总案')
+    const c = parseTraceRelEx('《XX技术要求》6.2 指标要求')
+    expect(c.sysDocName).toBe('技术要求')
+    // 《XX系统规格说明》→ 短名 = 默认名 → sysDocName 仍是「系统规格说明」（组名不变）
+    const d = parseTraceRelEx('《XX系统规格说明》4.1.2 系统级功能；《XX需求规格说明》3.2.8.1.1 函数调用构建')
+    expect(d.sysDocName).toBe('系统规格说明')
+    // 裸标签（无书名号）
+    const e = parseTraceRelEx('研制总要求：5.1 裸写')
+    expect(e.sys.chapter).toBe('5.1')
+  })
+
+  test('buildTraceTable report + sysDocName → 表头组名动态（预览/复制跟随）', () => {
+    const cases: CaseRow[] = [{
+      head2: null, head3: null, head4: null, head5: null, head6: null, head7: null, head8: null, head9: null,
+      path: [], typeName: '功能测试', groupName: null, itemName: '项A', chapter: '6.2.1.1',
+      itemId: 'XQ_A', caseId: 'YL_A_001', mingcheng: '用例', summary: '', init: '', constraint: '',
+      steps: [], designer: '', testTime: '', tester: '', monitor: '', trace: '', itemItemId: 'XQ_A',
+      srsChapter: '3.1', srsDesc: '参数', sysChapter: '4.1', sysName: '能力', taskBookChapter: '/', taskBookName: '/', expectSource: '方法切分', suspectCount: 0,
+      reviewed: false, excluded: false, dismissedSuspects: []
+    } as unknown as CaseRow]
+    const rec = { caseName: '用例', caseId: 'YL_A_001', traceChapter: '', traceItemName: '', traceItemId: '', stepCount: 1, stepResults: ['通过'], executed: '已执行', problemId: '/', typeName: '' } as RecordCase
+    const t = buildTraceTable({ type: 'report', outlineCases: cases, records: [rec], sysDocName: '研制总要求' }, new IssueCollector())
+    expect(t.heads.map(g => g.group)).toContain('研制总要求')
+    expect(t.heads.map(g => g.group)).not.toContain('系统规格说明')
+    // 列数与 vars 不变
+    expect(t.vars).toEqual(TYPE_VARS.report)
+    // 默认（无书名）→ 原表头
+    const t2 = buildTraceTable({ type: 'report', outlineCases: cases, records: [rec] }, new IssueCollector())
+    expect(t2.heads.map(g => g.group)).toContain('系统规格说明')
+  })
+
+  test('生成链：docName 覆写模板组名（端到端）', async () => {
+    const pr = await (await fetch(URL0 + '/api/parse', { method: 'POST', body: (() => { const f = new FormData(); f.append('file', new File([new Uint8Array(sampleOutline())], '大纲T.docx')); return f })() })).json()
+    const rows: TraceRowVM[] = [{
+      cells: ['1', '4.1', '能力', '3.1', '参数', '6.2.1.1', '某测试项', 'XQ_A_B', '功能测试', 'YL_A_B_001', '用例一', '通过', '--'],
+      span: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    }]
+    const res = await fetch(URL0 + '/api/trace/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ traceType: 'report', rows: rows, primary: { name: '大纲T.docx', hash: pr.outline.hash }, docName: '研制总要求' })
+    })
+    const r = await res.json()
+    expect(r.ok).toBe(true)
+    const zip = (PizZip as any)(Buffer.from(r.doc, 'base64')) as PizZip
+    const text = zip.file('word/document.xml')!.asText().replace(/<[^>]+>/g, '')
+    expect(text).toContain('研制总要求')
+    expect(text).not.toContain('系统规格说明')
   })
 })
 
