@@ -389,10 +389,12 @@ export async function doTraceParse(file: File, outline?: { hash?: string; file?:
 /** 追踪工具打开最近项目：服务端按项目类型重建追踪表（outline 项目按当前 tab 的表型） */
 export async function openTraceProject(id: string): Promise<boolean> {
   store.traceParsing = true
+  store.traceLastError = null
   try {
     const res = await traceOpen(id, store.traceType)
     if (!res.ok) {
-      showToast(res.error ?? '打开失败')
+      store.traceLastError = res.error ?? '打开失败'
+      showToast(store.traceLastError)
       return false
     }
     applyTraceResult(res)
@@ -400,7 +402,8 @@ export async function openTraceProject(id: string): Promise<boolean> {
     showToast('已打开项目')
     return true
   } catch (e) {
-    showToast(e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务')
+    store.traceLastError = e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务'
+    showToast(store.traceLastError)
     return false
   } finally {
     store.traceParsing = false

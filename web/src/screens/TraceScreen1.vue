@@ -38,7 +38,8 @@ const visibleProjects = computed(() => dedupeByName(store.projects.filter(p => (
 const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => { const st = p.sourceType ?? 'outline'; return st === 'outline' || st === 'spec' })))
 
 function pick(): void {
-  if (phase.value === 'idle') fileInput.value?.click()
+  // done 态点击 = 重选文件（与「重新选择」按钮等价）；parsing 态不响应
+  if (phase.value === 'idle' || phase.value === 'done') fileInput.value?.click()
 }
 function onFile(e: Event): void {
   const el = e.target as HTMLInputElement
@@ -48,7 +49,12 @@ function onFile(e: Event): void {
 }
 function onDrop(e: DragEvent): void {
   dragging.value = false
-  if (phase.value !== 'idle') return
+  // idle=正常拖入；done=直接重传（done 态拖文件不该无反应）；parsing 拦（防并发解析）
+  if (phase.value === 'parsing') {
+    store.traceLastError = '正在解析中，请稍候'
+    showToast(store.traceLastError)
+    return
+  }
   const f = e.dataTransfer?.files?.[0]
   if (f) void startParse(f)
 }
@@ -95,7 +101,14 @@ async function removeAlignOne(p: ProjectMeta): Promise<void> {
 
 async function startParse(f: File): Promise<void> {
   if (needAlign.value && !alignReady.value) {
-    showToast('请先选择或上传配对的大纲')
+    store.traceLastError = '请先选择或上传配对的大纲（先选第 1 步的大纲，再上传记录）'
+    showToast(store.traceLastError) // 常驻显示（toast 2.6s 后仍在第一屏）
+    return
+  }
+  // 超限预拦（服务端 1GB 掐连接会表相为"无法连接"，措辞误导；前端直拦措辞准确）
+  if (f.size > 900 * 1024 * 1024) {
+    store.traceLastError = '文件超过 1GB 上限（' + (f.size / 1073741824).toFixed(2) + 'GB），请拆分后再试'
+    showToast(store.traceLastError)
     return
   }
   fileName.value = f.name
