@@ -371,3 +371,55 @@ export function outlineLvlOf(p: Element): number | null {
   const v = Number(attr(ol, 'val') ?? 'NaN')
   return Number.isFinite(v) ? v : null
 }
+
+/* ------------------------------------------------------------------ *
+ * 原位替换支撑（15-小工具集合）：给偏移量而不是字符串块，
+ * 这样只替换命中的表格、其余正文逐字节不动
+ * ------------------------------------------------------------------ */
+
+/** body 内容区间与根开标签（含全部 xmlns 声明，包裹单块 XML 用） */
+export function bodyRangeOf(docXml: string): { docOpen: string; start: number; end: number } {
+  const open = findOpenTag(docXml, 'w:document', 0)
+  if (open === -1) throw new Error('文件损坏：document.xml 缺少根元素')
+  const openEnd = tagEnd(docXml, open)
+  if (openEnd === -1) throw new Error('文件损坏：document.xml 结构异常')
+  const bodyOpen = findOpenTag(docXml, 'w:body', openEnd)
+  if (bodyOpen === -1) throw new Error('文件损坏：document.xml 中没有 body')
+  const gt = tagEnd(docXml, bodyOpen)
+  const end = docXml.lastIndexOf('</w:body>')
+  if (gt === -1 || end === -1 || end < gt) throw new Error('文件损坏：document.xml 中没有 body')
+  return { docOpen: docXml.slice(open, openEnd + 1), start: gt + 1, end: end }
+}
+
+/** body 顶层元素的原文区间（与 chunkTopLevel 同口径；元素间空白不产出，替换时原样保留） */
+export function* topLevelRanges(s: string, start: number, end: number): Generator<{ from: number; to: number }> {
+  let i = start
+  while (i < end) {
+    if (s[i] !== '<') { i++; continue }
+    if (s.startsWith('<!--', i)) {
+      const ce = s.indexOf('-->', i + 4)
+      if (ce === -1) throw new Error('文件损坏：XML 注释未闭合')
+      i = ce + 3
+      continue
+    }
+    if (s.startsWith('<![CDATA[', i)) {
+      const ce = s.indexOf(']]>', i + 9)
+      if (ce === -1) throw new Error('文件损坏：XML CDATA 未闭合')
+      i = ce + 9
+      continue
+    }
+    if (s[i + 1] === '?') {
+      const gt = tagEnd(s, i)
+      if (gt === -1) throw new Error('文件损坏：XML 声明未闭合')
+      i = gt + 1
+      continue
+    }
+    const gt = tagEnd(s, i)
+    if (gt === -1) throw new Error('文件损坏：XML 标签未闭合（文件可能已损坏）')
+    const name = tagNameAt(s, i + 1)
+    const selfClose = gt > 0 && s[gt - 1] === '/'
+    const stop = selfClose ? gt + 1 : matchClose(s, name, gt + 1)
+    yield { from: i, to: stop }
+    i = stop
+  }
+}

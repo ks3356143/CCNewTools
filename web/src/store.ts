@@ -8,7 +8,7 @@ import { DEFAULT_PARAMS } from '../../src/core/domain.ts'
 
 export const store = reactive({
   /** 顶层视图：首页 / 工具一（大纲转换）/ 工具二（追踪文档生成）/ 工具三（回归测试说明）——11-工具集首页 */
-  view: 'home' as 'home' | 'convert' | 'trace' | 'regress' | 'report',
+  view: 'home' as 'home' | 'convert' | 'trace' | 'regress' | 'report' | 'tools',
   /** 工具一屏号（view === 'convert' 时有效）；0 无意义，屏切换由 view 承担 */
   screen: 1 as 1 | 2 | 3,
   theme: 'light',
@@ -69,7 +69,7 @@ export const store = reactive({
 if (typeof window !== 'undefined') {
   const q = new URLSearchParams(window.location.search)
   const v = q.get('view')
-  if (v === 'home' || v === 'convert' || v === 'trace' || v === 'regress' || v === 'report') store.view = v
+  if (v === 'home' || v === 'convert' || v === 'trace' || v === 'regress' || v === 'report' || v === 'tools') store.view = v
   const s = Number(q.get('screen'))
   if (store.view === 'convert' && (s === 1 || s === 2 || s === 3)) store.screen = s as 1 | 2 | 3
   const ts = Number(q.get('traceScreen'))
@@ -118,7 +118,7 @@ export function showToast(text: string): void {
 // 数据仍以项目存档为准，不额外复制。显式深链（?view=…）保持测试语义，不抢屏。
 const SESSION_KEY = 'ccn:last-session'
 interface LastSession {
-  view: 'home' | 'convert' | 'trace' | 'regress' | 'report'
+  view: 'home' | 'convert' | 'trace' | 'regress' | 'report' | 'tools'
   screen: 1 | 2 | 3
   hash: string
   traceType: TraceType
@@ -165,6 +165,11 @@ export async function restoreSession(): Promise<void> {
   if (saved.view === 'report') {
     // 工具四输入是屏内局部态：刷新后留在本工具重选（同工具二/三口径）
     store.view = 'report'
+    return
+  }
+  if (saved.view === 'tools') {
+    // 小工具集合无状态：刷新后留在本工具重新上传
+    store.view = 'tools'
     return
   }
   // 只剩 convert 走项目还原；未知形态（存档损坏/更旧版本）留在首页，不猜
@@ -282,7 +287,7 @@ watch(
 )
 
 /** 首页 → 进入工具；屏号保留（回首页不丢已上传大纲，重新进入仍在原屏） */
-export function openTool(tool: 'convert' | 'trace' | 'regress' | 'report'): void {
+export function openTool(tool: 'convert' | 'trace' | 'regress' | 'report' | 'tools'): void {
   store.view = tool
 }
 

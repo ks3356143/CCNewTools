@@ -83,6 +83,13 @@ function trackGlow(e: MouseEvent): void {
       </button>
     </div>
 
+    <button class="mini-bar" @click="openTool('tools')" @mousemove="trackGlow">
+      <span class="mb-icon"><v-icon size="17">mdi-tools</v-icon></span>
+      <span class="mb-name">小工具集合</span>
+      <span class="mb-items">说明 → 记录 · 记录 → 说明 · 单元格填充 / 清空 · 提取右侧内容</span>
+      <v-icon size="15" class="mb-go">mdi-arrow-right</v-icon>
+    </button>
+
     <div class="foot">
       <span class="offline">离线运行 · 文档内容不出本机</span>
       <span class="mono">v{{ appVersion }}</span>
@@ -231,6 +238,46 @@ function trackGlow(e: MouseEvent): void {
 .enter :deep(.v-icon) { transition: transform var(--cn-dur-2) var(--cn-ease-out); }
 .card:hover .enter :deep(.v-icon) { transform: translateX(4px); }
 
+/* ---- 小工具集合入口条（15-小工具集合：不占四卡版面，卡片下方一条） ---- */
+.mini-bar {
+  --mx: 70%; --my: 50%;
+  position: relative; overflow: hidden;
+  width: 100%; max-width: 1240px; margin: 18px auto 0;
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 16px; cursor: pointer; text-align: left;
+  background: var(--cn-surface);
+  border: 1px solid var(--cn-border-strong); border-radius: var(--cn-r-3);
+  box-shadow: var(--cn-shadow-1);
+  transition: box-shadow var(--cn-dur-2) var(--cn-ease-out), border-color var(--cn-dur-2) var(--cn-ease-out);
+  animation: rise var(--cn-dur-5) var(--cn-ease-out) both;
+  animation-delay: 520ms;
+}
+.mini-bar::before {
+  content: "";
+  position: absolute; inset: 0; pointer-events: none; z-index: 0;
+  opacity: 0;
+  background: radial-gradient(220px circle at var(--mx) var(--my), rgba(47, 128, 232, 0.11), transparent 68%);
+  transition: opacity var(--cn-dur-2) var(--cn-ease-out);
+}
+.mini-bar:hover { box-shadow: var(--cn-shadow-2); border-color: var(--cn-accent-line); }
+.mini-bar:hover::before { opacity: 1; }
+.mini-bar:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 3px; }
+.mb-icon {
+  position: relative; z-index: 1;
+  width: 30px; height: 30px; flex: none; display: grid; place-items: center;
+  color: var(--cn-accent); background: var(--cn-accent-soft);
+  border: 1px solid var(--cn-accent-line); border-radius: var(--cn-r-2);
+}
+.mb-name { position: relative; z-index: 1; flex: none; color: var(--cn-fg); font-size: 13.5px; font-weight: 650; }
+.mb-items {
+  position: relative; z-index: 1; flex: 1; min-width: 0;
+  color: var(--cn-muted); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mb-go { position: relative; z-index: 1; flex: none; color: var(--cn-accent); transition: transform var(--cn-dur-2) var(--cn-ease-out); }
+.mini-bar:hover .mb-go { transform: translateX(4px); }
+@media (max-width: 760px) { .mb-items { display: none; } }
+
 /* ---- 页脚 ---- */
 .foot {
   position: relative; margin-top: auto; padding-top: 34px;
@@ -258,8 +305,8 @@ function trackGlow(e: MouseEvent): void {
   .foot { flex-direction: column; gap: 6px; padding-top: 24px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kicker, .title, .sub, .card, .foot { animation: none; }
-  .card::before, .card::after { animation: none; opacity: 0; }
+  .kicker, .title, .sub, .card, .mini-bar, .foot { animation: none; }
+  .card::before, .card::after, .mini-bar::before { animation: none; opacity: 0; }
   .card, .icon, .enter :deep(.v-icon) { transition: none; }
 }
 </style>

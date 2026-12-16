@@ -12,6 +12,7 @@ import TraceScreen2 from './screens/TraceScreen2.vue'
 import RegressScreen1 from './screens/RegressScreen1.vue'
 import RegressScreen2 from './screens/RegressScreen2.vue'
 import ReportScreen1 from './screens/ReportScreen1.vue'
+import ToolsScreen from './screens/ToolsScreen.vue'
 import { Toaster, toast as ding } from '@yusufceng1z/ding-vue'
 
 // vite define 注入（来源根 package.json）；必须先绑到局部常量——模板里直接写裸标识符
@@ -129,12 +130,12 @@ function stepClick(n: number): void {
       </button>
       <div class="brand">
         <div class="brand-mark"><v-icon size="17">mdi-file-word-box</v-icon></div>
-        <span class="app-title">{{ store.view === 'home' ? '测试文档工具集' : store.view === 'convert' ? '大纲转换' : store.view === 'trace' ? '追踪文档生成' : store.view === 'regress' ? '回归测试说明' : '报告统计与需求符合性' }}</span>
+        <span class="app-title">{{ store.view === 'home' ? '测试文档工具集' : store.view === 'convert' ? '大纲转换' : store.view === 'trace' ? '追踪文档生成' : store.view === 'regress' ? '回归测试说明' : store.view === 'tools' ? '小工具集合' : '报告统计与需求符合性' }}</span>
         <span class="ver">v{{ appVersion }}</span>
         <span class="local-chip" title="解析、核对与生成都在本机完成"><i />本地引擎 · 离线可用</span>
       </div>
       <div class="spacer" />
-      <nav v-if="store.view !== 'home'" class="stepper">
+      <nav v-if="store.view !== 'home' && store.view !== 'tools'" class="stepper">
         <template v-for="(t, i) in curSteps" :key="t">
           <button
             class="step"
@@ -170,6 +171,7 @@ function stepClick(n: number): void {
         <RegressScreen1 v-else-if="store.view === 'regress' && store.regressScreen === 1" />
         <RegressScreen2 v-else-if="store.view === 'regress'" />
         <ReportScreen1 v-else-if="store.view === 'report'" />
+        <ToolsScreen v-else-if="store.view === 'tools'" />
         <TraceScreen1 v-else-if="store.traceScreen === 1" />
         <TraceScreen2 v-else />
       </Transition>

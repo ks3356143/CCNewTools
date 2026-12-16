@@ -221,3 +221,51 @@ export async function reportGenerate(
   const res = await fetch('/api/report/generate', { method: 'POST', body: form })
   return (await res.json()) as ReportGenerateResponse
 }
+
+/* ---------------- 小工具集合（15-小工具集合） ---------------- */
+
+/** 说明→记录 / 记录→说明 转换响应：产物直出 base64（无落盘通道） */
+export interface ToolsConvertResponse {
+  ok: boolean
+  error?: string
+  doc?: string
+  name?: string
+  stats?: { cases: number; steps: number }
+  issues?: Issue[]
+}
+
+export async function toolsConvert(
+  mode: 'spec2rec' | 'rec2spec',
+  file: File,
+  params: GlobalParams
+): Promise<ToolsConvertResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('params', JSON.stringify(params))
+  const res = await fetch('/api/tools/' + mode, { method: 'POST', body: form })
+  return (await res.json()) as ToolsConvertResponse
+}
+
+/** 单元格填充 / 清空 / 提取响应 */
+export interface ToolsCellsResponse {
+  ok: boolean
+  error?: string
+  doc?: string
+  hit?: number
+  filled?: number
+  cleared?: number
+  rows?: string[][]
+  tableCount?: number
+}
+
+export async function toolsCells(
+  op: 'fill' | 'clear' | 'extract',
+  file: File,
+  fields: Record<string, string>
+): Promise<ToolsCellsResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  for (const [k, v] of Object.entries(fields)) form.append(k, v)
+  const res = await fetch('/api/tools/cells/' + op, { method: 'POST', body: form })
+  return (await res.json()) as ToolsCellsResponse
+}
