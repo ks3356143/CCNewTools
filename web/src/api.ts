@@ -305,3 +305,29 @@ export async function toolsCheckup(file: File): Promise<ToolsCheckupResponse> {
   const res = await fetch('/api/tools/checkup', { method: 'POST', body: form })
   return (await res.json()) as ToolsCheckupResponse
 }
+
+/* ---------------- 外发清理（15-小工具集合 tab6） ---------------- */
+
+export interface ToolsCleanupOptions {
+  acceptRevisions: boolean
+  clearComments: boolean
+  clearProps: boolean
+}
+
+export interface ToolsCleanupResponse {
+  ok: boolean
+  error?: string
+  doc?: string
+  name?: string
+  stats?: { revisions: number; comments: number; props: number; cellMarks: number }
+  issues?: Issue[]
+}
+
+/** 外发清理：三项可多选，产物直出 base64 */
+export async function toolsCleanup(file: File, options: ToolsCleanupOptions): Promise<ToolsCleanupResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('options', JSON.stringify(options))
+  const res = await fetch('/api/tools/cleanup', { method: 'POST', body: form })
+  return (await res.json()) as ToolsCleanupResponse
+}

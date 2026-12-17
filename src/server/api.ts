@@ -19,6 +19,7 @@ import { extractDocCases, detectDocKind } from '../core/tools/doc2doc.ts'
 import { swapCaseTables } from '../core/tools/swap.ts'
 import { fillCells, clearCells, extractCells } from '../core/tools/cells.ts'
 import { checkRecord } from '../core/tools/checkup.ts'
+import { cleanupDocx } from '../core/tools/cleanup.ts'
 import type { ParsedOutline } from '../core/domain.ts'
 import type { TraceRowVM, TraceTable } from '../core/trace/table.ts'
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../core/domain.ts'
@@ -223,6 +224,9 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
     }
     if (url.pathname === '/api/tools/checkup' && req.method === 'POST') {
       return await apiToolsCheckup(req)
+    }
+    if (url.pathname === '/api/tools/cleanup' && req.method === 'POST') {
+      return await apiToolsCleanup(req)
     }
     // 项目制本地数据管理（09）
     if (url.pathname === '/api/projects' && req.method === 'GET') {
@@ -1291,6 +1295,57 @@ async function apiToolsCheckup(req: Request): Promise<Response> {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     appendLog(`ERROR 小工具·记录交付体检 ${name}：${msg}`)
+    return Response.json({ ok: false, error: msg }, { status: 400 })
+  }
+}
+
+/** 外发清理（15-小工具集合 tab6）：接受修订 / 清批注 / 清属性，三项可多选，产物直出 base64 */
+async function apiToolsCleanup(req: Request): Promise<Response> {
+  logUploadStart(req, '小工具·外发清理')
+  const form = await req.formData()
+  const file = form.get('file')
+  if (!(file instanceof File)) {
+    return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
+  }
+  const name = fixFileName(file.name || '未命名.docx')
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（小工具·外发清理）`)
+
+  let opts = { acceptRevisions: false, clearComments: false, clearProps: false }
+  const raw = String(form.get('options') ?? '')
+  if (raw !== '') {
+    try {
+      const parsed = JSON.parse(raw) as Partial<typeof opts>
+      opts = {
+        acceptRevisions: parsed.acceptRevisions === true,
+        clearComments: parsed.clearComments === true,
+        clearProps: parsed.clearProps === true
+      }
+    } catch {
+      return Response.json({ ok: false, error: '参数格式错误' }, { status: 400 })
+    }
+  }
+  if (!opts.acceptRevisions && !opts.clearComments && !opts.clearProps) {
+    return Response.json({ ok: false, error: '请至少勾选一项清理内容' }, { status: 400 })
+  }
+
+  try {
+    const issues = new IssueCollector()
+    const r = cleanupDocx(Buffer.from(bytes), opts)
+    if (r.stats.cellMarks > 0) {
+      issues.warning('CLEANUP_CELL_MARKS', `有 ${r.stats.cellMarks} 处单元格插入/删除修订只剥掉了标记、单元格结构保持原样，请人工确认`)
+    }
+    appendLog(`小工具·外发清理：${name}，修订 ${r.stats.revisions} 处 / 批注 ${r.stats.comments} 条 / 属性 ${r.stats.props} 项`)
+    return Response.json({
+      ok: true,
+      doc: r.doc.toString('base64'),
+      name: '已清理-' + name,
+      stats: r.stats,
+      issues: issues.issues
+    })
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    appendLog(`ERROR 小工具·外发清理 ${name}：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
 }

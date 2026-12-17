@@ -7,7 +7,7 @@ import { activeSuspects } from './suspect.ts'
 import { DEFAULT_PARAMS } from '../../src/core/domain.ts'
 
 /** 小工具集合的 tab 键（首页小卡直达对应工具用） */
-export type ToolsTabKey = 'spec2rec' | 'rec2spec' | 'cells' | 'extract' | 'checkup'
+export type ToolsTabKey = 'spec2rec' | 'rec2spec' | 'cells' | 'extract' | 'checkup' | 'cleanup'
 
 export const store = reactive({
   /** 顶层视图：首页 / 工具一（大纲转换）/ 工具二（追踪文档生成）/ 工具三（回归测试说明）——11-工具集首页 */

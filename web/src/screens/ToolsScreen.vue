@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, reactive } from 'vue'
 import { store, showToast, scheduleSettingsSave, type ToolsTabKey } from '../store.ts'
-import { toolsConvert, toolsCells, toolsCheckup, downloadBase64, base64KB, type CheckupKind, type CheckupReport } from '../api.ts'
+import { toolsConvert, toolsCells, toolsCheckup, toolsCleanup, downloadBase64, base64KB, type CheckupKind, type CheckupReport } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
 import type { Issue } from '../types.ts'
 
-/** 小工具集合（15-小工具集合）：五个一次性工具，单屏五 tab，无状态 */
+/** 小工具集合（15-小工具集合）：六个一次性工具，单屏六 tab，无状态 */
 type TabKey = ToolsTabKey
 
 const TABS: Array<{ key: TabKey; label: string; hint: string }> = [
@@ -13,7 +13,8 @@ const TABS: Array<{ key: TabKey; label: string; hint: string }> = [
   { key: 'rec2spec', label: '记录 → 说明', hint: '把测试记录反向生成测试说明（含用例清单与需求追踪表）' },
   { key: 'cells', label: '单元格填充 / 清空', hint: '按单元格标题定位右侧格，批量写入或清空' },
   { key: 'extract', label: '提取右侧内容', hint: '按单元格标题把右侧内容汇总成表，可复制贴进 Word' },
-  { key: 'checkup', label: '记录交付体检', hint: '检查测试记录交付前的必填项：执行列、人员时间、编号追踪、问题单' }
+  { key: 'checkup', label: '记录交付体检', hint: '检查测试记录交付前的必填项：执行列、人员时间、编号追踪、问题单' },
+  { key: 'cleanup', label: '外发清理', hint: '接受全部修订、清空批注、清文档属性，外发或归档前一键清干净' }
 ]
 
 const KINDS: CheckupKind[] = ['exec', 'people', 'id', 'problem']
@@ -50,6 +51,8 @@ const usedLabels = computed(() => labels.value.map(s => s.trim()).filter(s => s 
 
 const report = ref<CheckupReport | null>(null)
 const filter = ref<'all' | CheckupKind>('all')
+const cleanupOpts = reactive({ acceptRevisions: true, clearComments: true, clearProps: true })
+const cleanupNote = ref('')
 const shownProblems = computed(() => {
   const r = report.value
   if (r === null) return []
@@ -66,6 +69,7 @@ function resetOutput(): void {
   tableCount.value = 0
   report.value = null
   filter.value = 'all'
+  cleanupNote.value = ''
 }
 
 function switchTab(k: TabKey): void {
@@ -295,6 +299,30 @@ async function copyProblems(): Promise<void> {
   }
 }
 
+async function cleanup(): Promise<void> {
+  const f = needFile()
+  if (f === null) return
+  if (!cleanupOpts.acceptRevisions && !cleanupOpts.clearComments && !cleanupOpts.clearProps) {
+    error.value = '请至少勾选一项清理内容'
+    return
+  }
+  const myTab = tab.value
+  await run(async () => {
+    const r = await toolsCleanup(f, { ...cleanupOpts })
+    if (stale(myTab)) return
+    if (!r.ok || r.doc === undefined) {
+      error.value = r.error ?? '清理失败'
+      return
+    }
+    result.value = { name: r.name ?? '已清理.docx', doc: r.doc, sizeKB: base64KB(r.doc) }
+    const s = r.stats
+    cleanupNote.value = s === undefined
+      ? ''
+      : `修订 ${s.revisions} 处 · 批注 ${s.comments} 条 · 属性 ${s.props} 项` + (s.cellMarks > 0 ? ` · 单元格标记 ${s.cellMarks} 处需人工确认` : '')
+    issues.value = r.issues ?? []
+  })
+}
+
 function download(): void {
   if (result.value !== null) downloadBase64(result.value.doc, result.value.name)
 }
@@ -305,7 +333,7 @@ function download(): void {
     <header class="head">
       <div class="kicker">TOOLS · 一次性处理</div>
       <h1 class="title">小工具集合</h1>
-      <p class="sub">说明与记录互转、单元格批量填充 / 清空、按标题提取内容、记录交付体检。上传即处理，不进项目库。</p>
+      <p class="sub">说明与记录互转、单元格批量填充 / 清空、按标题提取内容、记录交付体检、外发清理。上传即处理，不进项目库。</p>
     </header>
 
     <nav class="tabs" role="tablist" :style="{ '--i': tabIndex }">
@@ -429,6 +457,19 @@ function download(): void {
       </div>
     </section>
 
+    <!-- 外发清理 -->
+    <section v-else-if="tab === 'cleanup'" key="cleanup" class="panel">
+      <div class="checks">
+        <v-checkbox v-model="cleanupOpts.acceptRevisions" label="接受全部修订" density="compact" hide-details />
+        <v-checkbox v-model="cleanupOpts.clearComments" label="清空批注" density="compact" hide-details />
+        <v-checkbox v-model="cleanupOpts.clearProps" label="清文档属性" density="compact" hide-details />
+      </div>
+      <p class="note">接受修订：插入保留、删除丢弃、格式变更只留最终结果、行删除整行移除；单元格插入/删除修订只剥标记、不动表格结构（会点名需人工确认）。清属性：作者、最后修改者、修订次数、公司、管理者；标题与主题保留。除被清理的内容外，其余正文逐字节不变。</p>
+      <div class="actions">
+        <v-btn color="primary" :loading="busy" @click="cleanup">开始清理</v-btn>
+      </div>
+    </section>
+
     <!-- 提取右侧内容 -->
     <section v-else key="extract" class="panel">
       <div class="fields">
@@ -464,7 +505,7 @@ function download(): void {
         <div>
           <div class="res-name">{{ result.name }}</div>
           <div class="res-meta">
-            {{ result.sizeKB }} KB<span v-if="stats !== null"> · {{ stats.cases }} 例 / {{ stats.steps }} 步</span><span v-if="stats !== null && stats.tables !== undefined"> · 换表 {{ stats.tables }} 张</span><span v-if="cellsNote !== ''"> · {{ cellsNote }}</span>
+            {{ result.sizeKB }} KB<span v-if="stats !== null"> · {{ stats.cases }} 例 / {{ stats.steps }} 步</span><span v-if="stats !== null && stats.tables !== undefined"> · 换表 {{ stats.tables }} 张</span><span v-if="cellsNote !== ''"> · {{ cellsNote }}</span><span v-if="cleanupNote !== ''"> · {{ cleanupNote }}</span>
           </div>
         </div>
       </div>
@@ -498,17 +539,17 @@ function download(): void {
 .title { margin: 0; font-family: var(--cn-font-display); font-size: 26px; font-weight: 660; color: var(--cn-fg); }
 .sub { margin: 8px 0 0; color: var(--cn-muted); font-size: 13px; line-height: 1.8; }
 
-/* tab 条：五等分 + 滑动高亮块（transform 位移，纯 CSS 计算，不做 DOM 测量） */
+/* tab 条：六等分 + 滑动高亮块（transform 位移，纯 CSS 计算，不做 DOM 测量） */
 .tabs {
   position: relative;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(6, 1fr);
   padding: 4px;
   border: 1px solid var(--cn-border-strong); border-radius: var(--cn-r-3);
   background: var(--cn-surface-soft);
 }
 .tab-ind {
   position: absolute; top: 4px; bottom: 4px; left: 4px;
-  width: calc((100% - 8px) / 5);
+  width: calc((100% - 8px) / 6);
   border: 1px solid var(--cn-accent); border-radius: var(--cn-r-2);
   background: var(--cn-accent-soft);
   transform: translateX(calc(var(--i) * 100%));
@@ -575,6 +616,7 @@ function download(): void {
 .param-input :deep(.v-field__input) { font-size: 12.5px; min-height: 36px; padding-top: 0; padding-bottom: 0; }
 .note { margin: 0; color: var(--cn-muted); font-size: 11.5px; line-height: 1.7; }
 .actions { display: flex; gap: 10px; }
+.checks { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 
 .alert { margin: 0; }
 .result {
