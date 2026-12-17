@@ -593,6 +593,8 @@ function download(): void {
 .preview { border: 1px solid var(--cn-border); border-radius: var(--cn-r-2); overflow: auto; max-height: 420px; }
 .pv-head { padding: 8px 12px; color: var(--cn-muted); font-size: 11.5px; border-bottom: 1px solid var(--cn-border); background: var(--cn-surface-soft); }
 .preview table { width: 100%; border-collapse: collapse; font-size: 12px; }
+/* 窄屏下 6 列表格会被压到逐字换行，给最小宽度让预览区横向滚动（容器已有 overflow:auto） */
+.check .preview table { min-width: 640px; }
 .preview th, .preview td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--cn-row-line); vertical-align: top; }
 .preview th { position: sticky; top: 0; background: var(--cn-surface-soft); color: var(--cn-fg); font-weight: 600; }
 
