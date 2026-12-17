@@ -19,6 +19,8 @@ export interface RegFailCase {
   recordCaseName: string
   /** 大纲转换行 caseId（YL_…_001 形态）；未匹配为空串 */
   caseId: string
+  /** 大纲行的选择键（标识+项标识+章节；撞号时唯一）；未匹配为空串 */
+  rowKey: string
   mingcheng: string
   summary: string
   stepCount: number
@@ -83,15 +85,45 @@ export function segDropVariants(base: string): Array<{ variant: string; dropped:
   return out
 }
 
+/** 撞号按序配对游标（工具三/工具四共用，2026-12-17）：
+ *  配对文档里同标识多候选且用例名消歧失败时，按出现顺序逐个配对；候选用完的行记溢出（调用方留空 + 告警）。 */
+export interface MatchCursor {
+  used: Map<string, number>
+  dups: Set<string>
+  overflow: string[]
+}
+
+export function newMatchCursor(): MatchCursor {
+  return { used: new Map(), dups: new Set(), overflow: [] }
+}
+
+/** 大纲转换行的选择键：用例标识 + 测试项标识 + 章节号（撞号时唯一；勾选按行不按标识） */
+export function rowKeyOf(r: CaseRow): string {
+  return r.caseId + '\u0000' + r.itemItemId + '\u0000' + r.chapter
+}
+
 /** 同标识多命中时按用例名消歧（2026-11-22 报告工具全流程检查实证的撞号真 bug）：
  *  真实大纲存在同一 itemId 撞号在两个章节、各有一行同名 caseId 的形态
  *  （如 XQ_SU_ZSPG 在 .4.2.35 的设置功能与 .7.1.3.5 的知识评估功能测试各有一个 YL_SU_ZSPG_001），
  *  盲取第一行会把记录结果记到错误项头上——记录表的「测试用例名称」格与大纲用例名一致才是同一行的硬证据；
- *  名称对不上再回退首个（byName=false，由调用方出告警兜底）。 */
-function pickByName(cands: CaseRow[], rec: RecordCase): { row: CaseRow; byName: boolean } {
-  if (rec.caseName.trim() === '' || cands.length === 1) return { row: cands[0], byName: false }
-  const hit = cands.find(r => normText(r.mingcheng) === normText(rec.caseName))
-  return hit !== undefined ? { row: hit, byName: true } : { row: cands[0], byName: false }
+ *  名称对不上时按出现顺序配对（游标），候选用完返回 null（调用方留空 + 告警）。 */
+function pickByName(cands: CaseRow[], rec: RecordCase, cursor?: MatchCursor, key = ''): { row: CaseRow | null; byName: boolean } {
+  if (cands.length === 1) return { row: cands[0], byName: false }
+  if (rec.caseName.trim() !== '') {
+    const hit = cands.find(r => normText(r.mingcheng) === normText(rec.caseName))
+    if (hit !== undefined) return { row: hit, byName: true }
+  }
+  if (cursor !== undefined) {
+    cursor.dups.add(rec.caseId)
+    const n = cursor.used.get(key) ?? 0
+    if (n < cands.length) {
+      cursor.used.set(key, n + 1)
+      return { row: cands[n], byName: false }
+    }
+    cursor.overflow.push(rec.caseId)
+    return { row: null, byName: false }
+  }
+  return { row: cands[0], byName: false }
 }
 
 /** 记录用例名剥尾部序号（同事口径：一个子项可写多张用例表，「…功能测试1」～「…测试14」同指一个大纲用例）。
@@ -103,15 +135,22 @@ const stripTailNum = (n: string): string => {
 }
 
 /** 记录用例 → 大纲转换行：精确 → 去尾号前缀 → 记录追踪行标识定位单用例测试项兜底。
- *  精确命中多个（同标识跨项重名）按用例名消歧，名称对不上回退首个 + baseCount，由调用方出告警。
+ *  精确命中多个（同标识跨项重名）按用例名消歧；名称对不上时按出现顺序配对（传了 cursor），
+ *  候选用完返回 null，由调用方留空 + 告警。
  *  （工具四报告统计复用同一匹配口径，2026-11-22 起导出） */
-export function matchRow(rows: CaseRow[], rec: RecordCase): MatchResult | null {
+export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor): MatchResult | null {
   const exact = rows.filter(r => normId(r.caseId) === normId(rec.caseId))
-  if (exact.length > 0) { const p = pickByName(exact, rec); return { ...p, kind: 'exact', baseCount: exact.length } }
+  if (exact.length > 0) {
+    const p = pickByName(exact, rec, cursor, 'e:' + normId(rec.caseId))
+    return p.row === null ? null : { row: p.row, byName: p.byName, kind: 'exact', baseCount: exact.length }
+  }
   const b = baseId(normId(rec.caseId))
   if (b !== '') {
     const same = rows.filter(r => baseId(normId(r.caseId)) === b)
-    if (same.length > 0) { const p = pickByName(same, rec); return { ...p, kind: 'base', baseCount: same.length } }
+    if (same.length > 0) {
+      const p = pickByName(same, rec, cursor, 'b:' + b)
+      return p.row === null ? null : { row: p.row, byName: p.byName, kind: 'base', baseCount: same.length }
+    }
     // 段级对齐：记录标识多一段子项号（YL_IO_RWGL_IO01_001 ↔ 大纲 YL_IO_RWGL_001）。
     // 删段候选必须全落同一个大纲基形（跨多个基形 = 歧义不猜）。落位优先级：
     // 用例级子项标识硬键（大纲标题（XQ_IO_RWGL_IO01）派生）→ 用例名 → 剥尾部序号用例名 → 子项号序数
@@ -140,8 +179,9 @@ export function matchRow(rows: CaseRow[], rec: RecordCase): MatchResult | null {
       if (pool.length > 0) {
         const hard = pool.filter(r => 'YL_' + normId(r.itemId).replace(/^XQ_/, '') === b)
         if (hard.length === 1) return { row: hard[0], byName: true, kind: 'segdrop', baseCount: 1, segNote: droppedSeg }
-        const p = pickByName(pool, rec)
-        if (p.byName || pool.length === 1) return { ...p, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
+        const p = pickByName(pool, rec, cursor, 's:' + b)
+        if (p.row === null) return null
+        if (p.byName || pool.length === 1) return { row: p.row, byName: p.byName, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
         const st = pool.filter(r => normText(r.mingcheng) === stripTailNum(rec.caseName))
         if (st.length === 1) return { row: st[0], byName: true, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
         // 用例名对不上 → 子项号序数兜底：序数段须有尾号数字、候选全落同一测试项同章节，
@@ -151,13 +191,30 @@ export function matchRow(rows: CaseRow[], rec: RecordCase): MatchResult | null {
         if (ordN >= 1 && ordN <= pool.length && itemKeys.size === 1) {
         return { row: pool[ordN - 1], byName: false, kind: 'segdrop', baseCount: pool.length, segOrdinal: ordN, segNote: droppedSeg }
         }
-        return { row: pool[0], byName: false, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
+        // 序数也不成立：按出现顺序取（游标已在上方 pickByName 里推进过一轮，这里取回同一候选）
+        return { row: p.row, byName: false, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
       }
   }
   }
   if (rec.traceItemId !== '') {
     const inItem = rows.filter(r => normId(r.itemItemId) === normId(rec.traceItemId))
     if (inItem.length === 1) return { row: inItem[0], byName: false, kind: 'single', baseCount: 1 }
+    if (inItem.length > 1) {
+      // 测试项标识写重（撞号）：先用用例名消歧，仍对不上按出现顺序配对，候选用完留空 + 告警
+      const byName = inItem.filter(r => normText(r.mingcheng) === normText(rec.caseName))
+      if (byName.length === 1) return { row: byName[0], byName: true, kind: 'single', baseCount: inItem.length }
+      if (cursor !== undefined) {
+        const key = 'ti:' + normId(rec.traceItemId)
+        cursor.dups.add(rec.caseId)
+        const n = cursor.used.get(key) ?? 0
+        if (n < inItem.length) {
+          cursor.used.set(key, n + 1)
+          return { row: inItem[n], byName: false, kind: 'single', baseCount: inItem.length }
+        }
+        cursor.overflow.push(rec.caseId)
+        return null
+      }
+    }
   }
   // 测试项名称兜底（caseId 路线全断的同事形态：类型码不同 YL_DC3_001 ↔ 大纲 YL_DC_001、
   // YL_SU_PZCTZ ↔ YL_SU_PBTZ，记录测试需求标识是子项级对不上大纲项级）——同名须唯一落在一个
@@ -176,7 +233,7 @@ export function matchRow(rows: CaseRow[], rec: RecordCase): MatchResult | null {
     if (inName.length > 0 && new Set(inName.map(r => r.itemItemId + '\0' + r.chapter)).size === 1) {
       if (inName.length === 1) return { row: inName[0], byName: false, kind: 'item', baseCount: 1, itemRoute: 'single' }
       const p = pickByName(inName, rec)
-      if (p.byName) return { ...p, kind: 'item', baseCount: inName.length, itemRoute: 'name' }
+      if (p.byName && p.row !== null) return { row: p.row, byName: true, kind: 'item', baseCount: inName.length, itemRoute: 'name' }
       const st = inName.filter(r => normText(r.mingcheng) === stripTailNum(rec.caseName))
       if (st.length === 1) return { row: st[0], byName: true, kind: 'item', baseCount: inName.length, itemRoute: 'strip' }
       const subSeg = /([A-Za-z]+)(\d{1,3})$/.exec(b.split('_').slice(-1)[0] ?? '')
@@ -212,7 +269,9 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
 
   const failing = records.filter(r => r.stepResults.some(s => FAIL_RE.test(s)))
   const draft: RegressDraft = { types: [], unmatched: [], issues: issues.issues, stats: { recordCases: records.length, failed: failing.length, matched: 0 } }
-  const usedRows = new Set<string>()
+  // 撞号时同标识可能对应多条大纲行：按行去重（按 caseId 会把第二条误判成「重复匹配」丢掉）
+  const usedRows = new Set<CaseRow>()
+  const cursor = newMatchCursor()
   // 类型序按大纲转换行顺序（= 大纲测试项顺序）；reqChapter 与产物 4.1.x/6.x 的自动编号同序对号
   const typeOrder: string[] = []
   const typeIdx = new Map<string, number>()
@@ -221,14 +280,17 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
   const hitItemKeys = new Set<string>()
 
   for (const rec of failing) {
-    const m = matchRow(rows, rec)
+    const overflowBefore = cursor.overflow.length
+    const m = matchRow(rows, rec, cursor)
     const failSteps: number[] = []
     rec.stepResults.forEach((s, i) => { if (FAIL_RE.test(s)) failSteps.push(i + 1) })
     if (m === null) {
+      const overflowed = cursor.overflow.length > overflowBefore
       const fcGhost: RegFailCase = {
         recordCaseId: rec.caseId,
         recordCaseName: rec.caseName,
         caseId: '',
+        rowKey: '',
         mingcheng: rec.caseName,
         summary: '',
         stepCount: rec.stepResults.length,
@@ -243,7 +305,11 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
         chapter: '',
         reqChapter: ''
       }
-      issues.warning('REGRESS_NO_MATCH', '记录用例 ' + rec.caseId + '（' + rec.caseName + '）在测试大纲中未找到对应用例，默认不生成，请人工核对', rec.typeName)
+      if (overflowed) {
+        issues.warning('REGRESS_ALIGN_DUP_OVERFLOW', '记录用例 ' + rec.caseId + '（' + rec.caseName + '）的标识在大纲中重复且候选已用完，未匹配，请人工补齐', rec.typeName)
+      } else {
+        issues.warning('REGRESS_NO_MATCH', '记录用例 ' + rec.caseId + '（' + rec.caseName + '）在测试大纲中未找到对应用例，默认不生成，请人工核对', rec.typeName)
+      }
       draft.unmatched.push(fcGhost)
       continue
     }
@@ -252,6 +318,7 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
       recordCaseId: rec.caseId,
       recordCaseName: rec.caseName,
       caseId: row.caseId,
+      rowKey: rowKeyOf(row),
       mingcheng: row.mingcheng,
       summary: row.summary,
       stepCount: rec.stepResults.length,
@@ -259,32 +326,32 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
       problemId: rec.problemId,
       executed: rec.executed,
       recordTypeName: rec.typeName,
-      matched: !usedRows.has(row.caseId),
+      matched: !usedRows.has(row),
       typeName: row.typeName,
       itemName: row.itemName,
       itemId: row.itemItemId,
       chapter: row.chapter,
       reqChapter: ''
     }
-    if (usedRows.has(row.caseId)) {
+    if (usedRows.has(row)) {
       issues.warning('REGRESS_DUP_MATCH', '记录中多个用例表（' + rec.caseId + '）匹配到大纲同一用例 ' + row.caseId + '，仅生成一次', rec.caseName)
       fc.matched = false
       draft.unmatched.push(fc)
       continue
     }
-    usedRows.add(row.caseId)
+    usedRows.add(row)
     hitItemKeys.add(row.itemItemId + '\0' + row.chapter)
     draft.stats.matched++
     // —— 配套性比对（每命中一条不通过用例做五项核对）——
     if (m.kind === 'exact' && m.baseCount > 1) {
-      issues.warning('REGRESS_DUP_CASEID', '大纲中 ' + m.baseCount + ' 个用例共用标识 ' + rec.caseId + '（跨测试项重名），已按第一个匹配，请人工核对章节归属', rec.caseName)
+      issues.warning('REGRESS_DUP_CASEID', '大纲中 ' + m.baseCount + ' 个用例共用标识 ' + rec.caseId + '（跨测试项重名），已按' + (m.byName ? '用例名称' : '出现顺序') + '配对，请人工核对章节归属', rec.caseName)
     }
     if (m.kind === 'segdrop' && m.baseCount > 1 && !m.byName) {
-      // 段级对齐的猜测性落位（序数或回退首个）必须点名，别让人猜程序怎么对的
+      // 段级对齐的猜测性落位（序数或按出现顺序）必须点名，别让人猜程序怎么对的
       issues.warning(
         'REGRESS_SEG_MATCH',
         '记录标识 ' + rec.caseId + ' 比大纲用例标识多一段子项号「' + (m.segNote ?? '') + '」且用例名称对不上，已按' +
-          (m.segOrdinal !== undefined ? '子项号序数对应到该测试项第 ' + m.segOrdinal + ' 个用例' : '第一个匹配') +
+          (m.segOrdinal !== undefined ? '子项号序数对应到该测试项第 ' + m.segOrdinal + ' 个用例' : '出现顺序') +
           '（' + row.caseId + '）处理，请人工核对',
         rec.caseName
       )
@@ -297,7 +364,7 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
         rec.caseName
       )
     } else if (m.kind !== 'exact' && m.kind !== 'segdrop' && m.kind !== 'item' && m.baseCount > 1) {
-      issues.warning('REGRESS_ID_AMBIG', '记录标识 ' + rec.caseId + ' 无用例尾号，对应测试项下有 ' + m.baseCount + ' 个用例，已按第一个（' + row.caseId + '）处理，请人工核对', rec.caseName)
+      issues.warning('REGRESS_ID_AMBIG', '记录标识 ' + rec.caseId + ' 无用例尾号，对应测试项下有 ' + m.baseCount + ' 个用例，已按出现顺序取到（' + row.caseId + '），请人工核对', rec.caseName)
     }
     if (rec.traceItemId !== '' && row.itemItemId !== '' && m.kind !== 'item') {
       // 记录「测试需求标识」可写测试项级（XQ_SU_MCPM）也可写用例级（XQ_SU_MCPM_SU03，WQ 记录习惯）——
@@ -328,6 +395,13 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
     }
     fc.reqChapter = '4.1.' + (typeIdx.get(row.typeName)! + 1)
     typeBucket.get(row.typeName)!.push(fc)
+  }
+  if (cursor.dups.size > 0) {
+    issues.warning(
+      'REGRESS_ALIGN_DUP',
+      '大纲里有 ' + cursor.dups.size + ' 个用例标识重复（如「' + [...cursor.dups][0] + '」），已按出现顺序配对，请人工核对',
+      '用例标识'
+    )
   }
   for (const t of typeOrder) {
     draft.types.push({ typeName: t, reqChapter: '4.1.' + (typeIdx.get(t)! + 1), cases: typeBucket.get(t)! })
@@ -402,12 +476,24 @@ export function buildRegressData(parsed: ParsedOutline, records: RecordCase[], s
   const issues = new IssueCollector()
   const rows = convertToTemplateData(parsed, params).cases
   const selected = new Set(selectedCaseIds)
-  const picked = rows.filter(r => selected.has(r.caseId))
+  // 勾选按行键（标识+项标识+章节）；旧前端传纯用例标识时兼容按标识勾选，撞号会勾中全部同号用例
+  const legacy = new Set(selectedCaseIds.filter(k => !k.includes('\u0000')))
+  const picked = rows.filter(r => selected.has(rowKeyOf(r)) || legacy.has(r.caseId))
+  if (legacy.size > 0) {
+    issues.info('REGRESS_LEGACY_SELECT', '收到旧格式的勾选（按用例标识），标识重复时会勾中全部同号用例，建议刷新页面后重新勾选', '用例标识')
+  }
   if (picked.length === 0) issues.error('REGRESS_EMPTY', '没有勾选任何用例，无法生成回归测试说明')
 
   // 大纲项速查：追踪行要用项的原章节号与项名（原封不动）。
   //  键 = 标识+章节号（与说明工具同约定）：同标识撞号的多个项以章节号区分，按 itemId 单键会取错项（2026-11-22 鲁棒性审查）
-  const itemByKey = new Map(parsed.items.map(it => [itemKey(it.itemId, it.chapter), it]))
+  const itemByKey = new Map<string, (typeof parsed.items)[number]>()
+  for (const it of parsed.items) {
+    const k = itemKey(it.itemId, it.chapter)
+    if (itemByKey.has(k)) {
+      issues.warning('REGRESS_ITEM_KEY_DUP', '大纲里测试项标识 ' + it.itemId + ' 在章节 ' + (it.chapter || '（无章节号）') + ' 下重复出现，回归说明按最后一个取项名，请人工核对', it.name)
+    }
+    itemByKey.set(k, it)
+  }
   // 类型序（与草稿一致：picked 的大纲序即类型首现序）；4.1.x/6.x 标题编号由模板样式自动生成
   const typeIdx = new Map<string, number>()
   // 4.1 与 6 章各自独立的标题镜像状态（共前缀抑制按各自序列走）；超深路径告警去重

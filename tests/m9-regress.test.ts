@@ -292,7 +292,12 @@ describe('M9 选择与数据组装', () => {
   })
 })
 
-describe('M9 /api/regress 端到端', () => {
+/** 回归/报告模板是涉密派生件、不入库（.gitignore）：干净克隆（CI）缺文件时跳过依赖它们的测试 */
+const HAS_REG_TPL =
+  existsSync(join(import.meta.dir, '../模板/回归测试说明模板.docx')) &&
+  existsSync(join(import.meta.dir, '../模板/回归测试记录模板.docx'))
+
+describe.skipIf(!HAS_REG_TPL)('M9 /api/regress 端到端', () => {
   const server = Bun.serve({ port: 0, fetch: handle })
   const base = server.url.toString().replace(/\/$/, '')
 
@@ -424,7 +429,7 @@ describe('M9 /api/regress 端到端', () => {
   })
 })
 
-describe('回归模板守门（2026-11-22 用户拍板）', () => {
+describe.skipIf(!HAS_REG_TPL)('回归模板守门（2026-11-22 用户拍板）', () => {
   test('模板无「需求的可追踪性」且全部节为竖版 A4', () => {
     const raw = new PizZip(readFileSync('模板/回归测试说明模板.docx')).file('word/document.xml')!.asText()
     expect(raw).not.toContain('需求的可追踪性')

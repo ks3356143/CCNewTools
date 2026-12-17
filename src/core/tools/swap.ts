@@ -46,6 +46,7 @@ export function swapCaseTables(
   const renderedChunks = bodyChunks(rendered.xml)
   const parser = new DOMParser()
 
+  // 逐块 DOM 化（用完即弃）：整份解析在千级用例下反而更慢，且内存峰值高
   const tables: Array<{ doc: Document; el: Element }> = []
   for (const r of renderedChunks.ranges) {
     const chunk = rendered.xml.slice(r.from, r.to)

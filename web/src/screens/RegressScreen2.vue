@@ -6,26 +6,26 @@ import type { RegFailCase } from '../types.ts'
 
 // 回归测试说明 第 2 步（F11/13）：不通过用例勾选 → 生成 → 结果卡
 const selected = ref<string[]>([])
-const allCaseIds = computed(() => store.regressDraft?.types.flatMap(t => t.cases.map(c => c.caseId)) ?? [])
-const allSelected = computed(() => selected.value.length === allCaseIds.value.length && allCaseIds.value.length > 0)
+const allRowKeys = computed(() => store.regressDraft?.types.flatMap(t => t.cases.map(c => c.rowKey)) ?? [])
+const allSelected = computed(() => selected.value.length === allRowKeys.value.length && allRowKeys.value.length > 0)
 
 onMounted(() => {
   // 默认全选命中用例（未匹配项本就不在 types 里，不参与勾选）
-  selected.value = [...allCaseIds.value]
+  selected.value = [...allRowKeys.value]
 })
 
 function toggle(c: RegFailCase): void {
-  const i = selected.value.indexOf(c.caseId)
+  const i = selected.value.indexOf(c.rowKey)
   if (i >= 0) selected.value.splice(i, 1)
-  else selected.value.push(c.caseId)
+  else selected.value.push(c.rowKey)
 }
 function toggleAll(): void {
-  selected.value = allSelected.value ? [] : [...allCaseIds.value]
+  selected.value = allSelected.value ? [] : [...allRowKeys.value]
 }
 function checked(c: RegFailCase): boolean {
-  return selected.value.includes(c.caseId)
+  return selected.value.includes(c.rowKey)
 }
-/** 同一 caseId 在草稿里只出现一次（选择层已去重），勾选切换按标识定位 */
+/** 勾选按行键（标识+项标识+章节）：标识撞号时同号的两行可以分别勾选 */
 function failStepsText(c: RegFailCase): string {
   return c.failSteps.length === c.stepCount ? '全部步骤' : '第 ' + c.failSteps.join('、') + ' 步'
 }
@@ -104,7 +104,7 @@ function regenerate(): void {
         <v-btn size="small" variant="tonal" color="primary" @click="toggleAll">
           {{ allSelected ? '取消全选' : '全选' }}
         </v-btn>
-        <span class="count">已勾选 <b>{{ selected.length }}</b> / {{ allCaseIds.length }} 个用例</span>
+        <span class="count">已勾选 <b>{{ selected.length }}</b> / {{ allRowKeys.length }} 个用例</span>
         <v-spacer />
         <v-btn color="primary" size="large" rounded="pill" :loading="store.regressGenerating" @click="generate">
           生成回归测试说明<v-icon size="17" class="ml-2">mdi-file-word-box</v-icon>
@@ -127,7 +127,7 @@ function regenerate(): void {
           <span class="g-chapter">产物小节 {{ t.reqChapter }} · {{ t.cases.length }} 个用例</span>
         </div>
         <div
-          v-for="c in t.cases" :key="c.caseId"
+          v-for="c in t.cases" :key="c.rowKey"
           class="row" :class="{ on: checked(c) }"
           role="checkbox" :aria-checked="checked(c)" tabindex="0"
           @click="toggle(c)" @keydown.enter="toggle(c)"

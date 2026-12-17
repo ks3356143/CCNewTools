@@ -1,0 +1,101 @@
+/**
+ * API 共享工具与常量（api/ 下各工具处理函数与路由 api.ts 共用）。
+ * 只依赖 core 与同级服务模块，绝不反向引用 api.ts，避免循环 import。
+ */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import PizZip from 'pizzip'
+import type { LoopSpec } from '../../core/render/docx.ts'
+import { appendLog } from '../log.ts'
+import { EMBEDDED_TEMPLATES } from '../assets.ts'
+
+export function templateFile(name: string): Buffer {
+  // 单文件编译形态：嵌入模板优先（M6）；开发形态回退磁盘 模板/ 目录
+  const embedded = EMBEDDED_TEMPLATES[name]
+  if (embedded !== undefined) return readFileSync(embedded)
+  return readFileSync(join(process.cwd(), '模板', name))
+}
+
+/** 模板表格 gridCol 宽清单（列配平时按总宽配平用） */
+export function readTemplateGrid(name: string): number[] {
+  const xml = new PizZip(templateFile(name)).file('word/document.xml')?.asText() ?? ''
+  const m = /<w:tblGrid>([\s\S]*?)<\/w:tblGrid>/.exec(xml)
+  return m !== null ? [...m[1].matchAll(/w:w="(\d+)"/g)].map(x => parseInt(x[1], 10)) : []
+}
+
+/**
+ * multipart 文件名兜底：浏览器上传的文件名是标准 UTF-8，不受影响；
+ * Windows 命令行工具（curl）按本地代码页（GBK）发原始字节，服务端 latin1 解码成乱码——
+ * 依次尝试 UTF-8 严格还原、GBK 还原（结果含汉字才采用），中文正常名零误伤。
+ */
+export function fixFileName(name: string): string {
+  // Bun 解析 multipart 时对非法 UTF-8 文件名已先行替换成 U+FFFD（GBK 通道原始字节已丢，无法还原）——
+  // 绝不让乱码落进项目名/产物路径，兜底通用干净名（2026-11-22 乱码修复）
+  if (name.includes('�')) return '上传文档.docx'
+  if (!/[\u0080-ÿ]/.test(name)) return name
+  const bytes = Uint8Array.from([...name].map(c => c.charCodeAt(0)))
+  try {
+    const fixed = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    if (fixed !== name && !fixed.includes('�')) return fixed
+  } catch {
+    // 不是合法 UTF-8 字节序列，继续试 GBK
+  }
+  try {
+    const fixed = new TextDecoder('gbk').decode(bytes)
+    if (/[一-裿]/.test(fixed)) return fixed
+  } catch {
+    // GBK 不可用，保持原样
+  }
+  return name
+}
+
+/** 核对进度（05：可疑判定唯一入口在前端，服务端只随存档透传展示） */
+export interface EditProgress {
+  reviewed: number
+  suspects: number
+}
+
+/**
+ * 生成回退开关（10-大文档处理 5.2）：≤该用例数走整体渲染（成熟路径零风险），
+ * 超过走分批渲染（逐批即用即弃，内存与用例总数脱钩——实测 29686 例整体渲染 6.7GB，
+ * 分批后峰值 <1GB）。v1.3.0 起生成上限撤销。
+ */
+export const BATCH_RENDER_THRESHOLD = 500
+
+/**
+ * 测试记录文档的用例数边界（2026-10-09 42MB 实测发现的产品边界）：
+ * 记录模板每例 ~38KB XML（记录表+步骤+签字栏结构），29686 例产物解压后 1.1GB——
+ * Word 物理上打不开（非生成过程问题，是产物体积边界）。2000 例 ≈ 76MB XML 为
+ * Word 可用的保守上限；超限只生成测试说明并明确告知（说明每例 ~1.2KB，35MB@29686 可用）。
+ */
+export const RECORD_CASE_LIMIT = 2000
+
+/** 分批渲染的循环区配置（与模板锚点手术的锚点名对应；两份模板同一 cases 锚点名） */
+export const SPEC_LOOPS: LoopSpec[] = [
+  { field: 'caselist', begin: '_CL_BEGIN_', end: '_CL_END_', batchSize: 1000 },
+  { field: 'traceRows', begin: '_TR_BEGIN_', end: '_TR_END_', batchSize: 1000 },
+  { field: 'cases', begin: '_CT_BEGIN_', end: '_CT_END_', batchSize: 300 }
+]
+export const REC_LOOPS: LoopSpec[] = [
+  { field: 'cases', begin: '_CT_BEGIN_', end: '_CT_END_', batchSize: 300 }
+]
+
+/** 追踪文档的循环区配置（模板/追踪-*.docx 四套模板锚点同构，循环字段同名 traceRows） */
+export const TRACE_LOOPS: LoopSpec[] = [
+  { field: 'traceRows', begin: '_TR_BEGIN_', end: '_TR_END_', batchSize: 1000 }
+]
+
+export const TRACE_MODES = ['outline', 'spec', 'report', 'returnSpec'] as const
+export type TraceMode = (typeof TRACE_MODES)[number]
+
+/** 上传开始日志（内网大文件 "failed to fetch" 三层取证 2026-11-21）：请求头一到就有痕。
+ *  断点判定：日志无「上传开始」= 请求头都没到（传输层/浏览器侧）；有「开始」无「抵达」= 请求体传一半断；
+ *  有「上传抵达」= 已进服务端处理，看后续 ERROR 行 */
+export function logUploadStart(req: Request, tag: string): void {
+  const cl = Number(req.headers.get('content-length') ?? '0')
+  if (cl > 0) appendLog(`上传开始：${(cl / 1048576).toFixed(1)}MB（${tag}）`)
+}
+
+/** 小工具产物直出 base64 的体积上限（无落盘通道，超限明确拒绝而不是让浏览器扛大 JSON） */
+export const TOOLS_MAX_DOC_MB = 64
+export const TOOLS_MAX_DOC_BYTES = TOOLS_MAX_DOC_MB * 1024 * 1024

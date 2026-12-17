@@ -104,13 +104,18 @@ export function serializeEl(el: Element, docOpen: string): string {
 
 export interface Replacement { from: number; to: number; xml: string }
 
-/** 从后往前按偏移替换（区间互不重叠） */
+/** 按偏移替换（区间互不重叠）：单趟拼接，避免「每替换一次就整篇切片」的 O(n·m) 复制 */
 export function applyReplacements(xml: string, reps: Replacement[]): string {
-  let out = xml
-  for (const r of [...reps].sort((a, b) => b.from - a.from)) {
-    out = out.slice(0, r.from) + r.xml + out.slice(r.to)
+  if (reps.length === 0) return xml
+  const sorted = [...reps].sort((a, b) => a.from - b.from)
+  const parts: string[] = []
+  let pos = 0
+  for (const r of sorted) {
+    parts.push(xml.slice(pos, r.from), r.xml)
+    pos = r.to
   }
-  return out
+  parts.push(xml.slice(pos))
+  return parts.join('')
 }
 
 /** 把改好的 document.xml 写回 zip 并打包 */

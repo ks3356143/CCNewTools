@@ -95,6 +95,9 @@ export function extractOutline(office: OfficeFile, issues: IssueCollector): Pars
       if (top) top.sawTblAny = true
       const t = extractItemTable(node)
       if (t === null) continue
+      if (t.dupLabels.length > 0) {
+        issues.warning('ITEM_DUP_LABEL', '测试项「' + t.name + '」的表里标签「' + t.dupLabels.join('、') + '」重复出现，已取最后一处，请人工核对', t.name)
+      }
       sawTable = true
       if (top) top.sawTable = true
       const item = assembleItem(t, stack, issues)

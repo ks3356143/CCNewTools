@@ -86,6 +86,8 @@ export function parseRecordTrace(text: string): { chapter: string; itemName: str
 export interface CaseRecordTable {
   /** 标签→值（测试用例名称/标识/追踪关系/执行状态/问题单标识/备注…） */
   labels: Map<string, string>
+  /** 重复出现的标签（取值只取第一处，点名告警用） */
+  dupLabels: string[]
   /** 步骤行数 */
   stepCount: number
   /** 各步骤「通过与否」列的值 */
@@ -113,9 +115,14 @@ export function parseCaseRecordTable(tbl: Element): CaseRecordTable | null {
   if (!hasCaseRow) return null
 
   const labels = new Map<string, string>()
+  const dupLabels: string[] = []
   for (const cells of labelRows) {
     for (const [k, v] of labelPairs(cells)) {
-      if (!labels.has(k)) labels.set(k, v)
+      if (labels.has(k)) {
+        if (!dupLabels.includes(k)) dupLabels.push(k)
+        continue
+      }
+      labels.set(k, v)
     }
   }
   if ((labels.get('测试用例名称') ?? '') === '') return null
@@ -149,6 +156,7 @@ export function parseCaseRecordTable(tbl: Element): CaseRecordTable | null {
   }
   return {
     labels: labels,
+    dupLabels: dupLabels,
     stepCount: stepResults.length,
     stepResults: stepResults,
     stepExpects: stepExpects,
@@ -191,6 +199,10 @@ export function extractRecordCases(office: OfficeFile, issues: IssueCollector): 
       const rec = parseCaseRecordTable(node)
       if (rec === null) continue
       const trace = parseRecordTrace(rec.labels.get('追踪关系') ?? '')
+      const caseName = rec.labels.get('测试用例名称') ?? ''
+      if (rec.dupLabels.length > 0) {
+        issues.warning('RECORD_DUP_LABEL', '用例「' + caseName + '」的记录表里标签「' + rec.dupLabels.join('、') + '」重复出现，已取第一处，请人工核对', caseName)
+      }
       out.push({
         caseName: rec.labels.get('测试用例名称') ?? '',
         caseId: rec.labels.get('标识') ?? '',

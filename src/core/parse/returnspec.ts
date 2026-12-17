@@ -78,6 +78,9 @@ export function extractReturnSpec(office: OfficeFile, issues: IssueCollector): R
     } else if (tag === 'tbl') {
       const item = extractItemTable(node)
       if (item !== null) {
+        if (item.dupLabels.length > 0) {
+          issues.warning('ITEM_DUP_LABEL', '测试项「' + item.name + '」的表里标签「' + item.dupLabels.join('、') + '」重复出现，已取最后一处，请人工核对', item.name)
+        }
         const srs = parseSrsTrace(item.traceText)
         items.push({
           name: item.name,

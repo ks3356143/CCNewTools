@@ -15,7 +15,7 @@ import { IssueCollector } from '../domain.ts'
 import { convertToTemplateData } from '../convert/index.ts'
 import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
-import { FAIL_RE, matchRow } from '../regress/build.ts'
+import { FAIL_RE, matchRow, newMatchCursor } from '../regress/build.ts'
 
 /** 用户定义的静态测试类型（2026-11-22 拍板），其余全部按动态测试统计 */
 export const STATIC_TYPES = new Set(['文档审查', '静态分析', '代码审查', '代码走查'])
@@ -138,6 +138,7 @@ function aggregate(
     failStepsByType: new Map(), execStepsByType: new Map(), passStepsByType: new Map(),
     caseProofs: new Map(), caseExpects: new Map(), matched: 0
   }
+  const cursor = newMatchCursor()
   /** 项名与追踪名归一比对：去空白后互含（关键词检索 ↔ 关键词检索测试项），长度 ≥3 防误配 */
   const nameHit = (itemName: string, traceName: string): boolean => {
     const a = itemName.replace(/\s+/g, '')
@@ -145,8 +146,14 @@ function aggregate(
     return a.length >= 3 && b.length >= 3 && (a.includes(b) || b.includes(a))
   }
   for (const rec of records) {
-    const m = matchRow(rows, rec)
-    if (m === null) continue
+    const overflowBefore = cursor.overflow.length
+    const m = matchRow(rows, rec, cursor)
+    if (m === null) {
+      if (cursor.overflow.length > overflowBefore) {
+        issues.warning('REPORT_ALIGN_DUP_OVERFLOW', '记录表 ' + rec.caseId + '（' + rec.caseName + '）的标识在大纲中重复且候选已用完，未匹配，对应测试项将显示「未测试」，请人工补齐', rec.caseName)
+      }
+      continue
+    }
     let row = m.row
     let relocated = false
     if (rec.traceItemName !== '') {
@@ -192,7 +199,7 @@ function aggregate(
         // CaseRow.itemName 是挂载标题而非表内项名（真实大纲恰好同名，合成夹具才见分野）——取解析层项名最准
         const firstName = itemByKey.get(keyOf(m.row.itemItemId, m.row.chapter))?.name ?? m.row.itemName
         issues.warning('REPORT_DUP_CASEID',
-          '记录表 ' + rec.caseId + '（' + rec.caseName + '）的标识在大纲中有 ' + m.baseCount + ' 行且用例名称对不上，已按第一行（' + firstName + '）处理，请人工核对章节归属——其余同标识测试项可能因此显示「未测试」',
+          '记录表 ' + rec.caseId + '（' + rec.caseName + '）的标识在大纲中有 ' + m.baseCount + ' 行且用例名称对不上，已按出现顺序配对到（' + firstName + '），请人工核对章节归属——其余同标识测试项可能因此显示「未测试」',
           rec.caseName)
       }
     }
@@ -216,6 +223,13 @@ function aggregate(
       if (!agg.caseExpects.has(key)) agg.caseExpects.set(key, [])
       agg.caseExpects.get(key)!.push(rec.stepExpects.map(s => s.trim()).filter(s => s !== '').join('\n'))
     }
+  }
+  if (cursor.dups.size > 0) {
+    issues.warning(
+      'REPORT_ALIGN_DUP',
+      '大纲里有 ' + cursor.dups.size + ' 个用例标识重复（如「' + [...cursor.dups][0] + '」），已按出现顺序配对，请人工核对',
+      '用例标识'
+    )
   }
   return agg
 }
@@ -394,7 +408,14 @@ const T34_COLS = ['文档审查', '功能测试', '性能测试', '人机交互�
 export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: RecordCase[], params: GlobalParams, descMode: DescMode = 'brief'): ConfData {
   const issues = new IssueCollector()
   const rows = convertToTemplateData(parsed, params).cases
-  const itemByKey = new Map(parsed.items.map(it => [keyOf(it.itemId, it.chapter), it]))
+  const itemByKey = new Map<string, ParsedOutline['items'][number]>()
+  for (const it of parsed.items) {
+    const k = keyOf(it.itemId, it.chapter)
+    if (itemByKey.has(k)) {
+      issues.warning('REPORT_ITEM_KEY_DUP', '大纲里测试项标识 ' + it.itemId + ' 在章节 ' + (it.chapter || '（无章节号）') + ' 下重复出现，报告按最后一个取项名，请人工核对', it.name)
+    }
+    itemByKey.set(k, it)
+  }
   // 记录覆盖率防线（2026-11-24 同事反馈排查出的盲区）：记录表被解析层漏识别时完全静默，
   // 只有表数差能显性提示——对应项会显示「未测试」，请用户核对记录是否完整
   if (first.length < rows.length) {

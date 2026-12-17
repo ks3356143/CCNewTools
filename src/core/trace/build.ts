@@ -118,13 +118,20 @@ function sysDash(v: string): string {
   return v === '/' || v === '' ? '--' : v
 }
 
-/** 大纲 cases → 项级行（每测试项一行，按出现顺序去重） */
-function outlineItemRows(cases: CaseRow[]): CaseRow[] {
+/** 大纲 cases → 项级行（每测试项一行，按出现顺序去重）；撞键丢行时点名告警 */
+function outlineItemRows(cases: CaseRow[], issues?: IssueCollector): CaseRow[] {
   const seen = new Set<string>()
   const out: CaseRow[] = []
   for (const c of cases) {
     const key = c.chapter + '\u0000' + c.itemItemId
-    if (seen.has(key)) continue
+    if (seen.has(key)) {
+      issues?.warning(
+        'TRACE_OUTLINE_ITEM_DUP',
+        '大纲里章节 ' + (c.chapter || '（无章节号）') + ' 下的测试项标识 ' + c.itemItemId + ' 重复出现，追踪表只保留第一行',
+        c.itemName
+      )
+      continue
+    }
     seen.add(key)
     out.push(c)
   }
@@ -150,8 +157,8 @@ export function withSysDocName(heads: TraceHeadGroup[], docName?: string): Trace
     : heads.map(g => (g.group === '系统规格说明' ? { group: docName, cols: g.cols } : g))
 }
 
-function buildOutlineTable(cases: CaseRow[], sysDocName?: string): TraceTable {
-  const items = outlineItemRows(cases)
+function buildOutlineTable(cases: CaseRow[], issues: IssueCollector, sysDocName?: string): TraceTable {
+  const items = outlineItemRows(cases, issues)
   const hasTask = items.some(c => {
     const ch = c.taskBookChapter ?? '/'
     const nm = c.taskBookName ?? '/'
@@ -249,12 +256,24 @@ function alignIndexOfSpec(rs: ReturnSpecData): AlignIdx {
     if (iid !== '') (byItemId.get(iid) ?? byItemId.set(iid, []).get(iid)!).push(entry)
     if (c.traceItemName !== '') (byItemName.get(c.traceItemName) ?? byItemName.set(c.traceItemName, []).get(c.traceItemName)!).push(entry)
   }
-  return { exact: exact, base: base, byItemId: byItemId, byItemName: byItemName }
+  return { exact: exact, base: base, byItemId: byItemId, byItemName: byItemName, cursor: new Map(), dups: new Set(), overflow: [] }
 }
 
 /** 对齐索引统一形态（大纲源与说明源共用；多值保留同标识/同基形的全行，供按用例名消歧）；
- *  byItemId/byItemName = 测试项级索引（记录追踪行的测试需求标识/名称兜底用） */
-type AlignIdx = { exact: Map<string, AlignEntry[]>; base: Map<string, AlignEntry[]>; byItemId: Map<string, AlignEntry[]>; byItemName: Map<string, AlignEntry[]> }
+ *  byItemId/byItemName = 测试项级索引（记录追踪行的测试需求标识/名称兜底用）。
+ *  cursor/dups/overflow = 配对文档里标识重复时的按序配对状态（2026-12-17）。 */
+type AlignIdx = {
+  exact: Map<string, AlignEntry[]>
+  base: Map<string, AlignEntry[]>
+  byItemId: Map<string, AlignEntry[]>
+  byItemName: Map<string, AlignEntry[]>
+  /** 同标识多候选时的消费游标（按出现顺序逐个取） */
+  cursor: Map<string, number>
+  /** 配对文档里出现重复的标识（告警用） */
+  dups: Set<string>
+  /** 候选用完的记录行标识（需求列留空 + 告警） */
+  overflow: string[]
+}
 
 /** 大纲 cases → 对齐索引（系统规格说明/SRS/大纲章节号/项名/项标识/类型全有） */
 function rowsToAlign(cases: CaseRow[]): AlignIdx {
@@ -284,7 +303,7 @@ function rowsToAlign(cases: CaseRow[]): AlignIdx {
     if (iid !== '') (byItemId.get(iid) ?? byItemId.set(iid, []).get(iid)!).push(entry)
     if (c.itemName !== '') (byItemName.get(c.itemName) ?? byItemName.set(c.itemName, []).get(c.itemName)!).push(entry)
   }
-  return { exact: exact, base: base, byItemId: byItemId, byItemName: byItemName }
+  return { exact: exact, base: base, byItemId: byItemId, byItemName: byItemName, cursor: new Map(), dups: new Set(), overflow: [] }
 }
 
 /** 记录用例名剥尾部序号（同事口径：一个子项可写多张用例表，「…功能测试1」～「…测试14」同指一个大纲用例）。
@@ -307,8 +326,23 @@ export type AlignRoute = 'direct' | 'seg' | 'segName' | 'segOrd' | 'itemSingle' 
  *  或名称定位唯一大纲测试项，项内按 单例 → 名称 → 剥序号名 → 子项号序数 落位。 */
 function alignGetEx(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }): { entry: AlignEntry; via: AlignRoute } | undefined {
   const id = normKey(rec.caseId)
-  const direct = idx.exact.get(id) ?? idx.base.get(baseOf(id))
-  if (direct !== undefined && direct.length > 0) return { entry: direct[0], via: 'direct' }
+  const exactHit = idx.exact.get(id)
+  const direct = exactHit ?? idx.base.get(baseOf(id))
+  if (direct !== undefined && direct.length > 0) {
+    // 单候选：行为不变
+    if (direct.length === 1) return { entry: direct[0], via: 'direct' }
+    // 多候选 = 配对文档里标识重复（测试项标识写重，用例标识随之重复）→ 按出现顺序逐个配对，
+    // 候选用完的行留空 + 告警（不猜，避免把需求列记到别的测试项头上）
+    const key = exactHit !== undefined ? 'e:' + id : 'b:' + baseOf(id)
+    idx.dups.add(rec.caseId)
+    const n = idx.cursor.get(key) ?? 0
+    if (n < direct.length) {
+      idx.cursor.set(key, n + 1)
+      return { entry: direct[n], via: 'direct' }
+    }
+    idx.overflow.push(rec.caseId)
+    return undefined
+  }
   const b = baseOf(id)
   const cands: AlignEntry[] = []
   let bases = 0
@@ -378,6 +412,18 @@ function alignItemFallback(idx: AlignIdx, rec: { caseId: string; caseName: strin
   if (byName.length === 1) return { entry: byName[0], via: 'itemName' }
   const st = use.filter(e => e.caseName.replace(/\s+/g, '') === stripTailNum(rec.caseName))
   if (st.length === 1) return { entry: st[0], via: 'itemStrip' }
+  // 候选跨测试项（测试项标识写重）→ 按出现顺序配对；候选用完留空 + 告警（2026-12-17）
+  if (new Set(use.map(e => e.itemItemId + '\u0000' + e.chapter)).size > 1) {
+    const key = 'i:' + normKey(rec.traceItemId ?? '') + '\u0000' + (rec.traceItemName ?? '')
+    idx.dups.add(rec.caseId)
+    const n = idx.cursor.get(key) ?? 0
+    if (n < use.length) {
+      idx.cursor.set(key, n + 1)
+      return { entry: use[n], via: 'itemOrd' }
+    }
+    idx.overflow.push(rec.caseId)
+    return undefined
+  }
   const ordN = parseInt(/([A-Za-z]+)(\d{1,3})$/.exec(b.split('_').slice(-1)[0] ?? '')?.[2] ?? '0', 10)
   if (ordN >= 1 && ordN <= use.length) return { entry: use[ordN - 1], via: 'itemOrd' }
   return undefined
@@ -410,8 +456,10 @@ function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueC
   const segOrdN: string[] = []
   const itemN: string[] = []
   for (const rec of records) {
+    const overflowBefore = align.overflow.length
     const c = rec.caseId === '' ? undefined : alignGetEx(align, rec)
-    if (rec.caseId !== '' && c === undefined) {
+    // 候选用完（标识重复）由重复告警统一说明，不再重复报「未找到」
+    if (rec.caseId !== '' && c === undefined && align.overflow.length === overflowBefore) {
       issues.warning(
         'TRACE_ALIGN_MISS',
         '用例「' + rec.caseName + '」（' + rec.caseId + '）未在配对文档中找到对应项，需求列留空，请人工补齐',
@@ -440,6 +488,20 @@ function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueC
       deriveRemark(rec)
     ])
   }
+  if (align.dups.size > 0) {
+    issues.warning(
+      'TRACE_ALIGN_DUP',
+      '配对文档里有 ' + align.dups.size + ' 个标识重复（如「' + [...align.dups][0] + '」），已按出现顺序配对，请人工核对',
+      '用例标识'
+    )
+  }
+  if (align.overflow.length > 0) {
+    issues.warning(
+      'TRACE_ALIGN_DUP_OVERFLOW',
+      align.overflow.length + ' 个记录行的标识候选用完（标识重复），需求列留空，请人工补齐',
+      '用例标识'
+    )
+  }
   if (segN.length > 0) {
     issues.info('TRACE_MATCH_BY_SEG', segN.length + ' 个用例标识比配对文档多一段子项号（如「' + segN[0] + '），已自动对应', '用例标识')
   }
@@ -465,17 +527,30 @@ function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueC
  */
 function buildReturnSpecTable(rs: ReturnSpecData, outlineCases: CaseRow[], issues: IssueCollector, sysDocName?: string): TraceTable {
   const idx = rowsToAlign(outlineCases)
-  // 回归说明测试项表的 SRS 按项标识备用（用例行对不上大纲时兜底）
-  const srsByItem = new Map<string, { chapter: string; desc: string }>()
+  // 回归说明测试项表的 SRS 按项标识备用（用例行对不上大纲时兜底）；同标识多项时按出现顺序与大纲项配对
+  const srsByItem = new Map<string, Array<{ chapter: string; desc: string }>>()
   for (const it of rs.items) {
-    if (it.itemId !== '' && !srsByItem.has(it.itemId)) {
-      srsByItem.set(it.itemId, { chapter: it.srsChapter, desc: it.srsDesc })
-    }
+    if (it.itemId === '') continue
+    const list = srsByItem.get(it.itemId)
+    if (list === undefined) srsByItem.set(it.itemId, [{ chapter: it.srsChapter, desc: it.srsDesc }])
+    else list.push({ chapter: it.srsChapter, desc: it.srsDesc })
+  }
+  // 大纲里同标识的第几个测试项（按出现顺序，章节号区分项）
+  const itemOrdinal = new Map<string, number>()
+  const itemCount = new Map<string, number>()
+  for (const c of outlineCases) {
+    const k = c.itemItemId + '\u0000' + c.chapter
+    if (itemOrdinal.has(k)) continue
+    const n = itemCount.get(c.itemItemId) ?? 0
+    itemOrdinal.set(k, n)
+    itemCount.set(c.itemItemId, n + 1)
   }
   const cellsList: string[][] = []
   for (const rc of rs.cases) {
+    const overflowBefore = idx.overflow.length
     const c = rc.caseId === '' ? undefined : alignGetEx(idx, rc)?.entry
-    if (rc.caseId !== '' && c === undefined) {
+    // 候选用完（标识重复）由重复告警统一说明，不再重复报「未找到」
+    if (rc.caseId !== '' && c === undefined && idx.overflow.length === overflowBefore) {
       issues.warning(
         'TRACE_ALIGN_MISS',
         '用例「' + rc.caseName + '」（' + rc.caseId + '）未在大纲中找到对应项，大纲章节号与项列留空',
@@ -486,7 +561,8 @@ function buildReturnSpecTable(rs: ReturnSpecData, outlineCases: CaseRow[], issue
     let srsChapter = ''
     let srsDesc = ''
     const itemKey = c ? c.itemItemId : ''
-    const rsSrs = itemKey !== '' ? srsByItem.get(itemKey) : undefined
+    const ord = c ? (itemOrdinal.get(c.itemItemId + '\u0000' + c.chapter) ?? 0) : 0
+    const rsSrs = itemKey !== '' ? srsByItem.get(itemKey)?.[ord] : undefined
     if (rsSrs !== undefined && rsSrs.chapter !== '/' && rsSrs.chapter !== '') {
       srsChapter = rsSrs.chapter
       srsDesc = rsSrs.desc
@@ -514,6 +590,20 @@ function buildReturnSpecTable(rs: ReturnSpecData, outlineCases: CaseRow[], issue
       rc.caseName,
       rc.caseId
     ])
+  }
+  if (idx.dups.size > 0) {
+    issues.warning(
+      'TRACE_ALIGN_DUP',
+      '大纲里有 ' + idx.dups.size + ' 个标识重复（如「' + [...idx.dups][0] + '」），已按出现顺序配对，请人工核对',
+      '用例标识'
+    )
+  }
+  if (idx.overflow.length > 0) {
+    issues.warning(
+      'TRACE_ALIGN_DUP_OVERFLOW',
+      idx.overflow.length + ' 个回归用例的标识候选用完（标识重复），大纲章节号与项列留空，请人工补齐',
+      '用例标识'
+    )
   }
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   applyVmerge(rows, MERGE_COLS.returnSpec)
@@ -554,7 +644,7 @@ export function buildTraceTable(input: TraceBuildInput, issues: IssueCollector):
   const cases = (input.outlineCases ?? []).filter(c => !c.excluded)
   switch (input.type) {
     case 'outline':
-      return buildOutlineTable(cases, input.sysDocName)
+      return buildOutlineTable(cases, issues, input.sysDocName)
     case 'spec':
       // 说明文档作源（自动识别后）：SRS 留空，追踪关系取自说明用例表
       if (input.specAlign) return buildSpecTableFromSpec(input.specAlign, issues, input.sysDocName)

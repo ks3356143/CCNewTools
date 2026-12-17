@@ -28,6 +28,8 @@ export interface ItemTable {
   sufficientRaw: string
   /** 通过准则格原文（同上；criteria 结构化字段供转换层另用） */
   criteriaRaw: string
+  /** 重复出现的行标签（取值以最后一处为准，点名告警用） */
+  dupLabels: string[]
 }
 
 /** 单元格内段落（保序，剔除空段） */
@@ -64,6 +66,7 @@ export function extractItemTable(tbl: Element): ItemTable | null {
   // 其余行按行标签取值；值格 = 从行尾向前的第一个非空格（跳过第 0 格标签；
   // 垂直合并产生的空格自然被跳过，单段值格也不会与标签格混淆）
   const byLabel = new Map<string, CellParas>()
+  const dupLabels: string[] = []
   for (let i = 1; i < rows.length; i++) {
     const cells = children(rows[i], W, 'tc')
     if (!cells.length) continue
@@ -77,7 +80,10 @@ export function extractItemTable(tbl: Element): ItemTable | null {
         break
       }
     }
-    if (label) byLabel.set(label, best)
+    if (label) {
+      if (byLabel.has(label) && !dupLabels.includes(label)) dupLabels.push(label)
+      byLabel.set(label, best)
+    }
   }
 
   return {
@@ -92,6 +98,7 @@ export function extractItemTable(tbl: Element): ItemTable | null {
     descRaw: (byLabel.get('测试项描述') ?? []).map(p => p.text).join('\n').trim(),
     methodRaw: (byLabel.get('测试方法') ?? []).map(p => p.text).join('\n').trim(),
     sufficientRaw: (byLabel.get('充分性要求') ?? []).map(p => p.text).join('\n').trim(),
-    criteriaRaw: (byLabel.get('通过准则') ?? []).map(p => p.text).join('\n').trim()
+    criteriaRaw: (byLabel.get('通过准则') ?? []).map(p => p.text).join('\n').trim(),
+    dupLabels: dupLabels
   }
 }

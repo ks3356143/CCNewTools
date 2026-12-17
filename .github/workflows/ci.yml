@@ -1,0 +1,47 @@
+# CI 工作流：push / PR 到 main 时跑「单元测试 → 类型检查 → 前端构建」
+#
+# 约束（项目硬性要求：完全离线可运行）：
+#   - 不加任何访问外网 CDN 的步骤（字体/图标全部本地化在依赖包内，构建不拉远程资源）
+#   - 只做校验，不打包、不发版（发版走 scripts/发版.ts）
+#
+# 已知情况：模板/ 目录下「回归测试说明模板.docx / 回归测试记录模板.docx / 报告模板.docx」
+#   是自真实业务文档手术而来的涉密派生件，已在 .gitignore 排除、不入库；
+#   依赖它们的用例已加 skipIf 守卫——干净克隆里自动跳过，本机有模板时照常全跑。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# 同一分支的新提交作废排队中的旧任务，省 runner
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: 测试 + 类型检查 + 构建
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: 安装依赖
+        run: bun install
+
+      - name: 单元测试
+        run: bun test
+
+      - name: 类型检查
+        run: bunx tsc --noEmit
+
+      - name: 前端构建
+        run: bun run build

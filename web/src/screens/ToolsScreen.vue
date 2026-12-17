@@ -35,6 +35,8 @@ const file = ref<File | null>(null)
 const fileName = ref('')
 const dragging = ref(false)
 const busy = ref(false)
+const elapsed = ref(0)
+let elapsedTimer: ReturnType<typeof setInterval> | undefined
 const error = ref<string | null>(null)
 const result = ref<{ name: string; doc: string; sizeKB: string } | null>(null)
 const stats = ref<{ cases: number; steps: number } | null>(null)
@@ -116,11 +118,17 @@ function needFile(): File | null {
 async function run(fn: () => Promise<void>): Promise<void> {
   busy.value = true
   error.value = null
+  elapsed.value = 0
+  elapsedTimer = setInterval(() => { elapsed.value += 1 }, 1000)
   try {
     await fn()
   } catch {
     error.value = '请求失败：服务未响应或文件过大，请确认黑色服务窗口仍在运行'
   } finally {
+    if (elapsedTimer !== undefined) {
+      clearInterval(elapsedTimer)
+      elapsedTimer = undefined
+    }
     busy.value = false
   }
 }
@@ -391,7 +399,9 @@ function download(): void {
         <v-btn color="primary" :loading="busy" @click="convert">
           {{ tab === 'spec2rec' ? '生成测试记录' : '生成测试说明' }}
         </v-btn>
+        <span v-if="busy" class="elapsed">已用时 {{ elapsed }} 秒</span>
       </div>
+      <p class="note">上千用例的文档转换可能需要 1 分钟左右，期间请勿关闭黑色服务窗口。</p>
     </section>
 
     <!-- 单元格填充 / 清空 -->
@@ -615,7 +625,8 @@ function download(): void {
 .param-input :deep(.v-field--focused) { background: var(--cn-surface); box-shadow: inset 0 0 0 1.5px var(--cn-accent); }
 .param-input :deep(.v-field__input) { font-size: 12.5px; min-height: 36px; padding-top: 0; padding-bottom: 0; }
 .note { margin: 0; color: var(--cn-muted); font-size: 11.5px; line-height: 1.7; }
-.actions { display: flex; gap: 10px; }
+.actions { display: flex; gap: 10px; align-items: center; }
+.elapsed { color: var(--cn-muted); font-size: 12px; font-family: var(--cn-font-mono); }
 .checks { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 
 .alert { margin: 0; }

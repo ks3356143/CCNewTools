@@ -546,7 +546,10 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
   })
 })
 
-describe('M10 /api/report 端到端', () => {
+/** 报告模板是涉密派生件、不入库（.gitignore）：干净克隆（CI）缺文件时跳过依赖它的测试 */
+const HAS_REPORT_TPL = existsSync(join(import.meta.dir, '../模板/报告模板.docx'))
+
+describe.skipIf(!HAS_REPORT_TPL)('M10 /api/report 端到端', () => {
   const server = Bun.serve({ port: 0, fetch: handle })
   const base = server.url.toString().replace(/\/$/, '')
 
@@ -629,7 +632,7 @@ describe('M10 /api/report 端到端', () => {
   })
 })
 
-describe('M10 模板守门', () => {
+describe.skipIf(!HAS_REPORT_TPL)('M10 模板守门', () => {
   test('报告模板：批注铺开标签齐全、批注剥净、打包清单已登记', () => {
     const zip = (PizZip as any)(readFileSync('模板/报告模板.docx')) as PizZip
     const xml = zip.file('word/document.xml')!.asText() as string

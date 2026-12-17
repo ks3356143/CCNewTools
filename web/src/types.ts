@@ -83,6 +83,8 @@ export interface RegFailCase {
   recordCaseName: string
   /** 命中的大纲用例标识（YL_…_001）；未匹配为空串 */
   caseId: string
+  /** 大纲行的选择键（标识+项标识+章节；撞号时唯一）；未匹配为空串 */
+  rowKey: string
   mingcheng: string
   summary: string
   stepCount: number
