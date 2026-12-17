@@ -113,7 +113,7 @@ describe('转换异常：步骤与字段不能静默丢', () => {
   test('步骤序号是全角数字 → 仍要解析出步骤', () => {
     const buf = docWith(caseRows({ steps: [{ no: '１', op: '执行操作', expect: '结果正确' }] }))
     const issues = new IssueCollector()
-    const cases = extractDocCases(readDocx(new Uint8Array(buf)), PARAMS, issues)
+    const cases = extractDocCases(buf, PARAMS, issues).cases
     expect(cases.length).toBe(1)
     expect(cases[0].steps.length).toBe(1)
     expect(cases[0].steps[0].action).toBe('执行操作')
@@ -121,13 +121,13 @@ describe('转换异常：步骤与字段不能静默丢', () => {
 
   test('步骤序号带标点（1、）→ 仍要解析出步骤', () => {
     const buf = docWith(caseRows({ steps: [{ no: '1、', op: '执行操作', expect: '结果正确' }] }))
-    const cases = extractDocCases(readDocx(new Uint8Array(buf)), PARAMS, new IssueCollector())
+    const cases = extractDocCases(buf, PARAMS, new IssueCollector()).cases
     expect(cases[0].steps.length).toBe(1)
   })
 
   test('表头不叫「输入及操作」（写成「操作步骤」）→ 步骤不能静默丢', () => {
     const buf = docWith(caseRows({ headOp: '操作步骤' }))
-    const cases = extractDocCases(readDocx(new Uint8Array(buf)), PARAMS, new IssueCollector())
+    const cases = extractDocCases(buf, PARAMS, new IssueCollector()).cases
     expect(cases.length).toBe(1)
     expect(cases[0].steps.length).toBe(1)
     expect(cases[0].steps[0].action).toBe('执行操作')
@@ -137,7 +137,7 @@ describe('转换异常：步骤与字段不能静默丢', () => {
   test('用例表没有步骤行 → 点名告警而不是静默出空步骤', () => {
     const buf = docWith(caseRows({ steps: [] }))
     const issues = new IssueCollector()
-    const cases = extractDocCases(readDocx(new Uint8Array(buf)), PARAMS, issues)
+    const cases = extractDocCases(buf, PARAMS, issues).cases
     expect(cases.length).toBe(1)
     expect(cases[0].steps.length).toBe(0)
     expect(issues.issues.some(i => i.code === 'TOOLS_NO_STEPS')).toBe(true)
@@ -146,7 +146,7 @@ describe('转换异常：步骤与字段不能静默丢', () => {
   test('追踪关系缺章节号 → 点名告警（说明模板追踪格会填不出）', () => {
     const buf = docWith(caseRows({ trace: '软件测试依据：软件测评大纲\n测试需求标识：XQ_A_001' }))
     const issues = new IssueCollector()
-    const cases = extractDocCases(readDocx(new Uint8Array(buf)), PARAMS, issues)
+    const cases = extractDocCases(buf, PARAMS, issues).cases
     expect(cases[0].chapter).toBe('')
     expect(issues.issues.some(i => i.code === 'TOOLS_TRACE_UNPARSED')).toBe(true)
   })
@@ -154,7 +154,7 @@ describe('转换异常：步骤与字段不能静默丢', () => {
   test('用例表缺「标识」标签 → 跳过但点名，不能笼统报"未识别到用例表"', () => {
     const buf = docWith(caseRows({ idLabel: false }))
     const issues = new IssueCollector()
-    const cases = extractDocCases(readDocx(new Uint8Array(buf)), PARAMS, issues)
+    const cases = extractDocCases(buf, PARAMS, issues).cases
     expect(cases.length).toBe(0)
     expect(issues.issues.some(i => i.code === 'TOOLS_SKIPPED_TABLE')).toBe(true)
     expect(issues.issues.some(i => i.code === 'NO_DOC_CASES')).toBe(true)
@@ -163,15 +163,15 @@ describe('转换异常：步骤与字段不能静默丢', () => {
   test('用例表名称为空 → 跳过但点名', () => {
     const buf = docWith(caseRows({ name: '' }))
     const issues = new IssueCollector()
-    extractDocCases(readDocx(new Uint8Array(buf)), PARAMS, issues)
+    extractDocCases(buf, PARAMS, issues).cases
     expect(issues.issues.some(i => i.code === 'TOOLS_SKIPPED_TABLE')).toBe(true)
   })
 
   test('文档形态识别：带执行状态/通过与否的是记录，带终止条件/设计人员的是说明', () => {
     const rec = docWith(caseRows({ extra: [[{ text: '执行状态' }, { text: '已执行' }, { text: '测试时间' }, { text: '2026-01-01' }]] }))
     const spec = docWith(caseRows({ extra: [[{ text: '终止条件' }, { text: '全部步骤执行' }], [{ text: '设计人员' }, { text: '张三' }]] }))
-    expect(detectDocKind(readDocx(new Uint8Array(rec)))).toBe('record')
-    expect(detectDocKind(readDocx(new Uint8Array(spec)))).toBe('spec')
+    expect(detectDocKind(rec)).toBe('record')
+    expect(detectDocKind(spec)).toBe('spec')
   })
 })
 

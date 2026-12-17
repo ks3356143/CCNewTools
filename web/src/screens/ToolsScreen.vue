@@ -1,21 +1,30 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { store, showToast, scheduleSettingsSave } from '../store.ts'
-import { toolsConvert, toolsCells, downloadBase64, base64KB } from '../api.ts'
+import { store, showToast, scheduleSettingsSave, type ToolsTabKey } from '../store.ts'
+import { toolsConvert, toolsCells, toolsCheckup, downloadBase64, base64KB, type CheckupKind, type CheckupReport } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
 import type { Issue } from '../types.ts'
 
-/** 小工具集合（15-小工具集合）：四个一次性工具，单屏四 tab，无状态 */
-type TabKey = 'spec2rec' | 'rec2spec' | 'cells' | 'extract'
+/** 小工具集合（15-小工具集合）：五个一次性工具，单屏五 tab，无状态 */
+type TabKey = ToolsTabKey
 
 const TABS: Array<{ key: TabKey; label: string; hint: string }> = [
   { key: 'spec2rec', label: '说明 → 记录', hint: '把测试说明转成待填写的测试记录（执行列留空）' },
   { key: 'rec2spec', label: '记录 → 说明', hint: '把测试记录反向生成测试说明（含用例清单与需求追踪表）' },
   { key: 'cells', label: '单元格填充 / 清空', hint: '按单元格标题定位右侧格，批量写入或清空' },
-  { key: 'extract', label: '提取右侧内容', hint: '按单元格标题把右侧内容汇总成表，可复制贴进 Word' }
+  { key: 'extract', label: '提取右侧内容', hint: '按单元格标题把右侧内容汇总成表，可复制贴进 Word' },
+  { key: 'checkup', label: '记录交付体检', hint: '检查测试记录交付前的必填项：执行列、人员时间、编号追踪、问题单' }
 ]
 
-const tab = ref<TabKey>('spec2rec')
+const KINDS: CheckupKind[] = ['exec', 'people', 'id', 'problem']
+const KIND_LABEL: Record<CheckupKind, string> = {
+  exec: '执行列未填',
+  people: '人员时间未填',
+  id: '编号与追踪',
+  problem: '未通过无问题单'
+}
+
+const tab = ref<TabKey>(store.toolsTab)
 const curHint = computed(() => TABS.find(t => t.key === tab.value)?.hint ?? '')
 /** 当前 tab 序号：驱动高亮块滑动（纯 CSS 计算，不做 DOM 测量） */
 const tabIndex = computed(() => TABS.findIndex(t => t.key === tab.value))
@@ -39,6 +48,14 @@ const rows = ref<string[][]>([])
 const tableCount = ref(0)
 const usedLabels = computed(() => labels.value.map(s => s.trim()).filter(s => s !== ''))
 
+const report = ref<CheckupReport | null>(null)
+const filter = ref<'all' | CheckupKind>('all')
+const shownProblems = computed(() => {
+  const r = report.value
+  if (r === null) return []
+  return filter.value === 'all' ? r.problems : r.problems.filter(p => p.kind === filter.value)
+})
+
 function resetOutput(): void {
   error.value = null
   result.value = null
@@ -47,12 +64,14 @@ function resetOutput(): void {
   cellsNote.value = ''
   rows.value = []
   tableCount.value = 0
+  report.value = null
+  filter.value = 'all'
 }
 
 function switchTab(k: TabKey): void {
   if (tab.value === k) return
   tab.value = k
-  // 换工具即清空已选文件：四个工具吃的文档不同，留着容易把说明当记录转换
+  // 换工具即清空已选文件：五个工具吃的文档不同，留着容易把说明当记录转换
   file.value = null
   fileName.value = ''
   resetOutput()
@@ -225,6 +244,57 @@ async function copyRows(): Promise<void> {
   }
 }
 
+async function checkup(): Promise<void> {
+  const f = needFile()
+  if (f === null) return
+  const myTab = tab.value
+  await run(async () => {
+    const r = await toolsCheckup(f)
+    if (stale(myTab)) return
+    if (!r.ok || r.report === undefined) {
+      error.value = r.error ?? '体检失败'
+      return
+    }
+    report.value = r.report
+    issues.value = r.issues ?? []
+  })
+}
+
+/** 复制问题清单：text/html（Word 直贴成表格）+ text/plain 制表符兜底 */
+async function copyProblems(): Promise<void> {
+  const list = shownProblems.value
+  if (list.length === 0) return
+  const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const st = 'border:1px solid #7f7f7f;padding:4px 6px;vertical-align:middle'
+  const heads = ['类别', '级别', '用例标识', '用例名称', '位置', '说明']
+  let html = '<table border="1" cellspacing="0" style="border-collapse:collapse;font-family:宋体;font-size:10.5pt"><thead><tr>'
+  html += heads.map(h => `<th style="${st};background:#f2f2f2;font-family:黑体">${esc(h)}</th>`).join('')
+  html += '</tr></thead><tbody>'
+  const tsv: string[] = [heads.join('\t')]
+  for (const p of list) {
+    const cells = [KIND_LABEL[p.kind], p.level === 'error' ? '报错' : '提示', p.caseId, p.caseName, p.where, p.detail]
+    html += '<tr>' + cells.map(c => `<td style="${st}">${esc(c)}</td>`).join('') + '</tr>'
+    tsv.push(cells.join('\t'))
+  }
+  html += '</tbody></table>'
+  try {
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([tsv.join('\r\n')], { type: 'text/plain' })
+      })
+    ])
+    showToast('已复制到剪贴板，可直接粘贴进 Word')
+  } catch {
+    try {
+      await navigator.clipboard.writeText(tsv.join('\r\n'))
+      showToast('已复制为文本表格（制表符分隔）')
+    } catch {
+      showToast('复制失败：请检查浏览器剪贴板权限')
+    }
+  }
+}
+
 function download(): void {
   if (result.value !== null) downloadBase64(result.value.doc, result.value.name)
 }
@@ -235,7 +305,7 @@ function download(): void {
     <header class="head">
       <div class="kicker">TOOLS · 一次性处理</div>
       <h1 class="title">小工具集合</h1>
-      <p class="sub">说明与记录互转、单元格批量填充 / 清空、按标题提取内容。上传即处理，不进项目库。</p>
+      <p class="sub">说明与记录互转、单元格批量填充 / 清空、按标题提取内容、记录交付体检。上传即处理，不进项目库。</p>
     </header>
 
     <nav class="tabs" role="tablist" :style="{ '--i': tabIndex }">
@@ -319,6 +389,46 @@ function download(): void {
       </div>
     </section>
 
+    <!-- 记录交付体检 -->
+    <section v-else-if="tab === 'checkup'" key="checkup" class="panel">
+      <p class="note">只查测试记录，四类：执行列（实测结果 / 通过与否 / 执行状态）、人员时间（测试时间 / 测试人员 / 监测人员）、编号与追踪、未通过但没填问题单。只判填没填与格式，不判内容对错，不修改文档。</p>
+      <div class="actions">
+        <v-btn color="primary" :loading="busy" @click="checkup">开始体检</v-btn>
+        <v-btn v-if="shownProblems.length > 0" variant="outlined" @click="copyProblems">复制问题清单</v-btn>
+      </div>
+      <div v-if="report !== null" class="check">
+        <div class="verdict" :class="report.passed ? 'ok' : 'bad'">
+          <v-icon size="18">{{ report.passed ? 'mdi-check-circle' : 'mdi-alert-circle' }}</v-icon>
+          <span>{{ report.passed ? '未发现必须整改的问题' : '存在必须整改的问题' }}</span>
+          <span class="verdict-meta">{{ report.cases }} 例 / {{ report.steps }} 步 · 问题 {{ report.problems.length }} 条</span>
+        </div>
+        <div class="chips">
+          <button class="chip" :class="{ on: filter === 'all' }" @click="filter = 'all'">全部 {{ report.problems.length }}</button>
+          <button v-for="k in KINDS" :key="k" class="chip" :class="{ on: filter === k }" @click="filter = k">
+            {{ KIND_LABEL[k] }} {{ report.counts[k] }}
+          </button>
+        </div>
+        <div v-if="shownProblems.length > 0" class="preview">
+          <table>
+            <thead>
+              <tr><th>类别</th><th>级别</th><th>用例标识</th><th>用例名称</th><th>位置</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(p, pi) in shownProblems" :key="pi">
+                <td>{{ KIND_LABEL[p.kind] }}</td>
+                <td><span class="lv" :class="p.level">{{ p.level === 'error' ? '报错' : '提示' }}</span></td>
+                <td>{{ p.caseId }}</td>
+                <td>{{ p.caseName }}</td>
+                <td>{{ p.where }}</td>
+                <td>{{ p.detail }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="note">当前筛选下没有问题。</p>
+      </div>
+    </section>
+
     <!-- 提取右侧内容 -->
     <section v-else key="extract" class="panel">
       <div class="fields">
@@ -354,7 +464,7 @@ function download(): void {
         <div>
           <div class="res-name">{{ result.name }}</div>
           <div class="res-meta">
-            {{ result.sizeKB }} KB<span v-if="stats !== null"> · {{ stats.cases }} 例 / {{ stats.steps }} 步</span><span v-if="cellsNote !== ''"> · {{ cellsNote }}</span>
+            {{ result.sizeKB }} KB<span v-if="stats !== null"> · {{ stats.cases }} 例 / {{ stats.steps }} 步</span><span v-if="stats !== null && stats.tables !== undefined"> · 换表 {{ stats.tables }} 张</span><span v-if="cellsNote !== ''"> · {{ cellsNote }}</span>
           </div>
         </div>
       </div>
@@ -388,17 +498,17 @@ function download(): void {
 .title { margin: 0; font-family: var(--cn-font-display); font-size: 26px; font-weight: 660; color: var(--cn-fg); }
 .sub { margin: 8px 0 0; color: var(--cn-muted); font-size: 13px; line-height: 1.8; }
 
-/* tab 条：四等分 + 滑动高亮块（transform 位移，纯 CSS 计算，不做 DOM 测量） */
+/* tab 条：五等分 + 滑动高亮块（transform 位移，纯 CSS 计算，不做 DOM 测量） */
 .tabs {
   position: relative;
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   padding: 4px;
   border: 1px solid var(--cn-border-strong); border-radius: var(--cn-r-3);
   background: var(--cn-surface-soft);
 }
 .tab-ind {
   position: absolute; top: 4px; bottom: 4px; left: 4px;
-  width: calc((100% - 8px) / 4);
+  width: calc((100% - 8px) / 5);
   border: 1px solid var(--cn-accent); border-radius: var(--cn-r-2);
   background: var(--cn-accent-soft);
   transform: translateX(calc(var(--i) * 100%));
@@ -486,11 +596,34 @@ function download(): void {
 .preview th, .preview td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--cn-row-line); vertical-align: top; }
 .preview th { position: sticky; top: 0; background: var(--cn-surface-soft); color: var(--cn-fg); font-weight: 600; }
 
+/* 记录交付体检 */
+.check { display: flex; flex-direction: column; gap: 10px; }
+.verdict {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+  font-size: 13px; font-weight: 600;
+  border: 1px solid var(--cn-border); border-radius: var(--cn-r-2);
+}
+.verdict.ok { color: var(--cn-success-text); background: var(--cn-success-soft); border-color: #a6d7bf; }
+.verdict.bad { color: var(--cn-danger-text); background: var(--cn-danger-soft); border-color: var(--cn-danger-line); }
+.verdict-meta { margin-left: auto; color: var(--cn-muted); font-size: 11.5px; font-weight: 500; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  padding: 4px 10px; cursor: pointer;
+  color: var(--cn-fg-soft); font-size: 11.5px;
+  background: var(--cn-surface-soft);
+  border: 1px solid var(--cn-border); border-radius: var(--cn-r-1);
+}
+.chip.on { color: var(--cn-accent); background: var(--cn-accent-soft); border-color: var(--cn-accent-line); }
+.chip:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 1px; }
+.lv { font-size: 11px; }
+.lv.error { color: var(--cn-danger-text); }
+.lv.warning { color: var(--cn-warning-text); }
+
 @media (max-width: 860px) { .fields { grid-template-columns: 1fr; } }
 @media (max-width: 640px) {
   .wrap { padding: 28px 18px 36px; }
   .title { font-size: 22px; }
-  /* 窄屏改 2×2：高亮块的四等分位移失效，改回选中项自带底色 */
+  /* 窄屏改两列：高亮块的五等分位移失效，改回选中项自带底色 */
   .tabs { grid-template-columns: repeat(2, 1fr); }
   .tab-ind { display: none; }
   .tab.on { background: var(--cn-accent-soft); box-shadow: inset 0 0 0 1px var(--cn-accent); }

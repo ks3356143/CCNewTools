@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { openTool } from '../store.ts'
+import { openTool, type ToolsTabKey } from '../store.ts'
 
 // 版本号（vite define 注入，与顶栏同源）
 const appVersion = __APP_VERSION__
 
-/** 工具卡片数据（11-工具集首页：纯入口，不加载项目数据） */
+/** 主流程工具卡片（11-工具集首页：纯入口，不加载项目数据） */
 const TOOLS = [
   {
     key: 'convert' as const,
@@ -40,6 +40,15 @@ const TOOLS = [
   }
 ]
 
+/** 小工具（15-小工具集合）：一次性处理，点哪张卡直接落到对应 tab */
+const MINI_TOOLS: Array<{ tab: ToolsTabKey; icon: string; name: string; desc: string }> = [
+  { tab: 'spec2rec', icon: 'mdi-file-document-arrow-right', name: '说明 → 记录', desc: '把测试说明转成待填写的测试记录' },
+  { tab: 'rec2spec', icon: 'mdi-file-compare', name: '记录 → 说明', desc: '反向生成测试说明（含清单与追踪表）' },
+  { tab: 'cells', icon: 'mdi-table-edit', name: '单元格填充 / 清空', desc: '按单元格标题批量写入或清空' },
+  { tab: 'extract', icon: 'mdi-table-search', name: '提取右侧内容', desc: '按标题汇总成表，可复制贴进 Word' },
+  { tab: 'checkup', icon: 'mdi-clipboard-check', name: '记录交付体检', desc: '交付前查必填项、编号与问题单' }
+]
+
 /** 聚光跟手：光标位置写进 CSS 变量（直改 style，不进响应式、零重渲染） */
 function trackGlow(e: MouseEvent): void {
   const el = e.currentTarget as HTMLElement
@@ -57,38 +66,59 @@ function trackGlow(e: MouseEvent): void {
       <p class="sub">导入测试大纲，自动生成测试文档，全程离线，数据不出本机。</p>
     </div>
 
-    <div class="grid">
-      <button
-        v-for="(t, i) in TOOLS" :key="t.key"
-        class="card" :style="{ '--i': i }"
-        @click="openTool(t.key)"
-        @mousemove="trackGlow"
-      >
-        <div class="top">
-          <div class="icon"><v-icon size="23">{{ t.icon }}</v-icon></div>
-          <span class="idx">0{{ i + 1 }}</span>
-        </div>
-        <h3>{{ t.name }}</h3>
-        <p class="desc">{{ t.desc }}</p>
-        <p class="note">{{ t.note }}</p>
-        <div class="steps">
-          <span v-for="(s, j) in t.steps" :key="s" class="step">
-            <span class="snum">{{ j + 1 }}</span>{{ s }}
-          </span>
-        </div>
-        <div class="enter">
-          <span>进入</span>
-          <v-icon size="15">mdi-arrow-right</v-icon>
-        </div>
-      </button>
-    </div>
+    <section class="group">
+      <div class="group-head">
+        <span class="group-title">主流程工具</span>
+        <span class="group-note">解析 → 核对 → 生成</span>
+      </div>
+      <div class="grid">
+        <button
+          v-for="(t, i) in TOOLS" :key="t.key"
+          class="card" :style="{ '--i': i }"
+          @click="openTool(t.key)"
+          @mousemove="trackGlow"
+        >
+          <div class="top">
+            <div class="icon"><v-icon size="23">{{ t.icon }}</v-icon></div>
+            <span class="idx">0{{ i + 1 }}</span>
+          </div>
+          <h3>{{ t.name }}</h3>
+          <p class="desc">{{ t.desc }}</p>
+          <p class="note">{{ t.note }}</p>
+          <div class="steps">
+            <span v-for="(s, j) in t.steps" :key="s" class="step">
+              <span class="snum">{{ j + 1 }}</span>{{ s }}
+            </span>
+          </div>
+          <div class="enter">
+            <span>进入</span>
+            <v-icon size="15">mdi-arrow-right</v-icon>
+          </div>
+        </button>
+      </div>
+    </section>
 
-    <button class="mini-bar" @click="openTool('tools')" @mousemove="trackGlow">
-      <span class="mb-icon"><v-icon size="17">mdi-tools</v-icon></span>
-      <span class="mb-name">小工具集合</span>
-      <span class="mb-items">说明 → 记录 · 记录 → 说明 · 单元格填充 / 清空 · 提取右侧内容</span>
-      <v-icon size="15" class="mb-go">mdi-arrow-right</v-icon>
-    </button>
+    <section class="group">
+      <div class="group-head">
+        <span class="group-title">小工具</span>
+        <span class="group-note">一次性处理 · 上传即用</span>
+      </div>
+      <div class="mini-grid">
+        <button
+          v-for="(m, i) in MINI_TOOLS" :key="m.tab"
+          class="mini" :style="{ '--i': TOOLS.length + i }"
+          @click="openTool('tools', m.tab)"
+          @mousemove="trackGlow"
+        >
+          <span class="mini-icon"><v-icon size="18">{{ m.icon }}</v-icon></span>
+          <span class="mini-body">
+            <span class="mini-name">{{ m.name }}</span>
+            <span class="mini-desc">{{ m.desc }}</span>
+          </span>
+          <v-icon size="14" class="mini-go">mdi-arrow-right</v-icon>
+        </button>
+      </div>
+    </section>
 
     <div class="foot">
       <span class="offline">离线运行 · 文档内容不出本机</span>
@@ -101,7 +131,12 @@ function trackGlow(e: MouseEvent): void {
 /* ===== 首页 v6「直角集中色 · 工程仪器」（2026-11-24 去 AI 化重塑）=====
    依据知识库「ChenMeridian-直角集中色风」：漂移光斑与渐变墨水标题退役；
    环境 = 平实纸底 + 静态点阵刻度；卡片直角 + 发丝线边界 + 小面积软阴影，
-   聚光跟手保留（语言指定主动效之一），hover 不位移，高光为一次式回扫。 */
+   聚光跟手保留（语言指定主动效之一），hover 不位移，高光为一次式回扫。
+
+   布局（2026-12-17 主次分区）：主流程工具用大卡，小工具用小卡网格，
+   入口条退役——写死文字会被截断、工具多了只能堆第二条 bar。
+   两块都用 auto-fill 栅格：卡片最小宽固定，列数随宽度自适应，
+   末行不足时卡片左对齐不拉伸（不预留空卡位）。 */
 .wrap {
   position: relative;
   min-height: calc(100vh - 64px);
@@ -143,16 +178,32 @@ function trackGlow(e: MouseEvent): void {
   animation-delay: 90ms;
 }
 
-/* ---- 工具卡片 ---- */
-.grid {
-  width: 100%; max-width: 1240px;
-  margin: 34px auto 0;
-  /* 四工具一排（2026-11-22 用户需求）：宽屏固定 4 列，卡片宽 ≈300px；
-     中屏降 2×2，窄屏单列 */
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px;
+/* ---- 分组 ---- */
+.group { width: 100%; max-width: 1240px; margin: 34px auto 0; }
+.group + .group { margin-top: 30px; }
+.group-head {
+  display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px;
+  animation: rise var(--cn-dur-5) var(--cn-ease-out) both;
+  animation-delay: 130ms;
 }
-@media (max-width: 1180px) { .grid { grid-template-columns: repeat(2, 1fr); } }
-@media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+.group-title {
+  display: inline-flex; align-items: center; gap: 8px;
+  color: var(--cn-fg); font-size: 12px; font-weight: 650; letter-spacing: 0.06em;
+}
+.group-title::before {
+  content: ""; width: 5px; height: 5px; flex: none;
+  background: var(--cn-accent);
+}
+.group-note {
+  color: var(--cn-subtle); font-family: var(--cn-font-mono);
+  font-size: 10.5px; letter-spacing: 0.06em;
+}
+
+/* ---- 主流程工具卡片 ---- */
+.grid {
+  display: grid; gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+}
 
 .card {
   --mx: 70%; --my: 10%;
@@ -168,7 +219,7 @@ function trackGlow(e: MouseEvent): void {
   animation-delay: calc(150ms + var(--i) * 90ms);
 }
 /* 聚光跟手：卡片内一层极轻径向光，不进内容区（语言指定主动效，保留） */
-.card::before {
+.card::before, .mini::before {
   content: "";
   position: absolute; inset: 0; pointer-events: none; z-index: 0;
   opacity: 0;
@@ -184,11 +235,11 @@ function trackGlow(e: MouseEvent): void {
   transform: translateX(-110%) skewX(-14deg);
   opacity: 0;
 }
-.card:hover { box-shadow: var(--cn-shadow-2); border-color: var(--cn-accent-line); }
-.card:hover::before { opacity: 1; }
+.card:hover, .mini:hover { box-shadow: var(--cn-shadow-2); border-color: var(--cn-accent-line); }
+.card:hover::before, .mini:hover::before { opacity: 1; }
 .card:hover::after { animation: cn-sheen 1.1s var(--cn-ease-standard) 1 both; }
-.card:active { box-shadow: var(--cn-shadow-1); border-color: var(--cn-accent); }
-.card:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 3px; }
+.card:active, .mini:active { box-shadow: var(--cn-shadow-1); border-color: var(--cn-accent); }
+.card:focus-visible, .mini:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 3px; }
 @keyframes cn-sheen {
   0% { transform: translateX(-110%) skewX(-14deg); opacity: 0; }
   10% { opacity: 1; }
@@ -238,45 +289,36 @@ function trackGlow(e: MouseEvent): void {
 .enter :deep(.v-icon) { transition: transform var(--cn-dur-2) var(--cn-ease-out); }
 .card:hover .enter :deep(.v-icon) { transform: translateX(4px); }
 
-/* ---- 小工具集合入口条（15-小工具集合：不占四卡版面，卡片下方一条） ---- */
-.mini-bar {
+/* ---- 小工具卡片：同一套表面/描边/聚光，矮一档 ---- */
+.mini-grid {
+  display: grid; gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+}
+.mini {
   --mx: 70%; --my: 50%;
-  position: relative; overflow: hidden;
-  width: 100%; max-width: 1240px; margin: 18px auto 0;
+  position: relative; overflow: hidden; text-align: left; cursor: pointer;
   display: flex; align-items: center; gap: 12px;
-  padding: 12px 16px; cursor: pointer; text-align: left;
+  padding: 14px 16px;
   background: var(--cn-surface);
   border: 1px solid var(--cn-border-strong); border-radius: var(--cn-r-3);
   box-shadow: var(--cn-shadow-1);
   transition: box-shadow var(--cn-dur-2) var(--cn-ease-out), border-color var(--cn-dur-2) var(--cn-ease-out);
   animation: rise var(--cn-dur-5) var(--cn-ease-out) both;
-  animation-delay: 520ms;
+  animation-delay: calc(150ms + var(--i) * 90ms);
 }
-.mini-bar::before {
-  content: "";
-  position: absolute; inset: 0; pointer-events: none; z-index: 0;
-  opacity: 0;
-  background: radial-gradient(220px circle at var(--mx) var(--my), rgba(47, 128, 232, 0.11), transparent 68%);
-  transition: opacity var(--cn-dur-2) var(--cn-ease-out);
-}
-.mini-bar:hover { box-shadow: var(--cn-shadow-2); border-color: var(--cn-accent-line); }
-.mini-bar:hover::before { opacity: 1; }
-.mini-bar:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 3px; }
-.mb-icon {
+.mini-icon {
   position: relative; z-index: 1;
-  width: 30px; height: 30px; flex: none; display: grid; place-items: center;
+  width: 34px; height: 34px; flex: none; display: grid; place-items: center;
   color: var(--cn-accent); background: var(--cn-accent-soft);
   border: 1px solid var(--cn-accent-line); border-radius: var(--cn-r-2);
+  transition: border-color var(--cn-dur-2) var(--cn-ease-out);
 }
-.mb-name { position: relative; z-index: 1; flex: none; color: var(--cn-fg); font-size: 13.5px; font-weight: 650; }
-.mb-items {
-  position: relative; z-index: 1; flex: 1; min-width: 0;
-  color: var(--cn-muted); font-size: 12px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.mb-go { position: relative; z-index: 1; flex: none; color: var(--cn-accent); transition: transform var(--cn-dur-2) var(--cn-ease-out); }
-.mini-bar:hover .mb-go { transform: translateX(4px); }
-@media (max-width: 760px) { .mb-items { display: none; } }
+.mini:hover .mini-icon { border-color: var(--cn-accent); }
+.mini-body { position: relative; z-index: 1; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.mini-name { color: var(--cn-fg); font-size: 13.5px; font-weight: 650; line-height: 1.3; }
+.mini-desc { color: var(--cn-muted); font-size: 11.5px; line-height: 1.5; }
+.mini-go { position: relative; z-index: 1; flex: none; color: var(--cn-accent); transition: transform var(--cn-dur-2) var(--cn-ease-out); }
+.mini:hover .mini-go { transform: translateX(4px); }
 
 /* ---- 页脚 ---- */
 .foot {
@@ -284,7 +326,7 @@ function trackGlow(e: MouseEvent): void {
   display: flex; justify-content: space-between; align-items: center;
   color: var(--cn-subtle); font-family: var(--cn-font-mono); font-size: 10.5px; letter-spacing: 0.03em;
   animation: rise var(--cn-dur-5) var(--cn-ease-out) both;
-  animation-delay: 420ms;
+  animation-delay: 960ms;
 }
 .offline { display: inline-flex; align-items: center; gap: 7px; }
 .offline::before {
@@ -301,12 +343,12 @@ function trackGlow(e: MouseEvent): void {
   .wrap { padding: 0 18px 18px; }
   .head { margin-top: 42px; }
   .sub { font-size: 12.5px; }
-  .grid { margin-top: 26px; }
+  .group { margin-top: 26px; }
   .foot { flex-direction: column; gap: 6px; padding-top: 24px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kicker, .title, .sub, .card, .mini-bar, .foot { animation: none; }
-  .card::before, .card::after, .mini-bar::before { animation: none; opacity: 0; }
-  .card, .icon, .enter :deep(.v-icon) { transition: none; }
+  .kicker, .title, .sub, .group-head, .card, .mini, .foot { animation: none; }
+  .card::before, .card::after, .mini::before { animation: none; opacity: 0; }
+  .card, .mini, .icon, .mini-icon, .enter :deep(.v-icon), .mini-go { transition: none; }
 }
 </style>

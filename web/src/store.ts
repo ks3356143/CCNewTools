@@ -6,9 +6,14 @@ import { parseOutline, saveEdits, saveSettings, generate, listProjects, openProj
 import { activeSuspects } from './suspect.ts'
 import { DEFAULT_PARAMS } from '../../src/core/domain.ts'
 
+/** 小工具集合的 tab 键（首页小卡直达对应工具用） */
+export type ToolsTabKey = 'spec2rec' | 'rec2spec' | 'cells' | 'extract' | 'checkup'
+
 export const store = reactive({
   /** 顶层视图：首页 / 工具一（大纲转换）/ 工具二（追踪文档生成）/ 工具三（回归测试说明）——11-工具集首页 */
   view: 'home' as 'home' | 'convert' | 'trace' | 'regress' | 'report' | 'tools',
+  /** 小工具集合初始 tab（首页小卡点进来落在哪个工具；无状态工具，不进会话快照） */
+  toolsTab: 'spec2rec' as ToolsTabKey,
   /** 工具一屏号（view === 'convert' 时有效）；0 无意义，屏切换由 view 承担 */
   screen: 1 as 1 | 2 | 3,
   theme: 'light',
@@ -286,9 +291,11 @@ watch(
   }
 )
 
-/** 首页 → 进入工具；屏号保留（回首页不丢已上传大纲，重新进入仍在原屏） */
-export function openTool(tool: 'convert' | 'trace' | 'regress' | 'report' | 'tools'): void {
+/** 首页 → 进入工具；屏号保留（回首页不丢已上传大纲，重新进入仍在原屏）。
+ *  小工具集合可带 tab 键（首页小卡直达对应工具） */
+export function openTool(tool: 'convert' | 'trace' | 'regress' | 'report' | 'tools', toolsTab?: ToolsTabKey): void {
   store.view = tool
+  if (tool === 'tools' && toolsTab !== undefined) store.toolsTab = toolsTab
 }
 
 /** 工具内返回首页；两个工具各自的屏号与解析状态都保留 */

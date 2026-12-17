@@ -230,7 +230,7 @@ export interface ToolsConvertResponse {
   error?: string
   doc?: string
   name?: string
-  stats?: { cases: number; steps: number }
+  stats?: { cases: number; steps: number; tables?: number }
   issues?: Issue[]
 }
 
@@ -268,4 +268,40 @@ export async function toolsCells(
   for (const [k, v] of Object.entries(fields)) form.append(k, v)
   const res = await fetch('/api/tools/cells/' + op, { method: 'POST', body: form })
   return (await res.json()) as ToolsCellsResponse
+}
+
+/* ---------------- 记录交付体检（15-小工具集合 tab5） ---------------- */
+
+export type CheckupKind = 'exec' | 'people' | 'id' | 'problem'
+
+export interface CheckupProblem {
+  kind: CheckupKind
+  level: 'error' | 'warning'
+  caseId: string
+  caseName: string
+  where: string
+  detail: string
+}
+
+export interface CheckupReport {
+  cases: number
+  steps: number
+  problems: CheckupProblem[]
+  counts: Record<CheckupKind, number>
+  passed: boolean
+}
+
+export interface ToolsCheckupResponse {
+  ok: boolean
+  error?: string
+  report?: CheckupReport
+  issues?: Issue[]
+}
+
+/** 记录交付体检：上传测试记录 → 问题清单（只读，不落盘） */
+export async function toolsCheckup(file: File): Promise<ToolsCheckupResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  const res = await fetch('/api/tools/checkup', { method: 'POST', body: form })
+  return (await res.json()) as ToolsCheckupResponse
 }

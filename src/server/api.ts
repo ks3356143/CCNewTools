@@ -16,7 +16,9 @@ import { regressPost } from '../core/regress/post.ts'
 import { buildConfData, type DescMode } from '../core/report/build.ts'
 import { reportPost } from '../core/report/post.ts'
 import { extractDocCases, detectDocKind } from '../core/tools/doc2doc.ts'
+import { swapCaseTables } from '../core/tools/swap.ts'
 import { fillCells, clearCells, extractCells } from '../core/tools/cells.ts'
+import { checkRecord } from '../core/tools/checkup.ts'
 import type { ParsedOutline } from '../core/domain.ts'
 import type { TraceRowVM, TraceTable } from '../core/trace/table.ts'
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../core/domain.ts'
@@ -218,6 +220,9 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
     }
     if (url.pathname === '/api/tools/cells/extract' && req.method === 'POST') {
       return await apiToolsCells(req, 'extract')
+    }
+    if (url.pathname === '/api/tools/checkup' && req.method === 'POST') {
+      return await apiToolsCheckup(req)
     }
     // 项目制本地数据管理（09）
     if (url.pathname === '/api/projects' && req.method === 'GET') {
@@ -1134,14 +1139,15 @@ async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec'): Pro
 
   try {
     const issues = new IssueCollector()
-    const office = readDocx(bytes)
-    const cases = extractDocCases(office, params, issues)
+    const srcBuf = Buffer.from(bytes)
+    const scan = extractDocCases(srcBuf, params, issues)
+    const cases = scan.cases
     if (cases.length === 0) {
       const msg = issues.issues.find(i => i.level === 'error')?.message ?? '未识别到用例表'
       return Response.json({ ok: false, error: msg }, { status: 400 })
     }
     // 传错文档形态（把记录当说明转 / 把说明当记录转）：照常转换但点名，避免用户以为产物是对的
-    const kind = detectDocKind(office)
+    const kind = detectDocKind(srcBuf)
     if (mode === 'spec2rec' && kind === 'record') {
       issues.warning('TOOLS_WRONG_DOC', '这份文档带「执行状态 / 通过与否」，看起来已经是测试记录；仍按说明→记录转换，执行列会重新留空')
     } else if (mode === 'rec2spec' && kind === 'spec') {
@@ -1166,29 +1172,29 @@ async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec'): Pro
     }))
     const batched = cases.length > BATCH_RENDER_THRESHOLD
     const t0 = Date.now()
-    const docBuf = mode === 'rec2spec'
+    // 目标模板整篇渲染一次，只为拿到同构的用例表（清单表/追踪表/审查单等一概不取）
+    const rendered = mode === 'rec2spec'
       ? (batched
           ? renderTemplateBatched(templateFile('测试说明模板.docx'), { cases, caselist, traceRows, configName: params.configName }, SPEC_LOOPS)
           : stripAnchorMarks(renderTemplate(templateFile('测试说明模板.docx'), { cases, caselist, traceRows, configName: params.configName })))
       : (batched
           ? renderTemplateBatched(templateFile('测试记录模板.docx'), { cases, configName: params.configName }, REC_LOOPS)
           : stripAnchorMarks(renderTemplate(templateFile('测试记录模板.docx'), { cases, configName: params.configName })))
-    if (mode === 'rec2spec') {
-      issues.warning('TOOLS_NO_ITEM_ID', '记录文档的用例表里没有「测试项标识」，生成说明的追踪表该列已留空，请人工补填')
-    }
-    if (docBuf.length > TOOLS_MAX_DOC_BYTES) {
+    // 原地换表：只把用例表换进源文档，封面/标题/章节号/其他表逐字节不变
+    const swapped = swapCaseTables(srcBuf, scan, rendered, mode)
+    if (swapped.doc.length > TOOLS_MAX_DOC_BYTES) {
       return Response.json({
         ok: false,
-        error: `产物 ${(docBuf.length / 1048576).toFixed(1)}MB 超过 ${TOOLS_MAX_DOC_MB}MB 上限，请按测试类型拆分后分批转换`
+        error: `产物 ${(swapped.doc.length / 1048576).toFixed(1)}MB 超过 ${TOOLS_MAX_DOC_MB}MB 上限，请按测试类型拆分后分批转换`
       }, { status: 400 })
     }
     const steps = cases.reduce((a, c) => a + c.steps.length, 0)
-    appendLog(`${tag}：${name}，${cases.length} 例 / ${steps} 步，${Date.now() - t0}ms`)
+    appendLog(`${tag}：${name}，原地替换 ${swapped.swapped} 张用例表（${cases.length} 例 / ${steps} 步），${Date.now() - t0}ms`)
     return Response.json({
       ok: true,
-      doc: docBuf.toString('base64'),
+      doc: swapped.doc.toString('base64'),
       name: mode === 'rec2spec' ? '测试说明-转换.docx' : '测试记录-转换.docx',
-      stats: { cases: cases.length, steps },
+      stats: { cases: cases.length, steps, tables: swapped.swapped },
       issues: issues.issues
     })
   } catch (e) {
@@ -1211,7 +1217,7 @@ async function apiToolsCells(req: Request, op: 'fill' | 'clear' | 'extract'): Pr
   appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（小工具·单元格 ${op}）`)
 
   try {
-    readDocx(bytes) // 格式/大小/加密校验沿用现有文案
+    // 格式/加密校验由 cells 层 readDocXml 统一做（友好文案），这里不再整篇解包
     if (op === 'extract') {
       let labels: string[] = []
       const raw = String(form.get('labels') ?? '')
@@ -1250,6 +1256,41 @@ async function apiToolsCells(req: Request, op: 'fill' | 'clear' | 'extract'): Pr
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     appendLog(`ERROR 小工具·单元格 ${op} ${name}：${msg}`)
+    return Response.json({ ok: false, error: msg }, { status: 400 })
+  }
+}
+
+/** 记录交付体检（15-小工具集合 tab5）：测试记录交付前检查，只读不落盘 */
+async function apiToolsCheckup(req: Request): Promise<Response> {
+  logUploadStart(req, '小工具·记录交付体检')
+  const form = await req.formData()
+  const file = form.get('file')
+  if (!(file instanceof File)) {
+    return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
+  }
+  const name = fixFileName(file.name || '未命名.docx')
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（小工具·记录交付体检）`)
+
+  try {
+    const buf = Buffer.from(bytes)
+    if (detectDocKind(buf) === 'spec') {
+      return Response.json({
+        ok: false,
+        error: '这份文档带「终止条件 / 设计人员」，看起来是测试说明；记录交付体检只查测试记录'
+      }, { status: 400 })
+    }
+    const issues = new IssueCollector()
+    const report = checkRecord(buf, issues)
+    if (report.cases === 0) {
+      const msg = issues.issues.find(i => i.level === 'error')?.message ?? '未识别到用例记录表'
+      return Response.json({ ok: false, error: msg }, { status: 400 })
+    }
+    appendLog(`小工具·记录交付体检：${name}，${report.cases} 例 / ${report.steps} 步，问题 ${report.problems.length} 条`)
+    return Response.json({ ok: true, report: report, issues: issues.issues })
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    appendLog(`ERROR 小工具·记录交付体检 ${name}：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
 }

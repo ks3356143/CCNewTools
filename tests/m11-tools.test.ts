@@ -4,16 +4,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zipSync, strToU8 } from 'fflate'
 import PizZip from 'pizzip'
+import { DOMParser } from '@xmldom/xmldom'
 import { buildDocxBuffer, type Cell, type DocSpec } from './helpers/ooxml.ts'
 import { handle } from '../src/server/app.ts'
 import { renderTemplate, stripAnchorMarks } from '../src/core/render/docx.ts'
 import { convertToTemplateData } from '../src/core/convert/index.ts'
 import { DEFAULT_PARAMS, IssueCollector, type GlobalParams, type ParsedOutline, type TestItem, type RawCase } from '../src/core/domain.ts'
+import type { CaseRow } from '../src/core/convert/rows.ts'
 import { extractDocCases } from '../src/core/tools/doc2doc.ts'
+import { swapCaseTables } from '../src/core/tools/swap.ts'
 import { fillCells, clearCells, extractCells } from '../src/core/tools/cells.ts'
+import { readDocXml, bodyChunks, isTableChunk, chunkElement } from '../src/core/tools/xmlio.ts'
 import { readDocx, bodyElements, localName, textOf, W, children } from '../src/core/parse/docx.ts'
+import { parseCaseRecordTable } from '../src/core/parse/record.ts'
 
-/** M11 小工具集合（15 号设计）：说明↔记录转换 + 单元格填充/清空/提取 */
+/** M11 小工具集合（15 号设计）：扫描用例表 + 原地换表 + 单元格填充/清空/提取 */
 
 beforeAll(() => {
   process.env.CC_DATA_DIR = mkdtempSync(join(tmpdir(), 'cc-m11-'))
@@ -93,6 +98,18 @@ function products(): { spec: Buffer; rec: Buffer } {
   return { spec, rec }
 }
 
+/** 目标模板整篇渲染（只为拿到同构的用例表） */
+function renderTarget(mode: 'spec2rec' | 'rec2spec', cases: CaseRow[]): Buffer {
+  const caselist = cases.map((c, i) => ({ no: i + 1, mingcheng: c.mingcheng, caseId: c.caseId, summary: c.summary }))
+  const traceRows = cases.map((c, i) => ({
+    no: i + 1, srsChapter: c.srsChapter, srsDesc: c.srsDesc, outlineChapter: c.chapter,
+    itemName: c.itemName, itemItemId: c.itemItemId, caseName: c.mingcheng, caseId: c.caseId
+  }))
+  return mode === 'rec2spec'
+    ? stripAnchorMarks(renderTemplate(SPEC, { cases, caselist, traceRows, configName: PARAMS.configName }))
+    : stripAnchorMarks(renderTemplate(REC, { cases, configName: PARAMS.configName }))
+}
+
 function docXml(buf: Buffer): string {
   return new PizZip(buf).file('word/document.xml')!.asText()
 }
@@ -110,6 +127,36 @@ function tables(buf: Buffer): string[][][] {
     out.push(children(node, W, 'tr').map(tr => children(tr, W, 'tc').map(tc => textOf(tc))))
   }
   return out
+}
+
+/** 用例表（同行含「测试用例名称」+「标识」） */
+function caseTablesOf(buf: Buffer): string[][][] {
+  return tables(buf).filter(rows => rows.some(cells => {
+    const labs = cells.map(c => c.replace(/\s+/g, ''))
+    return labs.includes('测试用例名称') && labs.includes('标识')
+  }))
+}
+
+/** 顶层元素清单（标注是否用例表） */
+function chunkList(buf: Buffer): Array<{ table: boolean; caseTable: boolean; xml: string }> {
+  const { xml } = readDocXml(buf)
+  const { docOpen, ranges } = bodyChunks(xml)
+  const parser = new DOMParser()
+  return ranges.map(r => {
+    const chunk = xml.slice(r.from, r.to)
+    const table = isTableChunk(chunk)
+    let caseTable = false
+    if (table) {
+      const c = chunkElement(parser, docOpen, chunk)
+      caseTable = c !== null && parseCaseRecordTable(c.el) !== null
+    }
+    return { table, caseTable, xml: chunk }
+  })
+}
+
+/** 非用例表的顶层元素序列（用于断言"其余内容逐字节不变"） */
+function nonCaseChunks(buf: Buffer): string[] {
+  return chunkList(buf).filter(c => !c.caseTable).map(c => c.xml)
 }
 
 /** 合成用例表（parseCaseRecordTable 可识别的最小形态） */
@@ -133,14 +180,16 @@ function buildEmptyDocx(): Buffer {
   })
 }
 
-/* ---------------- 说明 ↔ 记录 转换 ---------------- */
+/* ---------------- 扫描用例表 ---------------- */
 
-describe('doc2doc：说明/记录文档 → 模板数据行', () => {
-  test('说明产物：字段保真 + 章节槽位', () => {
+describe('doc2doc：扫描用例表 → 数据 + 区间', () => {
+  test('说明产物：字段保真 + 章节槽位 + 区间与用例一一对应', () => {
     const { spec } = products()
     const issues = new IssueCollector()
-    const cases = extractDocCases(readDocx(new Uint8Array(spec)), PARAMS, issues)
+    const scan = extractDocCases(spec, PARAMS, issues)
+    const cases = scan.cases
     expect(cases.length).toBe(4)
+    expect(scan.ranges.length).toBe(4)
 
     expect(cases[0].mingcheng).toBe('参数查询正常功能')
     expect(cases[0].caseId).toBe('YL_SU_ZLPA_001')
@@ -179,7 +228,6 @@ describe('doc2doc：说明/记录文档 → 模板数据行', () => {
     // 追踪关系原文保留三行
     expect(cases[0].trace.split('\n').length).toBe(3)
     expect(cases[0].trace).toContain('软件测试依据：软件测评大纲')
-    // 说明/记录用例表里没有的字段
     expect(cases[0].srsChapter).toBe('/')
     expect(cases[0].itemItemId).toBe('')
     expect(issues.issues.filter(i => i.level === 'error').length).toBe(0)
@@ -187,54 +235,19 @@ describe('doc2doc：说明/记录文档 → 模板数据行', () => {
 
   test('记录产物：追踪原文带换行、路径同样还原', () => {
     const { rec } = products()
-    const cases = extractDocCases(readDocx(new Uint8Array(rec)), PARAMS, new IssueCollector())
-    expect(cases.length).toBe(4)
-    expect(cases[0].trace).toContain('\n')
-    expect(cases[0].chapter).toBe('6.2.1.4.1.1')
-    expect(cases[0].path.map(p => p.text)).toEqual(['功能测试', 'A星模板功能测试', 'A星指令参数管理'])
-    expect(cases[0].steps[0].expect).toBe('查询结果正确显示')
-  })
-
-  test('说明 → 记录：产物可渲染、执行列留空、无残留占位符', () => {
-    const { spec } = products()
-    const cases = extractDocCases(readDocx(new Uint8Array(spec)), PARAMS, new IssueCollector())
-    const out = stripAnchorMarks(renderTemplate(REC, { cases, configName: PARAMS.configName }))
-    const text = plainText(out)
-    expect(/\{[#/a-zA-Z]/.test(text)).toBe(false)
-    expect(text).toContain('参数查询正常功能')
-    expect(text).toContain('YL_SU_ZLPA_001')
-    expect(text).toContain('张三')
-    const rows = tables(out)
-    const caseTbl = rows.find(r => r.some(cells => cells.includes('测试用例名称')))!
-    const head = caseTbl.find(cells => cells.some(c => c.replace(/\s+/g, '') === '输入及操作'))!
-    const pIdx = head.findIndex(c => c.replace(/\s+/g, '') === '通过与否')
-    const stepRow = caseTbl[caseTbl.indexOf(head) + 1]
-    expect(stepRow[pIdx]).toBe('')
-  })
-
-  test('记录 → 说明：用例清单与追踪表推导、无残留占位符', () => {
-    const { rec } = products()
-    const cases = extractDocCases(readDocx(new Uint8Array(rec)), PARAMS, new IssueCollector())
-    const caselist = cases.map((c, i) => ({ no: i + 1, mingcheng: c.mingcheng, caseId: c.caseId, summary: c.summary }))
-    const traceRows = cases.map((c, i) => ({
-      no: i + 1, srsChapter: c.srsChapter, srsDesc: c.srsDesc, outlineChapter: c.chapter,
-      itemName: c.itemName, itemItemId: c.itemItemId, caseName: c.mingcheng, caseId: c.caseId
-    }))
-    const out = stripAnchorMarks(renderTemplate(SPEC, { cases, caselist, traceRows, configName: PARAMS.configName }))
-    const text = plainText(out)
-    expect(/\{[#/a-zA-Z]/.test(text)).toBe(false)
-    expect(text).toContain('参数查询正常功能')
-    expect(text).toContain('6.2.1.4.1.1')
-    expect(text).toContain('A星指令参数管理')
-    const rows = tables(out)
-    const listTbl = rows.find(r => r.some(cells => cells.some(c => c.replace(/\s+/g, '') === '用例标识')))!
-    expect(listTbl.length).toBeGreaterThanOrEqual(4)
+    const scan = extractDocCases(rec, PARAMS, new IssueCollector())
+    expect(scan.cases.length).toBe(4)
+    expect(scan.cases[0].trace).toContain('\n')
+    expect(scan.cases[0].chapter).toBe('6.2.1.4.1.1')
+    expect(scan.cases[0].path.map(p => p.text)).toEqual(['功能测试', 'A星模板功能测试', 'A星指令参数管理'])
+    expect(scan.cases[0].steps[0].expect).toBe('查询结果正确显示')
   })
 
   test('未识别到用例表 → error 告警', () => {
     const issues = new IssueCollector()
-    const cases = extractDocCases(readDocx(new Uint8Array(buildEmptyDocx())), PARAMS, issues)
-    expect(cases.length).toBe(0)
+    const scan = extractDocCases(buildEmptyDocx(), PARAMS, issues)
+    expect(scan.cases.length).toBe(0)
+    expect(scan.ranges.length).toBe(0)
     expect(issues.issues.some(i => i.level === 'error' && i.code === 'NO_DOC_CASES')).toBe(true)
   })
 
@@ -243,13 +256,113 @@ describe('doc2doc：说明/记录文档 → 模板数据行', () => {
     for (let i = 0; i < 9; i++) content.push({ kind: 'p', para: { text: 'L' + (i + 1), heading: i + 2 } })
     content.push({ kind: 'tbl', rows: caseTableRows('深用例', 'YL_X_001', '测试需求分析：1.1 项名\n测试需求标识：XQ_X_001') })
     const issues = new IssueCollector()
-    const cases = extractDocCases(readDocx(new Uint8Array(buildDocxBuffer({ content }))), PARAMS, issues)
-    expect(cases.length).toBe(1)
-    expect(cases[0].path.length).toBe(8)
-    expect(cases[0].path[0].text).toBe('L2')
-    expect(cases[0].head2).toBe('L2')
-    expect(cases[0].head9).toBe('L9')
+    const scan = extractDocCases(buildDocxBuffer({ content }), PARAMS, issues)
+    expect(scan.cases.length).toBe(1)
+    expect(scan.cases[0].path.length).toBe(8)
+    expect(scan.cases[0].path[0].text).toBe('L2')
+    expect(scan.cases[0].head2).toBe('L2')
+    expect(scan.cases[0].head9).toBe('L9')
     expect(issues.issues.some(i => i.code === 'PATH_TOO_DEEP')).toBe(true)
+  })
+})
+
+/* ---------------- 原地换表 ---------------- */
+
+describe('原地换表：说明 → 记录', () => {
+  test('除用例表外逐字节不变，用例表数量不变', () => {
+    const { spec } = products()
+    const scan = extractDocCases(spec, PARAMS, new IssueCollector())
+    const out = swapCaseTables(spec, scan, renderTarget('spec2rec', scan.cases), 'spec2rec')
+    expect(out.swapped).toBe(4)
+    expect(nonCaseChunks(out.doc)).toEqual(nonCaseChunks(spec))
+    expect(chunkList(out.doc).filter(c => c.caseTable).length).toBe(4)
+    // 章节标题与编号仍在（产物不是模板重建）
+    expect(plainText(out.doc)).toContain('测试用例')
+    expect(plainText(out.doc)).toContain('功能测试')
+  })
+
+  test('用例表换成记录形态：执行列 + 执行状态写死「已执行」', () => {
+    const { spec } = products()
+    const scan = extractDocCases(spec, PARAMS, new IssueCollector())
+    const out = swapCaseTables(spec, scan, renderTarget('spec2rec', scan.cases), 'spec2rec')
+    const tbl = caseTablesOf(out.doc)[0]
+    const head = tbl.find(cells => cells.some(c => c.replace(/\s+/g, '') === '输入及操作'))!
+    expect(head.some(c => c.replace(/\s+/g, '') === '通过与否')).toBe(true)
+    const statusRow = tbl.find(cells => cells.some(c => c.replace(/\s+/g, '') === '执行状态'))!
+    const idx = statusRow.findIndex(c => c.replace(/\s+/g, '') === '执行状态')
+    expect(statusRow[idx + 1]).toBe('已执行')
+    // 执行列留空待填
+    const pIdx = head.findIndex(c => c.replace(/\s+/g, '') === '通过与否')
+    const stepRow = tbl[tbl.indexOf(head) + 1]
+    expect(stepRow[pIdx]).toBe('')
+  })
+
+  test('步骤与字段保真', () => {
+    const { spec } = products()
+    const scan = extractDocCases(spec, PARAMS, new IssueCollector())
+    const out = swapCaseTables(spec, scan, renderTarget('spec2rec', scan.cases), 'spec2rec')
+    const text = plainText(out.doc)
+    expect(text).toContain('参数查询正常功能')
+    expect(text).toContain('YL_SU_ZLPA_001')
+    expect(text).toContain('查询结果正确显示')
+    expect(text).toContain('张三')
+    // 源文档的用例清单表 / 需求追踪表原样还在
+    expect(text).toContain('需求规格说明章节号')
+  })
+})
+
+describe('原地换表：记录 → 说明', () => {
+  test('除用例表外逐字节不变（审查单等附录全留），用例表换成说明形态', () => {
+    const { rec } = products()
+    const scan = extractDocCases(rec, PARAMS, new IssueCollector())
+    const out = swapCaseTables(rec, scan, renderTarget('rec2spec', scan.cases), 'rec2spec')
+    expect(out.swapped).toBe(4)
+    expect(nonCaseChunks(out.doc)).toEqual(nonCaseChunks(rec))
+    const tbl = caseTablesOf(out.doc)[0]
+    const head = tbl.find(cells => cells.some(c => c.replace(/\s+/g, '') === '输入及操作'))!
+    expect(head.some(c => c.replace(/\s+/g, '') === '通过与否')).toBe(false)
+    // 说明表独有的固定话术行
+    expect(tbl.some(cells => cells.some(c => c.replace(/\s+/g, '') === '终止条件'))).toBe(true)
+    expect(tbl.some(cells => cells.some(c => c.replace(/\s+/g, '') === '通过准则'))).toBe(true)
+    // 记录文档的审查单附录仍在
+    expect(plainText(out.doc)).toContain('软件文档齐套性检查单')
+  })
+
+  test('追踪关系解析成功 → 按说明模板三段填', () => {
+    const { rec } = products()
+    const scan = extractDocCases(rec, PARAMS, new IssueCollector())
+    const out = swapCaseTables(rec, scan, renderTarget('rec2spec', scan.cases), 'rec2spec')
+    const tbl = caseTablesOf(out.doc)[0]
+    const traceRow = tbl.find(cells => cells.some(c => c.replace(/\s+/g, '') === '追踪关系'))!
+    const cell = traceRow[traceRow.findIndex(c => c.replace(/\s+/g, '') === '追踪关系') + 1]
+    expect(cell).toContain('软件测试依据：软件测评大纲')
+    expect(cell).toContain('测试需求分析：6.2.1.4.1.1 A星指令参数管理')
+    expect(cell).toContain('测试需求标识：XQ_SU_ZLPA_SU01')
+  })
+
+  test('追踪关系解析失败 → 整格保留源原文（用户拍板 B）', () => {
+    const raw = '软件测试依据：软件测评大纲 6.2.1.1 项甲\n测试需求标识：XQ_A_001'
+    const src = buildDocxBuffer({
+      content: [
+        { kind: 'p', para: { text: '功能测试', heading: 2 } },
+        { kind: 'tbl', rows: caseTableRows('用例甲', 'YL_A_001', raw) }
+      ]
+    })
+    const scan = extractDocCases(src, PARAMS, new IssueCollector())
+    expect(scan.cases[0].chapter).toBe('')
+    const out = swapCaseTables(src, scan, renderTarget('rec2spec', scan.cases), 'rec2spec')
+    const tbl = caseTablesOf(out.doc)[0]
+    const traceRow = tbl.find(cells => cells.some(c => c.replace(/\s+/g, '') === '追踪关系'))!
+    const cell = traceRow[traceRow.findIndex(c => c.replace(/\s+/g, '') === '追踪关系') + 1]
+    expect(cell).toContain('软件测试依据：软件测评大纲 6.2.1.1 项甲')
+    expect(cell).toContain('测试需求标识：XQ_A_001')
+  })
+
+  test('渲染表数与源表数不一致 → 抛错中止，不错位替换', () => {
+    const { spec } = products()
+    const scan = extractDocCases(spec, PARAMS, new IssueCollector())
+    const fewer = renderTarget('spec2rec', scan.cases.slice(0, 2))
+    expect(() => swapCaseTables(spec, scan, fewer, 'spec2rec')).toThrow(/不一致/)
   })
 })
 
@@ -361,16 +474,19 @@ describe('/api/tools 端到端', () => {
     return form
   }
 
-  test('spec2rec：生成记录；人员为空 → 400', async () => {
+  test('spec2rec：原地换表产物；人员为空 → 400', async () => {
     const { spec } = products()
     const res = await fetch(base + '/api/tools/spec2rec', {
       method: 'POST',
       body: fd(spec, '说明.docx', { params: JSON.stringify(PARAMS) })
     })
-    const data = await res.json() as { ok: boolean; doc: string; stats: { cases: number; steps: number } }
+    const data = await res.json() as { ok: boolean; doc: string; stats: { cases: number; steps: number; tables: number } }
     expect(data.ok).toBe(true)
     expect(data.stats.cases).toBe(4)
-    expect(plainText(Buffer.from(data.doc, 'base64'))).toContain('参数查询正常功能')
+    expect(data.stats.tables).toBe(4)
+    const out = Buffer.from(data.doc, 'base64')
+    expect(nonCaseChunks(out)).toEqual(nonCaseChunks(spec))
+    expect(plainText(out)).toContain('参数查询正常功能')
 
     const bad = await fetch(base + '/api/tools/spec2rec', {
       method: 'POST',
@@ -379,7 +495,7 @@ describe('/api/tools 端到端', () => {
     expect(bad.status).toBe(400)
   })
 
-  test('rec2spec：生成说明', async () => {
+  test('rec2spec：原地换表产物；不再出测试项标识告警', async () => {
     const { rec } = products()
     const res = await fetch(base + '/api/tools/rec2spec', {
       method: 'POST',
@@ -387,11 +503,11 @@ describe('/api/tools 端到端', () => {
     })
     const data = await res.json() as { ok: boolean; doc: string; issues: Array<{ code: string }> }
     expect(data.ok).toBe(true)
-    const text = plainText(Buffer.from(data.doc, 'base64'))
-    expect(text).toContain('参数查询正常功能')
-    expect(text).toContain('6.2.1.4.1.1')
-    // 追踪表「测试项标识」在记录里无来源 → 留空并点名
-    expect(data.issues.some(i => i.code === 'TOOLS_NO_ITEM_ID')).toBe(true)
+    const out = Buffer.from(data.doc, 'base64')
+    expect(nonCaseChunks(out)).toEqual(nonCaseChunks(rec))
+    expect(plainText(out)).toContain('参数查询正常功能')
+    expect(plainText(out)).toContain('6.2.1.4.1.1')
+    expect(data.issues.some(i => i.code === 'TOOLS_NO_ITEM_ID')).toBe(false)
   })
 
   test('非用例表文档 → 400', async () => {

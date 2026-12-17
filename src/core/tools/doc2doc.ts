@@ -1,22 +1,26 @@
 /**
- * 小工具集合（15-小工具集合）：说明 / 记录文档 → 模板数据行。
+ * 小工具集合（15-小工具集合）：说明 / 记录文档 → 用例数据 + 用例表区间。
  *
- * 输入是本工具自己产出的说明或记录文档（两者用例表同构），输出是说明/记录模板
- * 都能直接吃的 CaseRow[]——因此「说明 → 记录」「记录 → 说明」都不需要新模板。
+ * 扫描源文档的顶层元素，逐块 DOM 化（用完即弃），命中的用例表产出两样东西：
+ * ① 模板数据行 CaseRow（供目标模板渲染新表）；② 该表在 document.xml 里的原文区间（供原位替换）。
+ * 两者的顺序一一对应——渲染出的新表按同序换回源文档，其余正文一个字节都不动。
  *
  * 字段来源：用例表标签格（名称/标识/综述/初始化/前提）+ 步骤行三列（操作/期望/序号）
  * + 追踪关系格（大纲章节号/项名/用例级需求标识）+ 标题栈（章节层级镜像）。
- * 说明/记录用例表里没有的字段（测试项标识、需求规格说明两列）留空或写 '/'，由调用方点名告警。
+ * 说明/记录用例表里没有的字段（测试项标识、需求规格说明两列）留空或写 '/'。
  *
  * 异常口径（2026-12-16 边角验证）：步骤解析比解析层宽松（全角数字/带标点序号/异名表头），
  * 解析不出步骤、追踪关系解析失败、像用例表却被解析层拒绝的表，一律点名告警，绝不静默丢内容。
  */
-import { bodyElements, localName, textOf, numPrOf, W, children, type OfficeFile } from '../parse/docx.ts'
+import { DOMParser } from '@xmldom/xmldom'
+import { localName, textOf, numPrOf, W, children } from '../parse/docx.ts'
 import { parseNumbering, createChapterCounter } from '../parse/numbering.ts'
 import { parseStyles, headingLevel, styleNumPr } from '../parse/styles.ts'
 import { parseCaseRecordTable, parseRecordTrace } from '../parse/record.ts'
 import { KNOWN_TYPE_NAMES, type GlobalParams, type IssueCollector, type PathEntry } from '../domain.ts'
 import type { CaseRow } from '../convert/rows.ts'
+import { readDocXml, partDoc, bodyChunks, isTableChunk, chunkElement } from './xmlio.ts'
+import { cellText } from './celltext.ts'
 
 /** 标题栈节点 */
 interface HeadNode {
@@ -25,15 +29,15 @@ interface HeadNode {
   text: string
 }
 
+export interface DocScan {
+  /** 命中的用例（文档顺序） */
+  cases: CaseRow[]
+  /** 命中用例表在 document.xml 里的原文区间（与 cases 一一对应） */
+  ranges: Array<{ from: number; to: number }>
+}
+
 /** 步骤序号：半角/全角数字，允许尾随 、.．)） */
 const STEP_NO_RE = /^[0-9０-９]+\s*[、.．)）]?$/
-
-/** 格文本（段落间补换行，保留追踪关系三行结构） */
-function cellText(tc: Element): string {
-  const paras = children(tc, W, 'p')
-  if (paras.length === 0) return textOf(tc)
-  return paras.map(p => textOf(p)).join('\n')
-}
 
 function normCell(el: Element | undefined): string {
   return el === undefined ? '' : textOf(el).replace(/\s+/g, '')
@@ -107,21 +111,6 @@ function looksLikeCaseTable(tbl: Element): boolean {
   return flat.includes('追踪关系') || flat.includes('测试用例综述') || flat.includes('输入及操作') || flat.includes('操作步骤')
 }
 
-/** 文档形态识别：带执行状态/通过与否 → 记录；带终止条件/设计人员 → 说明；两者都有或都没有 → unknown */
-export function detectDocKind(office: OfficeFile): 'spec' | 'record' | 'unknown' {
-  let rec = false
-  let spec = false
-  for (const node of bodyElements(office)) {
-    if (localName(node) !== 'tbl') continue
-    const flat = textOf(node).replace(/\s+/g, '')
-    if (flat.includes('执行状态') || flat.includes('通过与否')) rec = true
-    if (flat.includes('终止条件') || flat.includes('设计人员')) spec = true
-    if (rec && spec) break
-  }
-  if (rec === spec) return 'unknown'
-  return rec ? 'record' : 'spec'
-}
-
 function labelValue(labels: Map<string, string>, ...names: string[]): string {
   for (const n of names) {
     const v = labels.get(n)
@@ -130,22 +119,52 @@ function labelValue(labels: Map<string, string>, ...names: string[]): string {
   return ''
 }
 
+/** 文档形态识别：带执行状态/通过与否 → 记录；带终止条件/设计人员 → 说明；两者都有或都没有 → unknown */
+export function detectDocKind(buf: Buffer): 'spec' | 'record' | 'unknown' {
+  const { xml } = readDocXml(buf)
+  const { docOpen, ranges } = bodyChunks(xml)
+  const parser = new DOMParser()
+  let rec = false
+  let spec = false
+  for (const r of ranges) {
+    const chunk = xml.slice(r.from, r.to)
+    if (!isTableChunk(chunk)) continue
+    const c = chunkElement(parser, docOpen, chunk)
+    if (c === null) continue
+    const flat = textOf(c.el).replace(/\s+/g, '')
+    if (flat.includes('执行状态') || flat.includes('通过与否')) rec = true
+    if (flat.includes('终止条件') || flat.includes('设计人员')) spec = true
+    if (rec && spec) break
+  }
+  if (rec === spec) return 'unknown'
+  return rec ? 'record' : 'spec'
+}
+
 /**
- * 说明/记录文档 → 模板数据行。
+ * 说明/记录文档 → 用例数据 + 用例表区间。
  * 章节槽位按标题栈（2 级及以下，产物骨架章节是 1 级）逐级映射 head2~head9，
  * 路径前缀与上一行不同才出标题；超过 8 层截断保留最后 8 层并告警。
  */
-export function extractDocCases(office: OfficeFile, params: GlobalParams, issues: IssueCollector): CaseRow[] {
-  const styles = parseStyles(office.styles)
-  const counters = createChapterCounter(parseNumbering(office.numbering))
+export function extractDocCases(buf: Buffer, params: GlobalParams, issues: IssueCollector): DocScan {
+  const { zip, xml } = readDocXml(buf)
+  const styles = parseStyles(partDoc(zip, 'word/styles.xml'))
+  const counters = createChapterCounter(parseNumbering(partDoc(zip, 'word/numbering.xml')))
+  const parser = new DOMParser()
+  const { docOpen, ranges } = bodyChunks(xml)
+
   const stack: HeadNode[] = []
-  const rows: CaseRow[] = []
+  const cases: CaseRow[] = []
+  const hitRanges: Array<{ from: number; to: number }> = []
   // 各槽（head2~head9）上一行输出过的路径前缀
   const prevPrefix: string[] = ['', '', '', '', '', '', '', '']
   let warnedDeep = ''
   let tableNo = 0
 
-  for (const node of bodyElements(office)) {
+  for (const r of ranges) {
+    const chunk = xml.slice(r.from, r.to)
+    const c = chunkElement(parser, docOpen, chunk)
+    if (c === null) continue
+    const node = c.el
     const tag = localName(node)
     if (tag === 'p') {
       const lvl = headingLevel(node, styles)
@@ -186,7 +205,7 @@ export function extractDocCases(office: OfficeFile, params: GlobalParams, issues
       issues.warning('TOOLS_NO_STEPS', '用例「' + caseName + '」没有识别到测试步骤行（表头需含「序号」或「输入及操作」），该用例步骤为空', caseName)
     }
     if (trace.chapter === '') {
-      issues.warning('TOOLS_TRACE_UNPARSED', '用例「' + caseName + '」的追踪关系里没有「测试需求分析：章节号 项名」，转换后追踪格会缺这段内容', caseName)
+      issues.warning('TOOLS_TRACE_UNPARSED', '用例「' + caseName + '」的追踪关系里没有「测试需求分析：章节号 项名」，转换后按原文整格保留', caseName)
     }
 
     const steps = rawSteps.map(s => ({
@@ -248,11 +267,12 @@ export function extractDocCases(office: OfficeFile, params: GlobalParams, issues
       prevPrefix[s] = prefix
     }
 
-    rows.push(row)
+    cases.push(row)
+    hitRanges.push(r)
   }
 
-  if (rows.length === 0) {
+  if (cases.length === 0) {
     issues.error('NO_DOC_CASES', '未识别到用例表（表内应有「测试用例名称」「标识」行），请确认导入的是测试说明或测试记录')
   }
-  return rows
+  return { cases: cases, ranges: hitRanges }
 }
