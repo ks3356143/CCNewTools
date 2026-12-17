@@ -63,6 +63,8 @@ function traceTextOf(tbl: Element): string {
  * 步骤行提取（宽松版，解析层严格版之外的兜底）：
  * - 表头行 = 首格「序号」或行内含「输入及操作 / 操作步骤」；操作列按表头含「操作」、期望列含「期望」定位
  * - 序号接受全角数字与尾随标点；表头之后遇到非步骤行即止
+ * - **序号列用 Word 自动编号时单元格文本是空的**（2026-12-17 真实说明文档实测）：表头之后格数与表头一致、
+ *   首格为空且操作/期望有内容的行按出现顺序当步骤行（序号接着上一个往后编）
  */
 function extractSteps(tbl: Element): Array<{ no: number; action: string; expect: string }> {
   const rows = children(tbl, W, 'tr').map(tr => children(tr, W, 'tc'))
@@ -84,17 +86,27 @@ function extractSteps(tbl: Element): Array<{ no: number; action: string; expect:
     if (o > 0) opIdx = o
     if (e > 0) expIdx = e
   }
+  const headCells = headIdx >= 0 ? rows[headIdx].length : 0
   const out: Array<{ no: number; action: string; expect: string }> = []
   for (let i = headIdx >= 0 ? headIdx + 1 : 0; i < rows.length; i++) {
     const cells = rows[i]
     if (cells.length === 0) continue
     const first = textOf(cells[0]).trim()
-    if (!STEP_NO_RE.test(first)) {
+    let no = Number.NaN
+    if (STEP_NO_RE.test(first)) {
+      const digits = first.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[、.．)）]\s*$/, '')
+      no = Number(digits)
+    } else if (headIdx >= 0 && first === '' && cells.length === headCells) {
+      // 自动编号的序号格为空：操作/期望都有内容才算步骤行；全空的行直接跳过（可能是空行）
+      const hasContent =
+        (opIdx < cells.length && normCell(cells[opIdx]) !== '') ||
+        (expIdx < cells.length && normCell(cells[expIdx]) !== '')
+      if (!hasContent) continue
+      no = out.length + 1
+    } else {
       if (headIdx >= 0) break
       continue
     }
-    const digits = first.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[、.．)）]\s*$/, '')
-    const no = Number(digits)
     out.push({
       no: Number.isFinite(no) ? no : out.length + 1,
       action: opIdx < cells.length ? textOf(cells[opIdx]).trim() : '',
