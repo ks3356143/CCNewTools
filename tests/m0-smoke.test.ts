@@ -128,12 +128,17 @@ describe('IssueCollector 计数', () => {
  *  模板/ 目录全部 .docx——漏登记的模板在开发态一切正常（回退磁盘），exe 编译态才炸
  *  （EMBEDDED_TEMPLATES 缺名 → 回退 exe 数据目录找不到文件）。 */
 describe('M0 打包模板清单', () => {
-  test('打包.ts 的 tplFiles 与 模板/ 目录一一对应', () => {
+  test('打包.ts 的 tplFiles 覆盖 模板/ 目录全部 .docx', () => {
     const pack = readFileSync(join(import.meta.dir, '../scripts/打包.ts'), 'utf8')
     const m = /const tplFiles = \[([^\]]*)\]/.exec(pack)
     expect(m).not.toBeNull()
     const listed = [...m![1].matchAll(/'([^']+)'/g)].map(x => x[1])
     const onDisk = readdirSync(join(import.meta.dir, '../模板')).filter(f => f.endsWith('.docx'))
-    expect(listed.sort()).toEqual(onDisk.sort())
+    // 回归/报告三个模板是涉密派生件、不入库（.gitignore）：干净克隆里 模板/ 没有它们，
+    // 所以只校验「在盘上的都被登记」+「清单里仍登记着这三个」（清单不能因为文件不在就腐化）
+    expect(onDisk.filter(f => !listed.includes(f))).toEqual([])
+    for (const n of ['回归测试说明模板.docx', '回归测试记录模板.docx', '报告模板.docx']) {
+      expect(listed).toContain(n)
+    }
   })
 })
