@@ -486,7 +486,7 @@ async function 主流程(): Promise<void> {
       序号: 7,
       名称: '创建草稿 Release + 逐个上传 + 逐个核对资产清单',
       预告: [
-        `gh release create ${标签} --draft --title ${标签} --notes "${发布说明}"`,
+        `gh release create ${标签} --draft --title CCNewTools\ v${目标版本} --notes "${发布说明}"`,
         ...产物列表.map(
           (p) => `gh release upload ${标签} dist/发布/${p.文件名} --clobber，随后 gh release view ${标签} --json assets 核对`
         ),
@@ -494,7 +494,7 @@ async function 主流程(): Promise<void> {
       ],
       执行: () => {
         必须成功(
-          ['gh', 'release', 'create', 标签, '--draft', '--title', 标签, '--notes', 发布说明],
+          ['gh', 'release', 'create', 标签, '--draft', '--title', `CCNewTools v${目标版本}`, '--notes', 发布说明],
           '创建草稿 Release'
         )
         console.log(`  ✓ 草稿 Release ${标签} 已创建`)
