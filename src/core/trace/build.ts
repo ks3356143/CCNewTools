@@ -118,21 +118,28 @@ function sysDash(v: string): string {
   return v === '/' || v === '' ? '--' : v
 }
 
-/** 大纲 cases → 项级行（每测试项一行，按出现顺序去重）；撞键丢行时点名告警 */
+/** 大纲 cases → 项级行（每测试项一行，按出现顺序去重）。
+ *  同一测试项的多个用例本来就同键，不算重复；**用例标识在同键下再次出现**才说明有两张同标识的测试项表（撞键），此时点名告警。 */
 function outlineItemRows(cases: CaseRow[], issues?: IssueCollector): CaseRow[] {
-  const seen = new Set<string>()
+  const idsByKey = new Map<string, Set<string>>()
+  const warned = new Set<string>()
   const out: CaseRow[] = []
   for (const c of cases) {
     const key = c.chapter + '\u0000' + c.itemItemId
-    if (seen.has(key)) {
-      issues?.warning(
-        'TRACE_OUTLINE_ITEM_DUP',
-        '大纲里章节 ' + (c.chapter || '（无章节号）') + ' 下的测试项标识 ' + c.itemItemId + ' 重复出现，追踪表只保留第一行',
-        c.itemName
-      )
+    const ids = idsByKey.get(key)
+    if (ids !== undefined) {
+      if (ids.has(c.caseId) && !warned.has(key)) {
+        warned.add(key)
+        issues?.warning(
+          'TRACE_OUTLINE_ITEM_DUP',
+          '大纲里章节 ' + (c.chapter || '（无章节号）') + ' 下的测试项标识 ' + c.itemItemId + ' 出现了两张表（用例标识重复），追踪表只保留第一张',
+          c.itemName
+        )
+      }
+      ids.add(c.caseId)
       continue
     }
-    seen.add(key)
+    idsByKey.set(key, new Set([c.caseId]))
     out.push(c)
   }
   return out
