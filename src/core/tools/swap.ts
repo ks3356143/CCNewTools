@@ -8,9 +8,14 @@
  * 两条拍板（2026-12-16）：
  * - 记录表的「执行状态」保持模板写死的「已执行」，不做任何处理；
  * - 记录→说明 时追踪关系解析不出章节号（`chapter === ''`）→ 整格保留源文档原文，不按模板三段填。
+ *
+ * 性能（2026-12-17）：xmldom 解析渲染产物是整条链路最慢的一段（600 例约 2.6 秒）。
+ * 现在：判定先只看表头几行（标签行通常就在表头），命中即认、没命中再整表兜底；
+ * 不需要写单元格的表**直接用原文**（只剥书签 / w14 段落标识 / 补源文档缺的命名空间声明），
+ * 只有记录→说明 的追踪兜底那几张表才整表 DOM 化。
  */
 import { DOMParser } from '@xmldom/xmldom'
-import { W } from '../parse/docx.ts'
+import { W, topLevelRanges } from '../parse/docx.ts'
 import { parseCaseRecordTable } from '../parse/record.ts'
 import { readDocXml, bodyChunks, isTableChunk, chunkElement, serializeEl, applyReplacements, writeDocXml, type Replacement } from './xmlio.ts'
 import { findTarget, writeCellText } from './celltext.ts'
@@ -22,12 +27,94 @@ export interface SwapResult {
   swapped: number
 }
 
+/** 表头判定行数：标签行（测试用例名称 + 标识）通常在第一行，留几行余量 */
+const HEAD_ROWS = 3
+
 /** 新表里的书签 id 可能与源文档已有书签冲突，整表剥离（表内书签对目录无意义） */
 function stripBookmarks(el: Element): void {
   for (const name of ['bookmarkStart', 'bookmarkEnd']) {
     const nodes = Array.from(el.getElementsByTagNameNS(W, name)) as Element[]
     for (const n of nodes) n.parentNode?.removeChild(n)
   }
+}
+
+/** 开标签结束位置（引号内的 > 不算，XML 属性值允许不转义 >） */
+function openTagEnd(s: string, from: number): number {
+  let inQuote = false
+  for (let i = from; i < s.length; i++) {
+    const c = s[i]
+    if (c === '"') inQuote = !inQuote
+    else if (c === '>' && !inQuote) return i + 1
+  }
+  return -1
+}
+
+/** 取表的前 k 个直接子行，拼成一个只含表头的最小表（判定用，省掉整表解析） */
+function headTableXml(chunk: string, k: number): string | null {
+  const openEnd = openTagEnd(chunk, 0)
+  const closeStart = chunk.lastIndexOf('</w:tbl>')
+  if (openEnd <= 0 || closeStart <= openEnd) return null
+  const rows: string[] = []
+  for (const r of topLevelRanges(chunk, openEnd, closeStart)) {
+    const piece = chunk.slice(r.from, r.to)
+    if (!piece.startsWith('<w:tr')) continue
+    rows.push(piece)
+    if (rows.length >= k) break
+  }
+  if (rows.length === 0) return null
+  return '<w:tbl>' + rows.join('') + '</w:tbl>'
+}
+
+/**
+ * 这张渲染表是不是用例表（与 parseCaseRecordTable 的命中规则等价）：
+ * 表头命中即认——命中规则只看「某一行同时有『测试用例名称』和『标识』标签格且名称值非空」，
+ * 这一行在表头里也在整表里，所以表头命中 ⟹ 整表命中，不会误判；表头没命中再整表兜底。
+ */
+function isCaseTableChunk(parser: DOMParser, docOpen: string, chunk: string): boolean {
+  const head = headTableXml(chunk, HEAD_ROWS)
+  if (head !== null) {
+    const c = chunkElement(parser, docOpen, head)
+    if (c !== null && parseCaseRecordTable(c.el) !== null) return true
+  }
+  const full = chunkElement(parser, docOpen, chunk)
+  return full !== null && parseCaseRecordTable(full.el) !== null
+}
+
+/** 原文直出前的清理：剥书签、剥 w14 段落标识、剥与源根重复的 xmlns、补源根缺的 xmlns */
+function prepareRawTable(chunk: string, renderedOpen: string, srcOpen: string): string {
+  let out = chunk
+    .replace(/<w:bookmarkStart\b[^>]*\/>/g, '')
+    .replace(/<w:bookmarkEnd\b[^>]*\/>/g, '')
+    .replace(/<w:bookmarkStart\b[^>]*>[\s\S]*?<\/w:bookmarkStart>/g, '')
+    .replace(/<w:bookmarkEnd\b[^>]*>[\s\S]*?<\/w:bookmarkEnd>/g, '')
+    .replace(/ w14:(?:paraId|textId)="[^"]*"/g, '')
+
+  const srcDeclared = new Set<string>()
+  for (const m of srcOpen.matchAll(/\sxmlns:([A-Za-z0-9]+)="[^"]*"/g)) srcDeclared.add(m[1])
+
+  // 表根上与源文档根重复的声明剥掉（与旧序列化口径一致，避免冗余）
+  const openEnd = openTagEnd(out, 0)
+  if (openEnd > 0) {
+    const head = out.slice(0, openEnd)
+    const cleaned = head.replace(/\s+xmlns:([A-Za-z0-9]+)="[^"]*"/g, (whole, prefix: string) => (srcDeclared.has(prefix) ? '' : whole))
+    out = cleaned + out.slice(openEnd)
+  }
+
+  // 表里用到、源文档根没声明的前缀：从渲染产物根取 URI 补到表根上，否则换进去就是坏 XML
+  const used = new Set<string>()
+  for (const m of out.matchAll(/<\/?([A-Za-z0-9]+):/g)) used.add(m[1])
+  for (const m of out.matchAll(/\s([A-Za-z0-9]+):[A-Za-z0-9]+="/g)) used.add(m[1])
+  used.delete('xml')
+  used.delete('xmlns')
+  const missing = [...used].filter(p => !srcDeclared.has(p))
+  if (missing.length === 0) return out
+  const uriOf = new Map<string, string>()
+  for (const m of renderedOpen.matchAll(/\sxmlns:([A-Za-z0-9]+)="([^"]*)"/g)) uriOf.set(m[1], m[2])
+  const add = missing.filter(p => uriOf.has(p)).map(p => ` xmlns:${p}="${uriOf.get(p)}"`).join('')
+  if (add === '') return out
+  const end = openTagEnd(out, 0)
+  if (end <= 0) return out
+  return out.slice(0, end - 1) + add + out.slice(end - 1)
 }
 
 /**
@@ -46,15 +133,12 @@ export function swapCaseTables(
   const renderedChunks = bodyChunks(rendered.xml)
   const parser = new DOMParser()
 
-  // 逐块 DOM 化（用完即弃）：整份解析在千级用例下反而更慢，且内存峰值高
-  const tables: Array<{ doc: Document; el: Element }> = []
+  const tables: string[] = []
   for (const r of renderedChunks.ranges) {
     const chunk = rendered.xml.slice(r.from, r.to)
     if (!isTableChunk(chunk)) continue
-    const c = chunkElement(parser, renderedChunks.docOpen, chunk)
-    if (c === null) continue
-    if (parseCaseRecordTable(c.el) === null) continue
-    tables.push(c)
+    if (!isCaseTableChunk(parser, renderedChunks.docOpen, chunk)) continue
+    tables.push(chunk)
   }
 
   if (tables.length !== scan.ranges.length) {
@@ -66,16 +150,20 @@ export function swapCaseTables(
 
   const reps: Replacement[] = []
   for (let i = 0; i < tables.length; i++) {
-    const t = tables[i]
     const srcCase = scan.cases[i]
+    let xml = ''
     if (mode === 'rec2spec' && srcCase.chapter === '') {
-      // 解析不出「测试需求分析：章节号 项名」→ 整格保留源原文（用户拍板 B）
-      const cell = findTarget(t.el, '追踪关系')
-      if (cell !== null) writeCellText(t.doc, cell, srcCase.trace)
+      // 解析不出「测试需求分析：章节号 项名」→ 整格保留源原文（用户拍板 B）：这张表要写格，走 DOM
+      const c = chunkElement(parser, renderedChunks.docOpen, tables[i])
+      if (c !== null) {
+        const cell = findTarget(c.el, '追踪关系')
+        if (cell !== null) writeCellText(c.doc, cell, srcCase.trace)
+        stripBookmarks(c.el)
+        xml = serializeEl(c.el, srcChunks.docOpen)
+      }
     }
-    stripBookmarks(t.el)
-    // 用源文档根的声明集剥冗余 xmlns：源文档没声明的前缀留在表根上，插入后自洽
-    reps.push({ from: scan.ranges[i].from, to: scan.ranges[i].to, xml: serializeEl(t.el, srcChunks.docOpen) })
+    if (xml === '') xml = prepareRawTable(tables[i], renderedChunks.docOpen, srcChunks.docOpen)
+    reps.push({ from: scan.ranges[i].from, to: scan.ranges[i].to, xml: xml })
   }
 
   return { doc: writeDocXml(src.zip, applyReplacements(src.xml, reps)), swapped: reps.length }
