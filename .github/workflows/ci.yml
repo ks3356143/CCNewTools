@@ -93,23 +93,23 @@ jobs:
         run: |
           set +e
           bun src/server/index.ts --no-open > "${{ runner.temp }}/server.log" 2>&1 &
-          服务进程=$!
-          就绪=0
+          SERVER_PID=$!
+          READY=0
           for i in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:8300/api/settings > /dev/null; then 就绪=1; break; fi
+            if curl -sf http://127.0.0.1:8300/api/settings > /dev/null; then READY=1; break; fi
             sleep 1
           done
-          if [ "$就绪" != "1" ]; then
+          if [ "$READY" != "1" ]; then
             echo "服务 60 秒内未就绪"
             cat "${{ runner.temp }}/server.log"
             exit 1
           fi
           echo "服务就绪，开始冒烟"
           python tests/e2e/界面冒烟.py
-          退出码=$?
-          kill "$服务进程" 2>/dev/null
-          if [ "$退出码" != "0" ]; then
+          EXIT_CODE=$?
+          kill "$SERVER_PID" 2>/dev/null
+          if [ "$EXIT_CODE" != "0" ]; then
             echo "---- 服务日志 ----"
             cat "${{ runner.temp }}/server.log"
           fi
-          exit "$退出码"
+          exit "$EXIT_CODE"
