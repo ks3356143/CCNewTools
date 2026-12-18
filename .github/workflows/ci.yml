@@ -45,3 +45,70 @@ jobs:
 
       - name: 前端构建
         run: bun run build
+
+  # 界面冒烟：Playwright 驱动真实前端，跑首页栅格 / 六个工具页签 / 体检 / 清理 / 窄屏 / 深色主题。
+  # 脚本自己不起服务（服务没起直接失败），所以这里负责起服务、等就绪、跑完收服务。
+  # 夹具由 tests/e2e/生成测试记录夹具.ts 用仓库合成器生成，不使用任何真实业务文档；
+  # 覆盖的场景都不渲染模板，干净克隆里没有 模板/ 目录也能跑。
+  e2e:
+    name: 界面冒烟（Playwright）
+    runs-on: ubuntu-latest
+    env:
+      # 冒烟会读写服务端设置（主题/参数），数据全落 runner 临时目录，不污染仓库
+      CC_DATA_DIR: ${{ runner.temp }}/cc-data
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        run: bun install
+
+      - name: 前端构建
+        run: bun run build
+
+      - name: 安装 Playwright 与浏览器
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: 安装中文字体
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+
+      - name: 启动服务并跑界面冒烟
+        shell: bash
+        run: |
+          set +e
+          bun src/server/index.ts --no-open > "${{ runner.temp }}/server.log" 2>&1 &
+          服务进程=$!
+          就绪=0
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8300/api/settings > /dev/null; then 就绪=1; break; fi
+            sleep 1
+          done
+          if [ "$就绪" != "1" ]; then
+            echo "服务 60 秒内未就绪"
+            cat "${{ runner.temp }}/server.log"
+            exit 1
+          fi
+          echo "服务就绪，开始冒烟"
+          python tests/e2e/界面冒烟.py
+          退出码=$?
+          kill "$服务进程" 2>/dev/null
+          if [ "$退出码" != "0" ]; then
+            echo "---- 服务日志 ----"
+            cat "${{ runner.temp }}/server.log"
+          fi
+          exit "$退出码"
