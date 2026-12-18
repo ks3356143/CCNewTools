@@ -53,9 +53,6 @@ jobs:
   e2e:
     name: 界面冒烟（Playwright）
     runs-on: ubuntu-latest
-    env:
-      # 冒烟会读写服务端设置（主题/参数），数据全落 runner 临时目录，不污染仓库
-      CC_DATA_DIR: ${{ runner.temp }}/cc-data
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -89,6 +86,10 @@ jobs:
 
       - name: 启动服务并跑界面冒烟
         shell: bash
+        # 冒烟会读写服务端设置（主题/参数），数据全落 runner 临时目录，不污染仓库。
+        # runner 上下文只在步骤级可用，放在作业级 env 会让整个工作流解析失败。
+        env:
+          CC_DATA_DIR: ${{ runner.temp }}/cc-data
         run: |
           set +e
           bun src/server/index.ts --no-open > "${{ runner.temp }}/server.log" 2>&1 &
