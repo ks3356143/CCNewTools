@@ -331,3 +331,49 @@ export async function toolsCleanup(file: File, options: ToolsCleanupOptions): Pr
   const res = await fetch('/api/tools/cleanup', { method: 'POST', body: form })
   return (await res.json()) as ToolsCleanupResponse
 }
+
+/* ---------------- 测试项与用例统计（15-小工具集合 tab7） ---------------- */
+
+export type StatsRound = 'first' | 'regress'
+
+export interface StatsTypeCount {
+  typeName: string
+  count: number
+}
+
+export interface StatsCountBlock {
+  /** 全部数目 */
+  total: number
+  /** 剔除静态类型后的数目 */
+  dynamic: number
+  /** 各类型明细（按文档出现顺序） */
+  byType: StatsTypeCount[]
+}
+
+export interface DocStats {
+  kind: 'outline' | 'doc'
+  round: StatsRound
+  /** 测试项（仅大纲有；说明/记录为 null） */
+  items: StatsCountBlock | null
+  /** 用例 · 表格口径（一张用例表算 1 个） */
+  cases: StatsCountBlock
+  /** 用例 · 步骤行口径（一步骤行算 1 个） */
+  stepCases: StatsCountBlock
+  unknownTypeCount: number
+}
+
+export interface ToolsStatsResponse {
+  ok: boolean
+  error?: string
+  stats?: DocStats
+  issues?: Issue[]
+}
+
+/** 测试项与用例统计：上传文档 → 三档数（全部 / 剔除静态 / 各类型）× 两种用例口径（只读，不落盘） */
+export async function toolsStats(file: File, round: StatsRound): Promise<ToolsStatsResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('round', round)
+  const res = await fetch('/api/tools/stats', { method: 'POST', body: form })
+  return (await res.json()) as ToolsStatsResponse
+}

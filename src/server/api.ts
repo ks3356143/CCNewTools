@@ -14,7 +14,7 @@ import { apiGenerate } from './api/generate.ts'
 import { apiTraceParse, apiTraceOpen, apiTraceGenerate } from './api/trace.ts'
 import { apiRegressParse, apiRegressGenerate } from './api/regress.ts'
 import { apiReportGenerate } from './api/report.ts'
-import { apiToolsConvert, apiToolsCells, apiToolsCheckup, apiToolsCleanup } from './api/tools.ts'
+import { apiToolsConvert, apiToolsCells, apiToolsCheckup, apiToolsCleanup, apiToolsStats } from './api/tools.ts'
 
 export async function handleApi(req: Request, url: URL): Promise<Response> {
   try {
@@ -82,6 +82,9 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
     }
     if (url.pathname === '/api/tools/cleanup' && req.method === 'POST') {
       return await apiToolsCleanup(req)
+    }
+    if (url.pathname === '/api/tools/stats' && req.method === 'POST') {
+      return await apiToolsStats(req)
     }
     // 项目制本地数据管理（09）
     if (url.pathname === '/api/projects' && req.method === 'GET') {

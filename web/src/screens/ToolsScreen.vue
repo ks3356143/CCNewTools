@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, reactive } from 'vue'
 import { store, showToast, scheduleSettingsSave, type ToolsTabKey } from '../store.ts'
-import { toolsConvert, toolsCells, toolsCheckup, toolsCleanup, downloadBase64, base64KB, type CheckupKind, type CheckupReport } from '../api.ts'
+import { toolsConvert, toolsCells, toolsCheckup, toolsCleanup, toolsStats, downloadBase64, base64KB, type CheckupKind, type CheckupReport, type DocStats, type StatsCountBlock, type StatsRound } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
 import type { Issue } from '../types.ts'
 
-/** 小工具集合（15-小工具集合）：六个一次性工具，单屏六 tab，无状态 */
+/** 小工具集合（15-小工具集合）：七个一次性工具，单屏七 tab，无状态 */
 type TabKey = ToolsTabKey
 
 const TABS: Array<{ key: TabKey; label: string; hint: string }> = [
@@ -14,7 +14,8 @@ const TABS: Array<{ key: TabKey; label: string; hint: string }> = [
   { key: 'cells', label: '单元格填充 / 清空', hint: '按单元格标题定位右侧格，批量写入或清空' },
   { key: 'extract', label: '提取右侧内容', hint: '按单元格标题把右侧内容汇总成表，可复制贴进 Word' },
   { key: 'checkup', label: '记录交付体检', hint: '检查测试记录交付前的必填项：执行列、人员时间、编号追踪、问题单' },
-  { key: 'cleanup', label: '外发清理', hint: '接受全部修订、清空批注、清文档属性，外发或归档前一键清干净' }
+  { key: 'cleanup', label: '外发清理', hint: '接受全部修订、清空批注、清文档属性，外发或归档前一键清干净' },
+  { key: 'stats', label: '测试项与用例统计', hint: '数测试项与用例：全部 / 剔除静态类型 / 各类型，用例另有步骤行口径' }
 ]
 
 const KINDS: CheckupKind[] = ['exec', 'people', 'id', 'problem']
@@ -55,6 +56,18 @@ const report = ref<CheckupReport | null>(null)
 const filter = ref<'all' | CheckupKind>('all')
 const cleanupOpts = reactive({ acceptRevisions: true, clearComments: true, clearProps: true })
 const cleanupNote = ref('')
+const docStats = ref<DocStats | null>(null)
+const round = ref<StatsRound>('first')
+/** 统计结果按块渲染：测试项（仅大纲）+ 两种用例口径 */
+const statBlocks = computed<Array<{ kind: string; title: string; block: StatsCountBlock }>>(() => {
+  const s = docStats.value
+  if (s === null) return []
+  const out: Array<{ kind: string; title: string; block: StatsCountBlock }> = []
+  if (s.items !== null) out.push({ kind: 'items', title: '测试项', block: s.items })
+  out.push({ kind: 'cases', title: '用例 · 表格口径（一张用例表算 1 个）', block: s.cases })
+  out.push({ kind: 'steps', title: '用例 · 步骤行口径（一步骤行算 1 个）', block: s.stepCases })
+  return out
+})
 const shownProblems = computed(() => {
   const r = report.value
   if (r === null) return []
@@ -72,6 +85,7 @@ function resetOutput(): void {
   report.value = null
   filter.value = 'all'
   cleanupNote.value = ''
+  docStats.value = null
 }
 
 function switchTab(k: TabKey): void {
@@ -334,6 +348,29 @@ async function cleanup(): Promise<void> {
 function download(): void {
   if (result.value !== null) downloadBase64(result.value.doc, result.value.name)
 }
+
+async function countStats(): Promise<void> {
+  const f = needFile()
+  if (f === null) return
+  const myTab = tab.value
+  await run(async () => {
+    const r = await toolsStats(f, round.value)
+    if (stale(myTab)) return
+    if (!r.ok || r.stats === undefined) {
+      error.value = r.error ?? '统计失败'
+      return
+    }
+    docStats.value = r.stats
+    issues.value = r.issues ?? []
+  })
+}
+
+/** 换轮次：已有结果就按新轮次重算（文件还在内存里，不用重新上传） */
+function setRound(r: StatsRound): void {
+  if (round.value === r) return
+  round.value = r
+  if (file.value !== null && docStats.value !== null) void countStats()
+}
 </script>
 
 <template>
@@ -341,7 +378,7 @@ function download(): void {
     <header class="head">
       <div class="kicker">TOOLS · 一次性处理</div>
       <h1 class="title">小工具集合</h1>
-      <p class="sub">说明与记录互转、单元格批量填充 / 清空、按标题提取内容、记录交付体检、外发清理。上传即处理，不进项目库。</p>
+      <p class="sub">说明与记录互转、单元格批量填充 / 清空、按标题提取内容、记录交付体检、外发清理、测试项与用例统计。上传即处理，不进项目库。</p>
     </header>
 
     <nav class="tabs" role="tablist" :style="{ '--i': tabIndex }">
@@ -480,6 +517,36 @@ function download(): void {
       </div>
     </section>
 
+    <!-- 测试项与用例统计 -->
+    <section v-else-if="tab === 'stats'" key="stats" class="panel">
+      <p class="note">只读统计，不改文档、不落盘。测试大纲给「测试项 + 用例」两组，说明 / 记录只给用例一组；每组都是全部 / 剔除静态类型 / 各类型三档，用例另有「一步骤行算 1 个」的口径。</p>
+      <div class="rounds">
+        <button class="round" :class="{ on: round === 'first' }" @click="setRound('first')">首轮</button>
+        <button class="round" :class="{ on: round === 'regress' }" @click="setRound('regress')">回归</button>
+      </div>
+      <div class="actions">
+        <v-btn color="primary" :loading="busy" @click="countStats">开始统计</v-btn>
+      </div>
+      <div v-if="docStats !== null" class="stats" :data-kind="docStats.kind">
+        <div class="stats-head">
+          识别为 {{ docStats.kind === 'outline' ? '测试大纲' : '说明 / 记录' }} · {{ docStats.round === 'regress' ? '回归（第二轮）' : '首轮（第一轮）' }}
+        </div>
+        <div v-for="b in statBlocks" :key="b.kind" class="stats-block" :data-kind="b.kind">
+          <div class="stats-title">{{ b.title }}</div>
+          <div class="stats-nums">
+            <div class="stats-total"><span>全部</span><b class="num">{{ b.block.total }}</b></div>
+            <div class="stats-dynamic"><span>剔除静态类型</span><b class="num">{{ b.block.dynamic }}</b></div>
+          </div>
+          <table class="stats-table">
+            <thead><tr><th>测试类型</th><th>数目</th></tr></thead>
+            <tbody>
+              <tr v-for="(t, ti) in b.block.byType" :key="ti"><td>{{ t.typeName }}</td><td>{{ t.count }}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- 提取右侧内容 -->
     <section v-else key="extract" class="panel">
       <div class="fields">
@@ -549,17 +616,17 @@ function download(): void {
 .title { margin: 0; font-family: var(--cn-font-display); font-size: 26px; font-weight: 660; color: var(--cn-fg); }
 .sub { margin: 8px 0 0; color: var(--cn-muted); font-size: 13px; line-height: 1.8; }
 
-/* tab 条：六等分 + 滑动高亮块（transform 位移，纯 CSS 计算，不做 DOM 测量） */
+/* tab 条：七等分 + 滑动高亮块（transform 位移，纯 CSS 计算，不做 DOM 测量） */
 .tabs {
   position: relative;
-  display: grid; grid-template-columns: repeat(6, 1fr);
+  display: grid; grid-template-columns: repeat(7, 1fr);
   padding: 4px;
   border: 1px solid var(--cn-border-strong); border-radius: var(--cn-r-3);
   background: var(--cn-surface-soft);
 }
 .tab-ind {
   position: absolute; top: 4px; bottom: 4px; left: 4px;
-  width: calc((100% - 8px) / 6);
+  width: calc((100% - 8px) / 7);
   border: 1px solid var(--cn-accent); border-radius: var(--cn-r-2);
   background: var(--cn-accent-soft);
   transform: translateX(calc(var(--i) * 100%));
@@ -673,6 +740,34 @@ function download(): void {
 .lv { font-size: 11px; }
 .lv.error { color: var(--cn-danger-text); }
 .lv.warning { color: var(--cn-warning-text); }
+
+/* 测试项与用例统计 */
+.rounds { display: flex; gap: 6px; }
+.round {
+  padding: 4px 14px; cursor: pointer;
+  color: var(--cn-fg-soft); font-size: 12px;
+  background: var(--cn-surface-soft);
+  border: 1px solid var(--cn-border); border-radius: var(--cn-r-1);
+}
+.round.on { color: var(--cn-accent); background: var(--cn-accent-soft); border-color: var(--cn-accent-line); }
+.round:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 1px; }
+.stats { display: flex; flex-direction: column; gap: 12px; }
+.stats-head {
+  padding: 8px 12px; color: var(--cn-fg); font-size: 12.5px; font-weight: 600;
+  border: 1px solid var(--cn-border); border-radius: var(--cn-r-2); background: var(--cn-surface-soft);
+}
+.stats-block {
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+  border: 1px solid var(--cn-border); border-radius: var(--cn-r-2);
+}
+.stats-title { color: var(--cn-fg); font-size: 12.5px; font-weight: 650; }
+.stats-nums { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.stats-total, .stats-dynamic { display: flex; align-items: baseline; gap: 8px; color: var(--cn-muted); font-size: 12px; }
+.stats-total .num, .stats-dynamic .num { color: var(--cn-fg); font-family: var(--cn-font-mono); font-size: 18px; font-weight: 650; }
+.stats-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.stats-table th, .stats-table td { padding: 5px 8px; text-align: left; border-bottom: 1px solid var(--cn-border); }
+.stats-table th { color: var(--cn-muted); font-weight: 550; }
+.stats-table td:last-child, .stats-table th:last-child { text-align: right; font-family: var(--cn-font-mono); }
 
 @media (max-width: 860px) { .fields { grid-template-columns: 1fr; } }
 @media (max-width: 640px) {

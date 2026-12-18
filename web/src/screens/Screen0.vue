@@ -47,7 +47,8 @@ const MINI_TOOLS: Array<{ tab: ToolsTabKey; icon: string; name: string; desc: st
   { tab: 'cells', icon: 'mdi-table-edit', name: '单元格填充 / 清空', desc: '按单元格标题批量写入或清空' },
   { tab: 'extract', icon: 'mdi-table-search', name: '提取右侧内容', desc: '按标题汇总成表，可复制贴进 Word' },
   { tab: 'checkup', icon: 'mdi-clipboard-check', name: '记录交付体检', desc: '交付前查必填项、编号与问题单' },
-  { tab: 'cleanup', icon: 'mdi-broom', name: '外发清理', desc: '接受修订 · 清批注 · 清文档属性' }
+  { tab: 'cleanup', icon: 'mdi-broom', name: '外发清理', desc: '接受修订 · 清批注 · 清文档属性' },
+  { tab: 'stats', icon: 'mdi-counter', name: '测试项与用例统计', desc: '数测试项与用例，含各类型与步骤行口径' }
 ]
 
 /** 聚光跟手：光标位置写进 CSS 变量（直改 style，不进响应式、零重渲染） */

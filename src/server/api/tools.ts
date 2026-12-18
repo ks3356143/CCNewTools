@@ -6,6 +6,7 @@ import { swapCaseTables } from '../../core/tools/swap.ts'
 import { fillCells, clearCells, extractCells } from '../../core/tools/cells.ts'
 import { checkRecord } from '../../core/tools/checkup.ts'
 import { cleanupDocx } from '../../core/tools/cleanup.ts'
+import { countDocStats } from '../../core/tools/stats.ts'
 import { renderTemplate, renderTemplateBatched, stripAnchorMarks } from '../../core/render/docx.ts'
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../../core/domain.ts'
 import { appendLog } from '../log.ts'
@@ -252,6 +253,31 @@ export async function apiToolsCleanup(req: Request): Promise<Response> {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     appendLog(`ERROR 小工具·外发清理 ${name}：${msg}`)
+    return Response.json({ ok: false, error: msg }, { status: 400 })
+  }
+}
+
+/** 测试项与用例统计（15-小工具集合 tab7）：只读，不改文档、不落盘 */
+export async function apiToolsStats(req: Request): Promise<Response> {
+  logUploadStart(req, '小工具·测试项与用例统计')
+  const form = await req.formData()
+  const file = form.get('file')
+  if (!(file instanceof File)) {
+    return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
+  }
+  const name = fixFileName(file.name || '未命名.docx')
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（小工具·测试项与用例统计）`)
+
+  const round = form.get('round') === 'regress' ? 'regress' : 'first'
+  try {
+    const issues = new IssueCollector()
+    const stats = countDocStats(Buffer.from(bytes), round, issues)
+    appendLog(`小工具·测试项与用例统计：${name}，${stats.kind === 'outline' ? '测试大纲' : '说明/记录'}，用例 ${stats.cases.total}（步骤行口径 ${stats.stepCases.total}）`)
+    return Response.json({ ok: true, stats: stats, issues: issues.issues })
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    appendLog(`ERROR 小工具·测试项与用例统计 ${name}：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
 }

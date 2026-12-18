@@ -19,12 +19,13 @@
     生成到系统临时目录，**不使用任何真实业务文档**。
 
 ============================ 覆盖场景 ============================
- 1 首页        4 张主流程大卡 + 6 张小工具小卡；点任意小卡直达对应 tab（逐张点验）
- 2 小工具集合  6 个 tab 可切换（各自主按钮就位、说明文案互不相同）；换 tab 清空已选文件
+ 1 首页        4 张主流程大卡 + 7 张小工具小卡；点任意小卡直达对应 tab（逐张点验）
+ 2 小工具集合  7 个 tab 可切换（各自主按钮就位、说明文案互不相同）；换 tab 清空已选文件
  3 记录体检    未选文件点「开始体检」报错；上传合成记录后出结论条 + 四类计数筛选 + 明细表
  4 外发清理    三项复选存在；一项不勾点「开始清理」报错
  5 窄屏 390×844  首页栅格降单列、页面无横向溢出、tab 条变两列且滑动高亮块隐藏
  6 深色主题    切换后首页背景色变化；**测完切回浅色**，并把服务端设置还原成开工前快照
+ 7 统计        未选文件点「开始统计」报错；上传合成记录后出两种用例口径的三档数；切轮次自动重算
 
 ============================ 副作用说明 ============================
  场景 6 会切换主题（主题存在服务端设置里）。脚本开头快照 /api/settings，
@@ -62,6 +63,7 @@ ROOT = Path(__file__).resolve().parents[2]
     ('提取右侧内容', 'extract', '提取'),
     ('记录交付体检', 'checkup', '开始体检'),
     ('外发清理', 'cleanup', '开始清理'),
+    ('测试项与用例统计', 'stats', '开始统计'),
 ]
 体检四类 = ['执行列未填', '人员时间未填', '编号与追踪', '未通过无问题单']
 清理三项 = ['接受全部修订', '清空批注', '清文档属性']
@@ -181,7 +183,7 @@ def 场景1_首页(page, R):
     R.断言(场景, '当前视图', 'home', page.evaluate('window.__store.view'))
     R.断言(场景, '主流程大卡数量', 4, page.locator('.card').count())
     R.断言(场景, '主流程大卡名称', 主流程大卡, 文本(page, '.card h3'))
-    R.断言(场景, '小工具小卡数量', 6, page.locator('.mini').count())
+    R.断言(场景, '小工具小卡数量', 7, page.locator('.mini').count())
     R.断言(场景, '小工具小卡名称', [m[0] for m in 小工具], 文本(page, '.mini .mini-name'))
     R.断言(场景, '主次分区标题', ['主流程工具', '小工具'], 文本(page, '.group-title'))
 
@@ -198,7 +200,7 @@ def 场景1_首页(page, R):
 def 场景2_小工具集合(page, R, 夹具):
     场景 = '2 小工具集合'
     进小工具(page, '说明 → 记录', 'spec2rec')
-    R.断言(场景, 'tab 数量', 6, page.locator('.tabs .tab').count())
+    R.断言(场景, 'tab 数量', 7, page.locator('.tabs .tab').count())
     R.断言(场景, 'tab 文案', [m[0] for m in 小工具], 文本(page, '.tabs .tab'))
 
     提示 = []
@@ -212,7 +214,7 @@ def 场景2_小工具集合(page, R, 夹具):
         R.断言(场景, f'切到「{名称}」主按钮就位', f'面板含「{主按钮}」', 面板[:80],
               条件=(主按钮 in 面板))
         提示.append(page.locator('.hint').first.inner_text().strip())
-    R.断言(场景, '六个 tab 的说明文案互不相同', 6, len(set(提示)))
+    R.断言(场景, '七个 tab 的说明文案互不相同', 7, len(set(提示)))
 
     # 换 tab 清空已选文件
     切tab(page, '记录交付体检', '开始体检')
@@ -322,7 +324,7 @@ def 场景5_窄屏(page, R):
     左边界 = page.eval_on_selector_all('.card', 'els => els.map(e => Math.round(e.getBoundingClientRect().left))')
     R.断言(场景, '四张大卡左边界一致（纵向堆叠）', 1, len(set(左边界)))
     小卡左 = page.eval_on_selector_all('.mini', 'els => els.map(e => Math.round(e.getBoundingClientRect().left))')
-    R.断言(场景, '六张小卡左边界一致（纵向堆叠）', 1, len(set(小卡左)))
+    R.断言(场景, '七张小卡左边界一致（纵向堆叠）', 1, len(set(小卡左)))
 
     横向 = page.evaluate('[document.documentElement.scrollWidth, window.innerWidth]')
     R.断言(场景, '首页无横向溢出', f'scrollWidth === {横向[1]}', 横向[0],
@@ -376,6 +378,40 @@ def 场景6_深色主题(page, R, 设置快照):
     R.断言(场景, '服务端主题已回到浅色', 'light', 读设置().get('theme'))
 
 
+def 场景7_测试项与用例统计(page, R, 夹具):
+    场景 = '7 测试项与用例统计'
+    进小工具(page, '测试项与用例统计', 'stats')
+
+    page.locator('.panel button', has_text='开始统计').first.click()
+    等待(page, "document.querySelector('.alert') !== null")
+    R.断言(场景, '未选文件点开始统计报错', '请先选择 .docx 文档',
+          page.locator('.alert').first.inner_text().strip())
+    R.断言(场景, '未选文件时不出统计结果', 0, page.locator('.stats').count())
+
+    选文件(page, 夹具)
+    page.locator('.panel button', has_text='开始统计').first.click()
+    page.wait_for_selector('.stats', timeout=20000)
+    page.wait_for_timeout(250)
+
+    R.断言(场景, '识别为说明/记录', 'doc', page.locator('.stats').first.get_attribute('data-kind'))
+    头 = page.locator('.stats-head').first.inner_text().replace('\n', ' ').strip()
+    R.断言(场景, '默认首轮', '含「首轮」', 头, 条件=('首轮' in 头))
+    R.断言(场景, '说明/记录没有测试项块', 0, page.locator('.stats-block[data-kind="items"]').count())
+    R.断言(场景, '表格口径 · 全部', '2',
+          page.locator('.stats-block[data-kind="cases"] .stats-total .num').first.inner_text().strip())
+    R.断言(场景, '步骤行口径 · 全部', '3',
+          page.locator('.stats-block[data-kind="steps"] .stats-total .num').first.inner_text().strip())
+
+    # 轮次切换后自动重算（同一份文件）
+    page.locator('.rounds .round', has_text='回归').first.click()
+    等待(page, "document.querySelector('.stats-head') !== null && "
+               "document.querySelector('.stats-head').innerText.includes('回归')")
+    头2 = page.locator('.stats-head').first.inner_text().replace('\n', ' ').strip()
+    R.断言(场景, '切回归后结果标回归', '含「回归」', 头2, 条件=('回归' in 头2))
+    R.断言(场景, '切回归后统计仍在', '2',
+          page.locator('.stats-block[data-kind="cases"] .stats-total .num').first.inner_text().strip())
+
+
 # ---------------------------------------------------------------- 主流程
 
 def main():
@@ -426,6 +462,7 @@ def main():
         跑('4 外发清理', lambda p, r: 场景4_外发清理(p, r, 夹具))
         跑('5 窄屏 390×844', lambda p, r: 场景5_窄屏(p, r), 视口=窄屏视口)
         跑('6 深色主题', lambda p, r: 场景6_深色主题(p, r, 设置快照))
+        跑('7 测试项与用例统计', lambda p, r: 场景7_测试项与用例统计(p, r, 夹具))
     except Exception as e:
         R.异常('浏览器启动 / 场景调度', e)
     finally:
