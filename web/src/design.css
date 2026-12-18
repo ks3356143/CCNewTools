@@ -36,6 +36,9 @@
   --cn-accent-strong: #1767ce;
   --cn-accent-soft: #eaf4ff;
   --cn-accent-line: #bfd9fb;
+  /* 强调色光晕与悬停底色：不用 color-mix()（Chromium 100 整条声明会被丢弃，见文件头兼容纪律） */
+  --cn-accent-glow: rgba(47, 128, 232, 0.34);
+  --cn-accent-hover: rgba(47, 128, 232, 0.07);
   --cn-info: #397bc5;
   --cn-success: #1f9975;
   --cn-success-soft: #e6f7f1;
@@ -103,6 +106,8 @@
   --cn-accent-strong: #8ac2ff;
   --cn-accent-soft: #173657;
   --cn-accent-line: #375572;
+  --cn-accent-glow: rgba(101, 169, 244, 0.36);
+  --cn-accent-hover: rgba(101, 169, 244, 0.12);
   --cn-info: #79b9ff;
   --cn-success: #45c29b;
   --cn-success-soft: rgba(69, 194, 155, 0.12);

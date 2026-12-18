@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, reactive } from 'vue'
+import { ref, computed, reactive, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { store, showToast, scheduleSettingsSave, type ToolsTabKey } from '../store.ts'
 import { toolsConvert, toolsCells, toolsCheckup, toolsCleanup, toolsStats, downloadBase64, base64KB, type CheckupKind, type CheckupReport, type DocStats, type StatsCountBlock, type StatsRound } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
@@ -8,14 +8,14 @@ import type { Issue } from '../types.ts'
 /** 小工具集合（15-小工具集合）：七个一次性工具，单屏七 tab，无状态 */
 type TabKey = ToolsTabKey
 
-const TABS: Array<{ key: TabKey; label: string; hint: string }> = [
-  { key: 'spec2rec', label: '说明 → 记录', hint: '把测试说明转成待填写的测试记录（执行列留空）' },
-  { key: 'rec2spec', label: '记录 → 说明', hint: '把测试记录反向生成测试说明（含用例清单与需求追踪表）' },
-  { key: 'cells', label: '单元格填充 / 清空', hint: '按单元格标题定位右侧格，批量写入或清空' },
-  { key: 'extract', label: '提取右侧内容', hint: '按单元格标题把右侧内容汇总成表，可复制贴进 Word' },
-  { key: 'checkup', label: '记录交付体检', hint: '检查测试记录交付前的必填项：执行列、人员时间、编号追踪、问题单' },
-  { key: 'cleanup', label: '外发清理', hint: '接受全部修订、清空批注、清文档属性，外发或归档前一键清干净' },
-  { key: 'stats', label: '测试项与用例统计', hint: '数测试项与用例：全部 / 剔除静态类型 / 各类型，用例另有步骤行口径' }
+const TABS: Array<{ key: TabKey; label: string; icon: string; hint: string }> = [
+  { key: 'spec2rec', label: '说明 → 记录', icon: 'mdi-file-document-arrow-right', hint: '把测试说明转成待填写的测试记录（执行列留空）' },
+  { key: 'rec2spec', label: '记录 → 说明', icon: 'mdi-file-compare', hint: '把测试记录反向生成测试说明（含用例清单与需求追踪表）' },
+  { key: 'cells', label: '单元格填充 / 清空', icon: 'mdi-table-edit', hint: '按单元格标题定位右侧格，批量写入或清空' },
+  { key: 'extract', label: '提取右侧内容', icon: 'mdi-table-search', hint: '按单元格标题把右侧内容汇总成表，可复制贴进 Word' },
+  { key: 'checkup', label: '记录交付体检', icon: 'mdi-clipboard-check', hint: '检查测试记录交付前的必填项：执行列、人员时间、编号追踪、问题单' },
+  { key: 'cleanup', label: '外发清理', icon: 'mdi-broom', hint: '接受全部修订、清空批注、清文档属性，外发或归档前一键清干净' },
+  { key: 'stats', label: '测试项与用例统计', icon: 'mdi-counter', hint: '数测试项与用例：全部 / 剔除静态类型 / 各类型，用例另有步骤行口径' }
 ]
 
 const KINDS: CheckupKind[] = ['exec', 'people', 'id', 'problem']
@@ -28,8 +28,62 @@ const KIND_LABEL: Record<CheckupKind, string> = {
 
 const tab = ref<TabKey>(store.toolsTab)
 const curHint = computed(() => TABS.find(t => t.key === tab.value)?.hint ?? '')
-/** 当前 tab 序号：驱动高亮块滑动（纯 CSS 计算，不做 DOM 测量） */
-const tabIndex = computed(() => TABS.findIndex(t => t.key === tab.value))
+
+/** 页签轨与指示器：页签按内容自适应宽度（不再等分），指示器位置/宽度实测选中项后弹簧滑过去 */
+const rail = ref<HTMLElement | null>(null)
+const tabEls: Array<HTMLElement | null> = []
+const ind = reactive({ x: 0, w: 0 })
+
+function setTabEl(el: unknown, i: number): void {
+  tabEls[i] = (el as HTMLElement | null) ?? null
+}
+
+/** 只更新指示器几何（ResizeObserver、换页签都调它） */
+function measure(): void {
+  const el = tabEls[TABS.findIndex(t => t.key === tab.value)]
+  if (el === null || el === undefined) return
+  ind.x = el.offsetLeft
+  ind.w = el.offsetWidth
+}
+
+/** 把选中页签滚进可视区：只在换页签与首次挂载时调，避免尺寸变化时和用户手动滚动打架 */
+function reveal(): void {
+  const el = tabEls[TABS.findIndex(t => t.key === tab.value)]
+  const r = rail.value
+  if (el === null || el === undefined || r === null) return
+  if (el.offsetLeft < r.scrollLeft) {
+    r.scrollLeft = el.offsetLeft - 8
+  } else if (el.offsetLeft + el.offsetWidth > r.scrollLeft + r.clientWidth) {
+    r.scrollLeft = el.offsetLeft + el.offsetWidth - r.clientWidth + 8
+  }
+}
+
+/** 左右方向键切换页签（roving tabindex）：切换后把焦点放到新页签上 */
+function moveTab(dir: number): void {
+  const i = TABS.findIndex(t => t.key === tab.value)
+  const j = (i + dir + TABS.length) % TABS.length
+  switchTab(TABS[j].key)
+  void nextTick(() => tabEls[j]?.focus())
+}
+
+let ro: ResizeObserver | undefined
+let disposed = false
+onMounted(() => {
+  void nextTick(() => {
+    if (disposed) return
+    measure()
+    reveal()
+    if (rail.value === null || typeof ResizeObserver === 'undefined') return
+    ro = new ResizeObserver(() => { measure() })
+    ro.observe(rail.value)
+    for (const el of tabEls) if (el !== null && el !== undefined) ro.observe(el)
+  })
+})
+onBeforeUnmount(() => {
+  disposed = true
+  ro?.disconnect()
+})
+watch(tab, () => { void nextTick(() => { measure(); reveal() }) })
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const file = ref<File | null>(null)
@@ -381,14 +435,24 @@ function setRound(r: StatsRound): void {
       <p class="sub">说明与记录互转、单元格批量填充 / 清空、按标题提取内容、记录交付体检、外发清理、测试项与用例统计。上传即处理，不进项目库。</p>
     </header>
 
-    <nav class="tabs" role="tablist" :style="{ '--i': tabIndex }">
-      <span class="tab-ind" aria-hidden="true" />
+    <nav ref="rail" class="tabs" role="tablist">
+      <span
+        class="tab-ind" aria-hidden="true"
+        :style="{ transform: 'translateX(' + ind.x + 'px)', width: ind.w + 'px' }"
+      />
       <button
-        v-for="t in TABS" :key="t.key"
+        v-for="(t, i) in TABS" :key="t.key"
+        :ref="(el) => setTabEl(el, i)"
+        type="button" role="tab"
         class="tab" :class="{ on: tab === t.key }"
-        role="tab" :aria-selected="tab === t.key"
+        :aria-selected="tab === t.key"
+        :tabindex="tab === t.key ? 0 : -1"
+        @keydown.left.prevent="moveTab(-1)" @keydown.right.prevent="moveTab(1)"
         @click="switchTab(t.key)"
-      >{{ t.label }}</button>
+      >
+        <v-icon size="16" class="tab-icon">{{ t.icon }}</v-icon>
+        <span class="tab-label">{{ t.label }}</span>
+      </button>
     </nav>
     <p class="hint">{{ curHint }}</p>
 
@@ -616,33 +680,41 @@ function setRound(r: StatsRound): void {
 .title { margin: 0; font-family: var(--cn-font-display); font-size: 26px; font-weight: 660; color: var(--cn-fg); }
 .sub { margin: 8px 0 0; color: var(--cn-muted); font-size: 13px; line-height: 1.8; }
 
-/* tab 条：七等分 + 滑动高亮块（transform 位移，纯 CSS 计算，不做 DOM 测量） */
+/* 页签轨：按内容自适应宽度（永不换行，窄屏横向滚动）+ 弹簧滑动发光指示器 */
 .tabs {
   position: relative;
-  display: grid; grid-template-columns: repeat(7, 1fr);
+  display: flex; align-items: stretch; gap: 2px;
   padding: 4px;
+  overflow-x: auto; scrollbar-width: none;
   border: 1px solid var(--cn-border-strong); border-radius: var(--cn-r-3);
   background: var(--cn-surface-soft);
 }
+.tabs::-webkit-scrollbar { display: none; }
 .tab-ind {
-  position: absolute; top: 4px; bottom: 4px; left: 4px;
-  width: calc((100% - 8px) / 7);
-  border: 1px solid var(--cn-accent); border-radius: var(--cn-r-2);
-  background: var(--cn-accent-soft);
-  transform: translateX(calc(var(--i) * 100%));
-  transition: transform var(--cn-dur-3) var(--cn-ease-spring);
+  position: absolute; top: 4px; bottom: 4px; left: 0;
+  border: 1px solid var(--cn-accent-line); border-radius: var(--cn-r-2);
+  background: linear-gradient(180deg, var(--cn-accent-soft) 0%, var(--cn-surface) 100%);
+  /* 光晕收在轨的 4px 内边距里，避免被滚动容器裁出一条硬边 */
+  box-shadow: 0 0 10px -2px var(--cn-accent-glow);
+  transition: transform var(--cn-dur-3) var(--cn-ease-spring), width var(--cn-dur-3) var(--cn-ease-spring);
   pointer-events: none;
 }
 .tab {
   position: relative; z-index: 1;
-  padding: 8px 10px; cursor: pointer; text-align: center;
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 10px; cursor: pointer; white-space: nowrap;
   border: none; background: transparent; color: var(--cn-fg-soft);
   font-size: 12.5px; font-weight: 550;
-  transition: color var(--cn-dur-2) var(--cn-ease-out);
+  transition: color var(--cn-dur-2) var(--cn-ease-out), background var(--cn-dur-2) var(--cn-ease-out);
 }
-.tab:hover { color: var(--cn-fg); }
+.tab:hover { color: var(--cn-fg); background: var(--cn-accent-hover); }
+.tab:hover .tab-icon { color: var(--cn-accent); }
 .tab.on { color: var(--cn-accent); }
+.tab.on .tab-icon { color: var(--cn-accent); }
 .tab:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: -2px; }
+.tab-icon { color: var(--cn-subtle); transition: color var(--cn-dur-2) var(--cn-ease-out); }
+.tab-label { line-height: 1.2; }
 .hint { margin: 0; color: var(--cn-muted); font-size: 12px; }
 
 /* tab 内容过渡（显式 duration：窗口隐藏时 transitionend 不触发，out-in 会卡在 leave 阶段） */
@@ -773,10 +845,6 @@ function setRound(r: StatsRound): void {
 @media (max-width: 640px) {
   .wrap { padding: 28px 18px 36px; }
   .title { font-size: 22px; }
-  /* 窄屏改两列：高亮块的五等分位移失效，改回选中项自带底色 */
-  .tabs { grid-template-columns: repeat(2, 1fr); }
-  .tab-ind { display: none; }
-  .tab.on { background: var(--cn-accent-soft); box-shadow: inset 0 0 0 1px var(--cn-accent); }
 }
 @media (prefers-reduced-motion: reduce) {
   .tab-ind, .tabpanel-enter-active, .tabpanel-leave-active { transition: none; }

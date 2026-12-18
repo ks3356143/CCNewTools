@@ -23,7 +23,7 @@
  2 小工具集合  7 个 tab 可切换（各自主按钮就位、说明文案互不相同）；换 tab 清空已选文件
  3 记录体检    未选文件点「开始体检」报错；上传合成记录后出结论条 + 四类计数筛选 + 明细表
  4 外发清理    三项复选存在；一项不勾点「开始清理」报错
- 5 窄屏 390×844  首页栅格降单列、页面无横向溢出、tab 条变两列且滑动高亮块隐藏
+ 5 窄屏 390×844  首页栅格降单列、页面无横向溢出；页签轨不换行、可横向滚动、高亮块仍在
  6 深色主题    切换后首页背景色变化；**测完切回浅色**，并把服务端设置还原成开工前快照
  7 统计        未选文件点「开始统计」报错；上传合成记录后出两种用例口径的三档数；切轮次自动重算
 
@@ -210,11 +210,21 @@ def 场景2_小工具集合(page, R, 夹具):
               page.locator('.tabs .tab.on').first.inner_text().strip())
         R.断言(场景, f'切到「{名称}」aria-selected', 'true',
               page.locator('.tabs .tab.on').first.get_attribute('aria-selected'))
+        # 指示器是弹簧动画，等它落定再量几何
+        page.wait_for_timeout(450)
+        对齐 = page.evaluate("""() => {
+            const on = document.querySelector('.tabs .tab.on').getBoundingClientRect()
+            const ind = document.querySelector('.tab-ind').getBoundingClientRect()
+            return Math.abs(on.x - ind.x) <= 2 && Math.abs(on.width - ind.width) <= 2
+        }""")
+        R.断言(场景, f'切到「{名称}」指示器与选中项对齐（≤2px）', True, 对齐)
         面板 = page.locator('.panel').first.inner_text().replace('\n', ' ')
         R.断言(场景, f'切到「{名称}」主按钮就位', f'面板含「{主按钮}」', 面板[:80],
               条件=(主按钮 in 面板))
         提示.append(page.locator('.hint').first.inner_text().strip())
     R.断言(场景, '七个 tab 的说明文案互不相同', 7, len(set(提示)))
+    R.断言(场景, '宽屏页签轨不溢出（七个页签完整显示）', True,
+          page.eval_on_selector('.tabs', 'e => e.scrollWidth <= e.clientWidth'))
 
     # 换 tab 清空已选文件
     切tab(page, '记录交付体检', '开始体检')
@@ -331,12 +341,23 @@ def 场景5_窄屏(page, R):
           条件=(横向[0] == 横向[1]))
 
     进小工具(page, '记录交付体检', 'checkup')
-    R.断言(场景, 'tab 条变两列', 2, 栅格列数(page, '.tabs'))
-    R.断言(场景, '滑动高亮块隐藏', 'none',
+    页签顶 = page.eval_on_selector_all('.tabs .tab', 'els => els.map(e => Math.round(e.getBoundingClientRect().top))')
+    R.断言(场景, '七个页签同一行（不换行）', 1, len(set(页签顶)))
+    R.断言(场景, '页签文字不折行', 'nowrap',
+          page.eval_on_selector('.tabs .tab', 'e => getComputedStyle(e).whiteSpace'))
+    R.断言(场景, '窄屏页签轨可横向滚动', True,
+          page.eval_on_selector('.tabs', 'e => e.scrollWidth > e.clientWidth'))
+    R.断言(场景, '滑动高亮块仍在', 'block',
           page.eval_on_selector('.tab-ind', 'e => getComputedStyle(e).display'))
-    选中底色 = page.eval_on_selector('.tabs .tab.on', 'e => getComputedStyle(e).backgroundColor')
-    R.断言(场景, '选中 tab 自带底色（替代高亮块）', '非透明底色', 选中底色,
-          条件=(选中底色 != 'rgba(0, 0, 0, 0)'))
+    # 用 DOM click 触发切换：Playwright 的 click 会先把元素滚进视口，测不出工具自己的定位逻辑
+    page.evaluate("document.querySelectorAll('.tabs .tab')[6].click()")
+    page.wait_for_timeout(600)
+    选中可见 = page.evaluate("""() => {
+        const rail = document.querySelector('.tabs').getBoundingClientRect()
+        const on = document.querySelector('.tabs .tab.on').getBoundingClientRect()
+        return on.left >= rail.left - 1 && on.right <= rail.right + 1
+    }""")
+    R.断言(场景, '切到靠后页签后选中项自动滚入可视区', True, 选中可见)
     横向2 = page.evaluate('[document.documentElement.scrollWidth, window.innerWidth]')
     R.断言(场景, '小工具页无横向溢出', f'scrollWidth === {横向2[1]}', 横向2[0],
           条件=(横向2[0] == 横向2[1]))
