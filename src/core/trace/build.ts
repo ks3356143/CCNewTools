@@ -228,11 +228,14 @@ interface AlignEntry {
   itemId: string
 }
 
-/** 标识键归一：剥零宽字符与首尾空白（matchRow 的 normId 同口径，工具二自己的防线） */
+/** 标识键归一：剥零宽字符、去全部空白、全角转半角、连字符转下划线、字母转大写
+ *  （2026-12-17：手打标识的大小写/空格手滑不再对不上；matchRow 的 normId 同口径） */
 const normKey = (s: string): string =>
-  s.replace(/[\u200b-\u200d\u2060]/g, '').trim()
+  s.replace(/[\u200b-\u200d\u2060]/g, '')
+    .replace(/\s+/g, '')
     .replace(/[\uff21-\uff3a\uff41-\uff5a\uff10-\uff19\uff3f]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
     .replace(/-/g, '_')
+    .toUpperCase()
 
 /** 说明（ReturnSpecData）→ 对齐索引：大纲侧信息取用例表追踪关系行，SRS/系统规格说明里没有 → 留空 */
 function alignIndexOfSpec(rs: ReturnSpecData): AlignIdx {
@@ -373,7 +376,7 @@ function alignGetEx(idx: AlignIdx, rec: { caseId: string; caseName: string; trac
     }
     if (!segAbort) {
       if (pool.length === 1) return { entry: pool[0], via: 'seg' }
-      const hard = pool.filter(e => 'YL_' + e.itemId.replace(/^XQ_/, '') === b)
+      const hard = pool.filter(e => 'YL_' + normKey(e.itemId).replace(/^XQ_/, '') === b)
       if (hard.length === 1) return { entry: hard[0], via: 'seg' }
       const byName = pool.filter(e => e.caseName.replace(/\s+/g, '') === rec.caseName.replace(/\s+/g, ''))
       if (byName.length === 1) return { entry: byName[0], via: 'seg' }

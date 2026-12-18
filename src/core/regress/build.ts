@@ -55,9 +55,11 @@ const ZW_RE = /[\u200b-\u200d\u2060]/g
 const normText = (s: string): string => s.replace(ZW_RE, '').replace(/\s+/g, '')
 /** 标识比对统一入口：Word 单元格常见首尾空白，裸相等会把「YL_A_001 」直接打成未匹配（2026-11-22 鲁棒性审查） */
 const normId = (s: string): string =>
-  s.replace(ZW_RE, '').trim()
+  s.replace(ZW_RE, '')
+    .replace(/\s+/g, '')
     .replace(/[Ａ-Ｚａ-ｚ０-９＿]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
     .replace(/-/g, '_')
+    .toUpperCase()
 
 /** 匹配结果：kind 标命中路径（无尾号/单用例兜底是猜测性匹配，歧义时必须提示）；
  *  byName = 撞号消歧时用例名是否硬命中（false 且 baseCount>1 → 回退首个，调用方应告警请人工核对）；
@@ -370,9 +372,12 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
       // 记录「测试需求标识」可写测试项级（XQ_SU_MCPM）也可写用例级（XQ_SU_MCPM_SU03，WQ 记录习惯）——
       // 用例级派生（测试项标识_尾号 / 恰等于本用例需求标识）是合法形态，不算不一致（2026-11-21 误报修正）；
       // item 路由（按测试项名称兜底）本就是标识对不上才走的，不再报不一致
-      const legal = rec.traceItemId === row.itemItemId ||
-        rec.traceItemId.startsWith(row.itemItemId + '_') ||
-        rec.traceItemId === row.itemId
+      // 比对走归一（大小写/空格手滑不算不一致，2026-12-17）
+      const recItem = normId(rec.traceItemId)
+      const rowItem = normId(row.itemItemId)
+      const legal = recItem === rowItem ||
+        recItem.startsWith(rowItem + '_') ||
+        recItem === normId(row.itemId)
       if (!legal) {
         issues.warning('REGRESS_ITEM_ID_MISMATCH', '记录表「测试需求标识」' + rec.traceItemId + ' 与大纲测试项标识 ' + row.itemItemId + ' 不一致，大纲可能改版或记录配错了测试项', rec.caseName)
       }
