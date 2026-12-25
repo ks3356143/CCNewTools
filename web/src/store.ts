@@ -1,3 +1,4 @@
+import { runWithProgress } from './progress.ts'
 import { reactive, watch } from 'vue'
 import { toast } from '@yusufceng1z/ding-vue'
 import type { CaseRow, GlobalParams, GeneratedFile, Issue, ParseResponse, ProjectMeta, RegressDraft, TraceTable, TraceType } from './types.ts'
@@ -383,7 +384,7 @@ export async function doTraceParse(file: File, outline?: { hash?: string; file?:
   store.traceParsing = true
   store.traceLastError = null
   try {
-    const res = await traceParse(store.traceType, file, outline)
+    const res = await runWithProgress(() => traceParse(store.traceType, file, outline), { text: '正在解析文档…' })
     if (!res.ok) {
       store.traceLastError = res.error ?? '解析失败'
       showToast(store.traceLastError)
@@ -403,7 +404,7 @@ export async function openTraceProject(id: string): Promise<boolean> {
   store.traceParsing = true
   store.traceLastError = null
   try {
-    const res = await traceOpen(id, store.traceType)
+    const res = await runWithProgress(() => traceOpen(id, store.traceType), { text: '正在打开项目…' })
     if (!res.ok) {
       store.traceLastError = res.error ?? '打开失败'
       showToast(store.traceLastError)
@@ -436,7 +437,11 @@ export async function doTraceGenerate(): Promise<boolean> {
       let n = 0
       for (const g of store.traceSpec.heads) { n += g.cols.length; if (n > sysVar) { docName = g.group; break } }
     }
-    const r = await traceGenerate(store.traceType, store.traceSpec.rows, store.tracePrimary, '', store.traceCols ?? undefined, docName)
+    const spec = store.traceSpec
+    const r = await runWithProgress(
+      () => traceGenerate(store.traceType, spec.rows, store.tracePrimary, '', store.traceCols ?? undefined, docName),
+      { total: spec.rows.length, label: (d, t) => `正在生成追踪表 ${Math.min(d + 1, t)}/${t} 行` }
+    )
     if (!r.ok) {
       showToast(r.error ?? '生成失败')
       return false
@@ -457,7 +462,7 @@ export async function doTraceGenerate(): Promise<boolean> {
 export async function doRegressParse(record: { file?: File; hash?: string }, outline?: { hash?: string; file?: File }): Promise<boolean> {
   store.regressParsing = true
   try {
-    const res = await regressParse(record, outline)
+    const res = await runWithProgress(() => regressParse(record, outline), { text: '正在解析测试记录…' })
     if (!res.ok) {
       showToast(res.error ?? '解析失败')
       return false
@@ -493,7 +498,10 @@ export async function doRegressGenerate(selected: string[]): Promise<boolean> {
   }
   store.regressGenerating = true
   try {
-    const r = await regressGenerate(store.regressOutline, store.regressPrimary, selected, store.params)
+    const r = await runWithProgress(
+      () => regressGenerate(store.regressOutline, store.regressPrimary, selected, store.params),
+      { total: selected.length, label: (d, t) => `正在生成回归用例 ${Math.min(d + 1, t)}/${t}` }
+    )
     if (!r.ok) {
       showToast(r.error ?? '生成失败')
       return false

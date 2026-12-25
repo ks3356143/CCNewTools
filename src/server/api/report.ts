@@ -5,7 +5,7 @@ import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readDocx } from '../../core/parse/docx.ts'
 import { extractRecordCases } from '../../core/parse/record.ts'
-import { buildConfData, type DescMode } from '../../core/report/build.ts'
+import { buildConfData, type DescMode, type ProofMode } from '../../core/report/build.ts'
 import { reportPost } from '../../core/report/post.ts'
 import { renderTemplate } from '../../core/render/docx.ts'
 import { IssueCollector, DEFAULT_PARAMS } from '../../core/domain.ts'
@@ -73,7 +73,9 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
     // 需求描述超长处理模式（2026-11-24）：smart=智能精简省略流程段（默认）/ clip=400字截断 / full=全文
     const descModeRaw = String(form.get('descMode') ?? '')
     const descMode: DescMode = descModeRaw === 'clip' || descModeRaw === 'full' || descModeRaw === 'smart' ? descModeRaw : 'brief'
-    const data = buildConfData(outline.parsed, records, regRecords, DEFAULT_PARAMS, descMode)
+    // 测评结果写法（2026-12-25）：lines=逐子项分行（默认）；merged=同骨架合并 + 相近要点聚类并成一段
+    const proofMode: ProofMode = String(form.get('proofMode') ?? '') === 'merged' ? 'merged' : 'lines'
+    const data = buildConfData(outline.parsed, records, regRecords, DEFAULT_PARAMS, descMode, proofMode)
     const t0 = Date.now()
     // v2（2026-11-22 用户七点反馈）：段落统计 + 表26/33/34 + 表38 全量渲染
     const docBuf = reportPost(renderTemplate(templateFile('报告模板.docx'), {
@@ -93,7 +95,7 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
     }
     appendLog(
       `生成报告：${outline.info.name} + ${rname}` + (gb !== null ? ` + ${gname}` : '') +
-      `，表38 ${data.rows.length} 行（首轮通过 ${data.stats.firstPass} / 回归通过 ${data.stats.regPass} / 未通过 ${data.stats.firstFail + data.stats.regFail} / 未测试 ${data.stats.untested}），${Date.now() - t0}ms`
+      `，表38 ${data.rows.length} 行（首轮通过 ${data.stats.firstPass} / 回归通过 ${data.stats.regPass} / 待回归核验 ${data.stats.firstFail + data.stats.regFail} / 未测试 ${data.stats.untested}），${Date.now() - t0}ms`
     )
     recordGenerated(outline.info.hash)
     if (!freshUpload && recordHash !== '') recordGenerated(rhash)

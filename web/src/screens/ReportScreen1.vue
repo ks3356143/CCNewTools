@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { runWithProgress } from '../progress.ts'
 import { ref, computed, useTemplateRef, onMounted } from 'vue'
 import { store, loadProjects, showToast } from '../store.ts'
 import { reportGenerate, downloadBase64, deleteProject, type ReportGenerateResponse } from '../api.ts'
@@ -72,6 +73,19 @@ function pickDescMode(v: DescModeOpt): void {
   localStorage.setItem('cn-report-desc-mode', v)
 }
 
+/** 测评结果写法（2026-12-25）：逐子项分行 / 同骨架合并 + 相近要点聚类并成一段 */
+type ProofModeOpt = 'lines' | 'merged'
+const PROOF_OPTS: Array<{ v: ProofModeOpt; label: string; note: string }> = [
+  { v: 'lines', label: '逐子项分行（默认）', note: '每个测试子项一行「子项名：结果要点」，逐条可核对' },
+  { v: 'merged', label: '合并成段', note: '同骨架要点合并、相近要点归并，用分号连成一段话' }
+]
+const savedProofMode = localStorage.getItem('cn-report-proof-mode')
+const proofMode = ref<ProofModeOpt>(savedProofMode === 'merged' ? 'merged' : 'lines')
+function pickProofMode(v: ProofModeOpt): void {
+  proofMode.value = v
+  localStorage.setItem('cn-report-proof-mode', v)
+}
+
 const generating = ref(false)
 const result = ref<ReportGenerateResponse | null>(null)
 const resultBox = useTemplateRef<HTMLElement>('resultBox')
@@ -142,12 +156,17 @@ async function generate(): Promise<void> {
   }
   generating.value = true
   try {
-    const r = await reportGenerate({
-      outline: alignProject.value !== null ? { hash: alignProject.value.hash } : { file: outlineFileRef! },
-      record: recordPick.value !== null ? { hash: recordPick.value.hash } : { file: recordFileRef! },
-      regFile: regFileRef,
-      descMode: descMode.value
-    })
+    const total = alignProject.value?.stats?.cases ?? 0
+    const r = await runWithProgress(
+      () => reportGenerate({
+        outline: alignProject.value !== null ? { hash: alignProject.value.hash } : { file: outlineFileRef! },
+        record: recordPick.value !== null ? { hash: recordPick.value.hash } : { file: recordFileRef! },
+        regFile: regFileRef,
+        descMode: descMode.value,
+        proofMode: proofMode.value
+      }),
+      { total, label: (d, t) => `正在生成测评报告 ${Math.min(d + 1, t)}/${t} 个用例`, text: '正在生成测评报告…' }
+    )
     if (!r.ok) {
       showToast(r.error ?? '生成失败')
       return
@@ -277,7 +296,7 @@ onMounted(() => {
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-history</v-icon>
         <span>回归测试记录</span>
-        <span class="b-note">可选。首轮有不通过时建议提供，表38 对应行将取回归轮次结果</span>
+        <span class="b-note">可选。首轮有不通过时建议提供，用于核验问题是否归零（影响统计与告警；符合性结论已统一，不再取回归轮次措辞）</span>
       </div>
       <div class="b-body">
         <div class="b-picked">
@@ -314,6 +333,25 @@ onMounted(() => {
       </div>
     </div>
 
+    <!-- 测评结果写法（2026-12-25）：表38「测评结果及符合情况」列的呈现方式 -->
+    <div class="block">
+      <div class="b-head">
+        <v-icon size="16" color="primary">mdi-format-list-bulleted</v-icon>
+        <span>测评结果写法</span>
+        <span class="b-note">结论统一为「经过测试，符合需求」；两种写法只影响证明文字的呈现</span>
+      </div>
+      <div class="d-opts two" role="radiogroup" aria-label="测评结果写法">
+        <button
+          v-for="o in PROOF_OPTS" :key="o.v" type="button"
+          class="d-opt" :class="{ on: proofMode === o.v }" role="radio" :aria-checked="proofMode === o.v"
+          @click="pickProofMode(o.v)"
+        >
+          <span class="d-lbl">{{ o.label }}</span>
+          <span class="d-note">{{ o.note }}</span>
+        </button>
+      </div>
+    </div>
+
     <div class="cta">
       <v-btn color="primary" size="large" :loading="generating" @click="generate">
         生成报告<v-icon size="17" class="ml-2">mdi-clipboard-check-outline</v-icon>
@@ -328,7 +366,7 @@ onMounted(() => {
             <div class="stat"><b>{{ result.stats.items }}</b><span>需求项（表38 行）</span></div>
             <div class="stat ok"><b>{{ result.stats.firstPass }}</b><span>首轮测试通过</span></div>
             <div class="stat ok"><b>{{ result.stats.regPass }}</b><span>回归测试通过</span></div>
-            <div class="stat" :class="{ bad: result.stats.firstFail + result.stats.regFail > 0 }"><b>{{ result.stats.firstFail + result.stats.regFail }}</b><span>未通过</span></div>
+            <div class="stat"><b>{{ result.stats.firstFail + result.stats.regFail }}</b><span>待回归核验</span></div>
             <div class="stat" :class="{ bad: result.stats.untested > 0 }"><b>{{ result.stats.untested }}</b><span>未测试</span></div>
           </div>
           <div class="stat-sub">
@@ -341,12 +379,12 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- 用户拍板（2026-11-22）：未通过行已按「经过测试符合要求」填写，界面提示尽量上传回归记录核验 -->
+        <!-- 需求符合性一律通过（2026-12-25 口径）：首轮有不通过步骤的项只提示上传回归记录核验，不写「未通过」 -->
         <v-alert
           v-if="result.stats.regCases === 0 && result.stats.firstFail > 0"
           type="warning" variant="tonal" density="compact" class="row-alert"
         >
-          <span class="iss-text">首轮有 <b>{{ result.stats.firstFail }}</b> 个需求项未通过——建议上传<b>回归测试记录</b>后重新生成，以核验归零情况（当前表38 对应行已按「经过测试符合要求」填写）。</span>
+          <span class="iss-text">首轮有 <b>{{ result.stats.firstFail }}</b> 个需求项存在不通过步骤——建议上传<b>回归测试记录</b>后重新生成，以核验归零情况（表38 对应行已按「经过测试，符合需求」填写）。</span>
         </v-alert>
 
         <v-alert
@@ -415,6 +453,7 @@ onMounted(() => {
 
 /* 需求描述较长时：四选项分段选择（选中 = 集中色轨 + 浅底） */
 .d-opts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+.d-opts.two { grid-template-columns: repeat(2, 1fr); }
 @media (max-width: 860px) { .d-opts { grid-template-columns: repeat(2, 1fr); } }
 .d-opt {
   text-align: left; cursor: pointer;

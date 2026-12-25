@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { runWithProgress } from '../progress.ts'
 import { ref, computed, reactive, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { store, showToast, scheduleSettingsSave, type ToolsTabKey } from '../store.ts'
 import { toolsConvert, toolsCells, toolsCheckup, toolsCleanup, toolsStats, downloadBase64, base64KB, type CheckupKind, type CheckupReport, type DocStats, type StatsCountBlock, type StatsRound } from '../api.ts'
@@ -183,13 +184,23 @@ function needFile(): File | null {
   return file.value
 }
 
+const BUSY_TEXT: Record<TabKey, string> = {
+  spec2rec: '正在转换：说明 → 记录…',
+  rec2spec: '正在转换：记录 → 说明…',
+  cells: '正在处理单元格…',
+  extract: '正在提取内容…',
+  checkup: '正在体检测试记录…',
+  cleanup: '正在清理文档…',
+  stats: '正在统计…'
+}
+
 async function run(fn: () => Promise<void>): Promise<void> {
   busy.value = true
   error.value = null
   elapsed.value = 0
   elapsedTimer = setInterval(() => { elapsed.value += 1 }, 1000)
   try {
-    await fn()
+    await runWithProgress(fn, { text: BUSY_TEXT[tab.value] })
   } catch {
     error.value = '请求失败：服务未响应或文件过大，请确认黑色服务窗口仍在运行'
   } finally {

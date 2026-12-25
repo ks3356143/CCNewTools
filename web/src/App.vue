@@ -13,6 +13,7 @@ import RegressScreen1 from './screens/RegressScreen1.vue'
 import RegressScreen2 from './screens/RegressScreen2.vue'
 import ReportScreen1 from './screens/ReportScreen1.vue'
 import ToolsScreen from './screens/ToolsScreen.vue'
+import GenProgress from './components/GenProgress.vue'
 import { Toaster, toast as ding } from '@yusufceng1z/ding-vue'
 
 // vite define 注入（来源根 package.json）；必须先绑到局部常量——模板里直接写裸标识符
@@ -217,6 +218,7 @@ function stepClick(n: number): void {
       </v-card>
     </v-dialog>
   </v-app>
+  <GenProgress />
 </template>
 
 <style scoped>
