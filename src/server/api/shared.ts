@@ -96,6 +96,7 @@ export function logUploadStart(req: Request, tag: string): void {
   if (cl > 0) appendLog(`上传开始：${(cl / 1048576).toFixed(1)}MB（${tag}）`)
 }
 
-/** 小工具产物直出 base64 的体积上限（无落盘通道，超限明确拒绝而不是让浏览器扛大 JSON） */
-export const TOOLS_MAX_DOC_MB = 64
-export const TOOLS_MAX_DOC_BYTES = TOOLS_MAX_DOC_MB * 1024 * 1024
+/** 小工具产物交付阈值（2026-12-24：内网实测 >60MB 文档被旧 64MB 直出上限拒绝，改沿用大文档落盘交付规则 10 §5.3）：
+ *  ≤10MB 直出 base64 供浏览器下载；>10MB 落盘 数据/生成/小工具-<源文档哈希12>/，响应只回路径（浏览器不扛大 base64 JSON） */
+export const TOOLS_INLINE_MAX_MB = 10
+export const TOOLS_INLINE_MAX_BYTES = TOOLS_INLINE_MAX_MB * 1024 * 1024

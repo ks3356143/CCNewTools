@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll } from 'bun:test'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildDocxBuffer, type Cell } from './helpers/ooxml.ts'
@@ -7,7 +7,7 @@ import { handle } from '../src/server/app.ts'
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../src/core/domain.ts'
 import { checkRecord } from '../src/core/tools/checkup.ts'
 
-/** M14 大文档与上限边界（发版后补验）：2000 例拒绝 / 64MB 产物上限 / >20MB 分块路径体检 */
+/** M14 大文档与上限边界（发版后补验）：2000 例拒绝 / 大产物落盘交付（>10MB 不直出 base64，>64MB 照常成功）/ >20MB 分块路径体检 */
 
 beforeAll(() => {
   process.env.CC_DATA_DIR = mkdtempSync(join(tmpdir(), 'cc-m14-'))
@@ -75,15 +75,43 @@ function recDoc(cases: number, fillerBytes = 0): Buffer {
   return buildDocxBuffer({ content })
 }
 
+/** 大记录：填充不可压缩伪随机文本（产物 zip 撑到 >10MB 测试落盘交付） */
+function recDocLarge(cases: number, fillerBytes: number): Buffer {
+  const content: Array<{ kind: 'p'; para: { text: string; heading?: number } } | { kind: 'tbl'; rows: Cell[][] }> = [
+    { kind: 'p', para: { text: '测试记录', heading: 1 } }
+  ]
+  for (let i = 1; i <= cases; i++) content.push({ kind: 'tbl', rows: recCase(i, i === 1 ? { actual: '' } : {}) })
+  content.push({ kind: 'p', para: { text: randomText(fillerBytes) } })
+  return buildDocxBuffer({ content })
+}
+
 const server = Bun.serve({ port: 0, fetch: handle })
 const base = server.url.toString().replace(/\/$/, '')
 
-async function postSpec2rec(buf: Buffer): Promise<{ status: number; body: { ok: boolean; error?: string; stats?: { cases: number } } }> {
+interface ToolsConvertBody {
+  ok: boolean
+  error?: string
+  doc?: string
+  path?: string
+  sizeKB?: string
+  name?: string
+  stats?: { cases: number; steps: number; tables?: number }
+}
+
+async function postTool(mode: 'spec2rec' | 'rec2spec', buf: Buffer): Promise<{ status: number; body: ToolsConvertBody }> {
   const form = new FormData()
-  form.append('file', new File([new Uint8Array(buf)], '大说明.docx'))
+  form.append('file', new File([new Uint8Array(buf)], mode === 'spec2rec' ? '大说明.docx' : '大记录.docx'))
   form.append('params', JSON.stringify(PARAMS))
-  const res = await fetch(base + '/api/tools/spec2rec', { method: 'POST', body: form })
-  return { status: res.status, body: await res.json() as { ok: boolean; error?: string; stats?: { cases: number } } }
+  const res = await fetch(base + '/api/tools/' + mode, { method: 'POST', body: form })
+  return { status: res.status, body: await res.json() as ToolsConvertBody }
+}
+
+function postSpec2rec(buf: Buffer): Promise<{ status: number; body: ToolsConvertBody }> {
+  return postTool('spec2rec', buf)
+}
+
+function postRec2spec(buf: Buffer): Promise<{ status: number; body: ToolsConvertBody }> {
+  return postTool('rec2spec', buf)
 }
 
 describe('用例数上限', () => {
@@ -96,14 +124,104 @@ describe('用例数上限', () => {
   }, 120000)
 })
 
-describe('产物大小上限', () => {
-  test('产物超 64MB → 400 并点名上限（填充正文把产物撑大，渲染本身很轻）', async () => {
+describe('大产物落盘交付（≤10MB 直出 base64，>10MB 落盘 数据/生成/小工具-<hash>/）', () => {
+  test('说明→记录 产物超 64MB 照常成功：不返回 base64，落盘返回 path 且文件完整', async () => {
     // 88MB 伪随机文本 → 产物 zip ≈ 66MB（62 字符表约 5.95 bit/字符，压完仍超 64MB）
     const r = await postSpec2rec(specDoc(2, 88 * 1024 * 1024))
-    expect(r.status).toBe(400)
-    expect(r.body.ok).toBe(false)
-    expect(r.body.error).toContain('64MB')
+    expect(r.status).toBe(200)
+    expect(r.body.ok).toBe(true)
+    expect(r.body.doc).toBeUndefined()
+    expect(r.body.name).toBe('测试记录-转换.docx')
+    expect(r.body.path).toContain(join('生成', '小工具-'))
+    expect(r.body.path?.endsWith('测试记录-转换.docx')).toBe(true)
+    expect(existsSync(r.body.path ?? '')).toBe(true)
+    expect(statSync(r.body.path ?? '').size).toBeGreaterThan(64 * 1024 * 1024)
+    expect(r.body.sizeKB).toBeDefined()
+    expect(r.body.stats?.cases).toBe(2)
   }, 600000)
+
+  test('记录→说明 产物超 10MB：落盘返回 path，不再走 base64', async () => {
+    // 16MB 伪随机文本 → 产物 zip ≈ 12MB（>10MB 阈值、<64MB 旧上限）
+    const r = await postRec2spec(recDocLarge(2, 16 * 1024 * 1024))
+    expect(r.status).toBe(200)
+    expect(r.body.ok).toBe(true)
+    expect(r.body.doc).toBeUndefined()
+    expect(r.body.name).toBe('测试说明-转换.docx')
+    expect(r.body.path).toContain(join('生成', '小工具-'))
+    expect(r.body.path?.endsWith('测试说明-转换.docx')).toBe(true)
+    expect(existsSync(r.body.path ?? '')).toBe(true)
+    expect(statSync(r.body.path ?? '').size).toBeGreaterThan(10 * 1024 * 1024)
+    expect(r.body.stats?.cases).toBe(2)
+  }, 300000)
+
+  test('产物 ≤10MB（12MB 填充 → 约 9MB）仍直出 base64，不落盘', async () => {
+    const r = await postSpec2rec(specDoc(2, 12 * 1024 * 1024))
+    expect(r.status).toBe(200)
+    expect(r.body.ok).toBe(true)
+    expect(typeof r.body.doc).toBe('string')
+    expect(r.body.path).toBeUndefined()
+    const buf = Buffer.from(r.body.doc ?? '', 'base64')
+    expect(buf.length).toBeLessThanOrEqual(10 * 1024 * 1024)
+    // zip 文件头
+    expect(buf[0]).toBe(0x50)
+    expect(buf[1]).toBe(0x4b)
+  }, 300000)
+
+  test('外发清理 产物超 10MB → 落盘；文件名带路径分隔符只取基名（不穿越目录）', async () => {
+    const form = new FormData()
+    form.append('file', new File([new Uint8Array(recDocLarge(2, 16 * 1024 * 1024))], '../../逃逸.docx'))
+    form.append('options', JSON.stringify({ acceptRevisions: true, clearComments: true, clearProps: true }))
+    const res = await fetch(base + '/api/tools/cleanup', { method: 'POST', body: form })
+    const body = await res.json() as { ok: boolean; doc?: string; path?: string; name?: string; sizeKB?: string }
+    expect(res.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.doc).toBeUndefined()
+    expect(body.path).not.toContain('..')
+    expect(body.path?.endsWith('已清理-逃逸.docx')).toBe(true)
+    expect(body.path).toContain(join('生成', '小工具-'))
+    expect(existsSync(body.path ?? '')).toBe(true)
+    expect(statSync(body.path ?? '').size).toBeGreaterThan(10 * 1024 * 1024)
+    expect(body.sizeKB).toBeDefined()
+  }, 300000)
+
+  test('单元格填充 产物超 10MB → 落盘返回 path', async () => {
+    const form = new FormData()
+    form.append('file', new File([new Uint8Array(recDocLarge(2, 16 * 1024 * 1024))], '大记录.docx'))
+    form.append('label', '实测结果')
+    form.append('value', '验证值')
+    const res = await fetch(base + '/api/tools/cells/fill', { method: 'POST', body: form })
+    const body = await res.json() as { ok: boolean; doc?: string; path?: string; sizeKB?: string; hit?: number; filled?: number }
+    expect(res.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.doc).toBeUndefined()
+    expect(body.path?.endsWith('已填充-大记录.docx')).toBe(true)
+    expect(body.path).toContain(join('生成', '小工具-'))
+    expect(existsSync(body.path ?? '')).toBe(true)
+    expect(statSync(body.path ?? '').size).toBeGreaterThan(10 * 1024 * 1024)
+    expect(body.sizeKB).toBeDefined()
+    expect(typeof body.hit).toBe('number')
+  }, 300000)
+
+  test('数据目录不可写 → 400 明确报错（不静默不产出半成品）', async () => {
+    const original = process.env.CC_DATA_DIR
+    const blocker = join(mkdtempSync(join(tmpdir(), 'cc-m14-file-')), 'not-a-dir')
+    writeFileSync(blocker, 'x')
+    process.env.CC_DATA_DIR = blocker
+    try {
+      const form = new FormData()
+      form.append('file', new File([new Uint8Array(recDocLarge(2, 16 * 1024 * 1024))], '大记录.docx'))
+      form.append('options', JSON.stringify({ acceptRevisions: true, clearComments: true, clearProps: true }))
+      const res = await fetch(base + '/api/tools/cleanup', { method: 'POST', body: form })
+      const body = await res.json() as { ok: boolean; error?: string; doc?: string }
+      expect(res.status).toBe(400)
+      expect(body.ok).toBe(false)
+      expect(body.doc).toBeUndefined()
+      expect(body.error).toContain('写入数据目录失败')
+    } finally {
+      if (original === undefined) delete process.env.CC_DATA_DIR
+      else process.env.CC_DATA_DIR = original
+    }
+  }, 300000)
 })
 
 describe('分块路径（正文 >20MB）', () => {

@@ -224,11 +224,13 @@ export async function reportGenerate(
 
 /* ---------------- 小工具集合（15-小工具集合） ---------------- */
 
-/** 说明→记录 / 记录→说明 转换响应：产物直出 base64（无落盘通道） */
+/** 说明→记录 / 记录→说明 转换响应：≤10MB 直出 base64（doc）；>10MB 落盘交付（path + sizeKB，无 doc） */
 export interface ToolsConvertResponse {
   ok: boolean
   error?: string
   doc?: string
+  path?: string
+  sizeKB?: string
   name?: string
   stats?: { cases: number; steps: number; tables?: number }
   issues?: Issue[]
@@ -246,11 +248,13 @@ export async function toolsConvert(
   return (await res.json()) as ToolsConvertResponse
 }
 
-/** 单元格填充 / 清空 / 提取响应 */
+/** 单元格填充 / 清空 / 提取响应（>10MB 产物落盘交付：path + sizeKB，无 doc） */
 export interface ToolsCellsResponse {
   ok: boolean
   error?: string
   doc?: string
+  path?: string
+  sizeKB?: string
   hit?: number
   filled?: number
   cleared?: number
@@ -318,12 +322,14 @@ export interface ToolsCleanupResponse {
   ok: boolean
   error?: string
   doc?: string
+  path?: string
+  sizeKB?: string
   name?: string
   stats?: { revisions: number; comments: number; props: number; cellMarks: number }
   issues?: Issue[]
 }
 
-/** 外发清理：三项可多选，产物直出 base64 */
+/** 外发清理：三项可多选；≤10MB 直出 base64，>10MB 落盘交付（path + sizeKB，无 doc） */
 export async function toolsCleanup(file: File, options: ToolsCleanupOptions): Promise<ToolsCleanupResponse> {
   const form = new FormData()
   form.append('file', file)

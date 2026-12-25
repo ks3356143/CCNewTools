@@ -1,6 +1,8 @@
 /**
- * 小工具集合（工具五，15）：无状态，上传 → 处理 → 下载，不落盘不进项目库。
+ * 小工具集合（工具五，15）：无状态，不进项目库；产物 ≤10MB 直出 base64，大产物落盘 数据/生成/小工具-<hash>/。
  */
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { extractDocCases, detectDocKind } from '../../core/tools/doc2doc.ts'
 import { swapCaseTables } from '../../core/tools/swap.ts'
 import { fillCells, clearCells, extractCells } from '../../core/tools/cells.ts'
@@ -9,12 +11,41 @@ import { cleanupDocx } from '../../core/tools/cleanup.ts'
 import { countDocStats } from '../../core/tools/stats.ts'
 import { renderTemplate, renderTemplateBatched, stripAnchorMarks } from '../../core/render/docx.ts'
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../../core/domain.ts'
+import { sha132 } from '../../core/persistence.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, TOOLS_MAX_DOC_MB, TOOLS_MAX_DOC_BYTES } from './shared.ts'
+import { dataRoot } from '../store.ts'
+import { templateFile, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, TOOLS_INLINE_MAX_BYTES } from './shared.ts'
 
 /* ------------------------------------------------------------------ *
- * 小工具集合（工具五，15-小工具集合）：无状态，上传 → 处理 → 下载，不落盘不进项目库
+ * 小工具集合（工具五，15-小工具集合）：无状态，不进项目库；≤10MB 直出 base64，>10MB 落盘 数据/生成/小工具-<hash>/
  * ------------------------------------------------------------------ */
+
+/** 落盘文件名兜底：剥离路径、替换非法字符，防构造文件名把产物写出 数据/生成/小工具-<hash>/ */
+function safeBaseName(name: string): string {
+  const base = name.replace(/^.*[\\/]/, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim()
+  return base === '' || base === '.' || base === '..' ? '文档.docx' : base
+}
+
+/**
+ * 小工具产物交付（2026-12-24 大文档落盘交付，15 §18）：≤10MB 直出 base64 供浏览器下载；
+ * >10MB 写 数据/生成/小工具-<源文档哈希12>/ 只回路径；写盘失败给明确报错（不静默、不返回半成品）
+ */
+function deliverToolDoc(srcBuf: Buffer, outBuf: Buffer, outName: string): { delivery: { doc: string } | { path: string }; sizeKB: string; savedTo: string } {
+  const sizeKB = (outBuf.length / 1024).toFixed(1)
+  if (outBuf.length <= TOOLS_INLINE_MAX_BYTES) {
+    return { delivery: { doc: outBuf.toString('base64') }, sizeKB, savedTo: '' }
+  }
+  const id12 = sha132(srcBuf).slice(0, 12)
+  const dir = join(dataRoot(), '生成', '小工具-' + id12)
+  const outPath = join(dir, outName)
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(outPath, outBuf)
+  } catch (e) {
+    throw new Error(`产物 ${sizeKB}KB 写入数据目录失败（请确认数据目录可写、磁盘空间充足）：` + (e instanceof Error ? e.message : String(e)))
+  }
+  return { delivery: { path: outPath }, sizeKB, savedTo: '，已落盘 数据/生成/小工具-' + id12 }
+}
 
 /** 说明→记录 / 记录→说明：解析文档用例表 → 模板数据行 → 现有渲染管线 */
 export async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec'): Promise<Response> {
@@ -93,18 +124,15 @@ export async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec
           : stripAnchorMarks(renderTemplate(templateFile('测试记录模板.docx'), { cases, configName: params.configName })))
     // 原地换表：只把用例表换进源文档，封面/标题/章节号/其他表逐字节不变
     const swapped = swapCaseTables(srcBuf, scan, rendered, mode)
-    if (swapped.doc.length > TOOLS_MAX_DOC_BYTES) {
-      return Response.json({
-        ok: false,
-        error: `产物 ${(swapped.doc.length / 1048576).toFixed(1)}MB 超过 ${TOOLS_MAX_DOC_MB}MB 上限，请按测试类型拆分后分批转换`
-      }, { status: 400 })
-    }
     const steps = cases.reduce((a, c) => a + c.steps.length, 0)
-    appendLog(`${tag}：${name}，原地替换 ${swapped.swapped} 张用例表（${cases.length} 例 / ${steps} 步），${Date.now() - t0}ms`)
+    const outName = mode === 'rec2spec' ? '测试说明-转换.docx' : '测试记录-转换.docx'
+    const { delivery, sizeKB, savedTo } = deliverToolDoc(srcBuf, swapped.doc, outName)
+    appendLog(`${tag}：${name}，原地替换 ${swapped.swapped} 张用例表（${cases.length} 例 / ${steps} 步），${(swapped.doc.length / 1048576).toFixed(1)}MB，${Date.now() - t0}ms${savedTo}`)
     return Response.json({
       ok: true,
-      doc: swapped.doc.toString('base64'),
-      name: mode === 'rec2spec' ? '测试说明-转换.docx' : '测试记录-转换.docx',
+      ...delivery,
+      name: outName,
+      sizeKB,
       stats: { cases: cases.length, steps, tables: swapped.swapped },
       issues: issues.issues
     })
@@ -128,6 +156,7 @@ export async function apiToolsCells(req: Request, op: 'fill' | 'clear' | 'extrac
   appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（小工具·单元格 ${op}）`)
 
   try {
+    const srcBuf = Buffer.from(bytes)
     // 格式/加密校验由 cells 层 readDocXml 统一做（友好文案），这里不再整篇解包
     if (op === 'extract') {
       let labels: string[] = []
@@ -141,7 +170,7 @@ export async function apiToolsCells(req: Request, op: 'fill' | 'clear' | 'extrac
       if (labels.length === 0) {
         return Response.json({ ok: false, error: '请至少填写一个要提取的单元格标题' }, { status: 400 })
       }
-      const r = extractCells(Buffer.from(bytes), { labels: labels.slice(0, 3) })
+      const r = extractCells(srcBuf, { labels: labels.slice(0, 3) })
       appendLog(`小工具·提取：${name}，${r.tableCount} 张表 / ${r.rows.length} 行`)
       return Response.json({ ok: true, rows: r.rows, tableCount: r.tableCount })
     }
@@ -157,13 +186,17 @@ export async function apiToolsCells(req: Request, op: 'fill' | 'clear' | 'extrac
       }
       const limitRaw = String(form.get('limit') ?? '').trim()
       const limit = /^\d+$/.test(limitRaw) ? Number(limitRaw) : 0
-      const r = fillCells(Buffer.from(bytes), { label, value, ...(limit > 0 ? { limit } : {}) })
-      appendLog(`小工具·填充：${name}，命中 ${r.hit} 表 / 写入 ${r.filled} 格`)
-      return Response.json({ ok: true, doc: r.doc.toString('base64'), hit: r.hit, filled: r.filled })
+      const r = fillCells(srcBuf, { label, value, ...(limit > 0 ? { limit } : {}) })
+      const outName = '已填充-' + safeBaseName(name)
+      const { delivery, sizeKB, savedTo } = deliverToolDoc(srcBuf, r.doc, outName)
+      appendLog(`小工具·填充：${name}，命中 ${r.hit} 表 / 写入 ${r.filled} 格，${(r.doc.length / 1048576).toFixed(1)}MB${savedTo}`)
+      return Response.json({ ok: true, ...delivery, sizeKB, hit: r.hit, filled: r.filled })
     }
-    const r = clearCells(Buffer.from(bytes), { label })
-    appendLog(`小工具·清空：${name}，命中 ${r.hit} 表 / 清空 ${r.cleared} 格`)
-    return Response.json({ ok: true, doc: r.doc.toString('base64'), hit: r.hit, cleared: r.cleared })
+    const r = clearCells(srcBuf, { label })
+    const outName = '已清空-' + safeBaseName(name)
+    const { delivery, sizeKB, savedTo } = deliverToolDoc(srcBuf, r.doc, outName)
+    appendLog(`小工具·清空：${name}，命中 ${r.hit} 表 / 清空 ${r.cleared} 格，${(r.doc.length / 1048576).toFixed(1)}MB${savedTo}`)
+    return Response.json({ ok: true, ...delivery, sizeKB, hit: r.hit, cleared: r.cleared })
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     appendLog(`ERROR 小工具·单元格 ${op} ${name}：${msg}`)
@@ -206,7 +239,7 @@ export async function apiToolsCheckup(req: Request): Promise<Response> {
   }
 }
 
-/** 外发清理（15-小工具集合 tab6）：接受修订 / 清批注 / 清属性，三项可多选，产物直出 base64 */
+/** 外发清理（15-小工具集合 tab6）：接受修订 / 清批注 / 清属性，三项可多选，产物交付同其余工具 */
 export async function apiToolsCleanup(req: Request): Promise<Response> {
   logUploadStart(req, '小工具·外发清理')
   const form = await req.formData()
@@ -237,16 +270,20 @@ export async function apiToolsCleanup(req: Request): Promise<Response> {
   }
 
   try {
+    const srcBuf = Buffer.from(bytes)
     const issues = new IssueCollector()
-    const r = cleanupDocx(Buffer.from(bytes), opts)
+    const r = cleanupDocx(srcBuf, opts)
     if (r.stats.cellMarks > 0) {
       issues.warning('CLEANUP_CELL_MARKS', `有 ${r.stats.cellMarks} 处单元格插入/删除修订只剥掉了标记、单元格结构保持原样，请人工确认`)
     }
-    appendLog(`小工具·外发清理：${name}，修订 ${r.stats.revisions} 处 / 批注 ${r.stats.comments} 条 / 属性 ${r.stats.props} 项`)
+    const outName = '已清理-' + safeBaseName(name)
+    const { delivery, sizeKB, savedTo } = deliverToolDoc(srcBuf, r.doc, outName)
+    appendLog(`小工具·外发清理：${name}，修订 ${r.stats.revisions} 处 / 批注 ${r.stats.comments} 条 / 属性 ${r.stats.props} 项，${(r.doc.length / 1048576).toFixed(1)}MB${savedTo}`)
     return Response.json({
       ok: true,
-      doc: r.doc.toString('base64'),
-      name: '已清理-' + name,
+      ...delivery,
+      name: outName,
+      sizeKB,
       stats: r.stats,
       issues: issues.issues
     })

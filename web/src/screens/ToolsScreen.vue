@@ -93,7 +93,7 @@ const busy = ref(false)
 const elapsed = ref(0)
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
 const error = ref<string | null>(null)
-const result = ref<{ name: string; doc: string; sizeKB: string } | null>(null)
+const result = ref<{ name: string; doc?: string; path?: string; sizeKB: string } | null>(null)
 const stats = ref<{ cases: number; steps: number } | null>(null)
 const issues = ref<Issue[]>([])
 const cellsNote = ref('')
@@ -219,11 +219,16 @@ async function convert(): Promise<void> {
   await run(async () => {
     const r = await toolsConvert(myTab === 'spec2rec' ? 'spec2rec' : 'rec2spec', f, store.params)
     if (stale(myTab)) return
-    if (!r.ok || r.doc === undefined) {
+    if (!r.ok || (r.doc === undefined && r.path === undefined)) {
       error.value = r.error ?? '转换失败'
       return
     }
-    result.value = { name: r.name ?? '转换结果.docx', doc: r.doc, sizeKB: base64KB(r.doc) }
+    result.value = {
+      name: r.name ?? '转换结果.docx',
+      doc: r.doc,
+      path: r.path,
+      sizeKB: r.doc !== undefined ? base64KB(r.doc) : (r.sizeKB ?? '')
+    }
     stats.value = r.stats ?? null
     issues.value = r.issues ?? []
   })
@@ -244,11 +249,16 @@ async function fill(): Promise<void> {
   await run(async () => {
     const r = await toolsCells('fill', f, { label: label.value.trim(), value: value.value, limit: limit.value.trim() })
     if (stale(myTab)) return
-    if (!r.ok || r.doc === undefined) {
+    if (!r.ok || (r.doc === undefined && r.path === undefined)) {
       error.value = r.error ?? '填充失败'
       return
     }
-    result.value = { name: '已填充-' + fileName.value, doc: r.doc, sizeKB: base64KB(r.doc) }
+    result.value = {
+      name: '已填充-' + fileName.value,
+      doc: r.doc,
+      path: r.path,
+      sizeKB: r.doc !== undefined ? base64KB(r.doc) : (r.sizeKB ?? '')
+    }
     cellsNote.value = `命中 ${r.hit ?? 0} 张表，写入 ${r.filled ?? 0} 格`
   })
 }
@@ -264,11 +274,16 @@ async function clear(): Promise<void> {
   await run(async () => {
     const r = await toolsCells('clear', f, { label: label.value.trim() })
     if (stale(myTab)) return
-    if (!r.ok || r.doc === undefined) {
+    if (!r.ok || (r.doc === undefined && r.path === undefined)) {
       error.value = r.error ?? '清空失败'
       return
     }
-    result.value = { name: '已清空-' + fileName.value, doc: r.doc, sizeKB: base64KB(r.doc) }
+    result.value = {
+      name: '已清空-' + fileName.value,
+      doc: r.doc,
+      path: r.path,
+      sizeKB: r.doc !== undefined ? base64KB(r.doc) : (r.sizeKB ?? '')
+    }
     cellsNote.value = `命中 ${r.hit ?? 0} 张表，清空 ${r.cleared ?? 0} 格`
   })
 }
@@ -386,11 +401,16 @@ async function cleanup(): Promise<void> {
   await run(async () => {
     const r = await toolsCleanup(f, { ...cleanupOpts })
     if (stale(myTab)) return
-    if (!r.ok || r.doc === undefined) {
+    if (!r.ok || (r.doc === undefined && r.path === undefined)) {
       error.value = r.error ?? '清理失败'
       return
     }
-    result.value = { name: r.name ?? '已清理.docx', doc: r.doc, sizeKB: base64KB(r.doc) }
+    result.value = {
+      name: r.name ?? '已清理.docx',
+      doc: r.doc,
+      path: r.path,
+      sizeKB: r.doc !== undefined ? base64KB(r.doc) : (r.sizeKB ?? '')
+    }
     const s = r.stats
     cleanupNote.value = s === undefined
       ? ''
@@ -400,7 +420,8 @@ async function cleanup(): Promise<void> {
 }
 
 function download(): void {
-  if (result.value !== null) downloadBase64(result.value.doc, result.value.name)
+  const r = result.value
+  if (r !== null && r.doc !== undefined) downloadBase64(r.doc, r.name)
 }
 
 async function countStats(): Promise<void> {
@@ -640,17 +661,21 @@ function setRound(r: StatsRound): void {
 
     <v-alert v-if="error !== null" type="error" variant="tonal" density="compact" class="alert">{{ error }}</v-alert>
 
-    <div v-if="result !== null" class="result">
-      <div class="res-main">
-        <v-icon size="20" class="res-icon">mdi-file-word-box</v-icon>
-        <div>
-          <div class="res-name">{{ result.name }}</div>
-          <div class="res-meta">
-            {{ result.sizeKB }} KB<span v-if="stats !== null"> · {{ stats.cases }} 例 / {{ stats.steps }} 步</span><span v-if="stats !== null && stats.tables !== undefined"> · 换表 {{ stats.tables }} 张</span><span v-if="cellsNote !== ''"> · {{ cellsNote }}</span><span v-if="cleanupNote !== ''"> · {{ cleanupNote }}</span>
+    <div v-if="result !== null" class="result-wrap">
+      <div class="result">
+        <div class="res-main">
+          <v-icon size="20" class="res-icon">mdi-file-word-box</v-icon>
+          <div class="res-info">
+            <div class="res-name">{{ result.name }}</div>
+            <div class="res-meta">
+              {{ result.sizeKB }} KB<span v-if="result.path !== undefined"> · 已保存到数据目录</span><span v-if="stats !== null"> · {{ stats.cases }} 例 / {{ stats.steps }} 步</span><span v-if="stats !== null && stats.tables !== undefined"> · 换表 {{ stats.tables }} 张</span><span v-if="cellsNote !== ''"> · {{ cellsNote }}</span><span v-if="cleanupNote !== ''"> · {{ cleanupNote }}</span>
+            </div>
+            <div v-if="result.path !== undefined" class="res-path u-mono">{{ result.path }}</div>
           </div>
         </div>
+        <v-btn v-if="result.doc !== undefined" color="primary" variant="tonal" size="small" @click="download">下载</v-btn>
       </div>
-      <v-btn color="primary" variant="tonal" size="small" @click="download">下载</v-btn>
+      <div v-if="result.path !== undefined" class="res-hint">大文档不再经浏览器下载，请打开上方目录取用文件</div>
     </div>
 
     <div v-if="issues.length > 0" class="issues">
@@ -769,6 +794,7 @@ function setRound(r: StatsRound): void {
 .checks { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 
 .alert { margin: 0; }
+.result-wrap { display: flex; flex-direction: column; }
 .result {
   display: flex; align-items: center; justify-content: space-between; gap: 14px;
   padding: 12px 16px;
@@ -776,9 +802,12 @@ function setRound(r: StatsRound): void {
   background: var(--cn-surface); box-shadow: var(--cn-shadow-1);
 }
 .res-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.res-info { min-width: 0; }
 .res-icon { color: var(--cn-accent); }
 .res-name { color: var(--cn-fg); font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .res-meta { margin-top: 2px; color: var(--cn-muted); font-size: 11.5px; }
+.res-path { margin-top: 4px; color: var(--cn-subtle); font-size: 10.5px; line-height: 1.5; word-break: break-all; }
+.res-hint { margin-top: 6px; color: var(--cn-warning); font-size: 11px; line-height: 1.6; }
 .issues { display: flex; flex-direction: column; gap: 6px; }
 .row-alert { margin: 0; }
 
