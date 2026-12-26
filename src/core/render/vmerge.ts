@@ -19,13 +19,11 @@ function splitRows(tbl: string): string[] {
 /** 给一个 tc 的 tcPr 插入 vMerge 标记（tcW 之后；无 tcW 则 tcPr 开头） */
 function insertVmerge(tc: string, restart: boolean): string {
   const tag = restart ? '<w:vMerge w:val="restart"/>' : '<w:vMerge/>'
-  const tcWEnd = tc.indexOf('/><w:')
   const tcW = /<w:tcW [^>]*\/>/.exec(tc)
   if (tcW !== null) {
     const at = tc.indexOf(tcW[0]) + tcW[0].length
     return tc.slice(0, at) + tag + tc.slice(at)
   }
-  void tcWEnd
   // 无 tcW：tcPr 开标签后直接插
   const prOpen = tc.indexOf('<w:tcPr>')
   if (prOpen >= 0) {

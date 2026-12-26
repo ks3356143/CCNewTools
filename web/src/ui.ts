@@ -1,0 +1,120 @@
+/**
+ * 界面小工具（各屏共用）：文本格式化、上传取值、两段式确认计时、表格复制到剪贴板。
+ */
+import { onBeforeUnmount } from 'vue'
+
+/** 去掉 .docx 后缀用于展示 */
+export function stripDocx(name: string): string {
+  return name.replace(/\.docx$/i, '')
+}
+
+/** 本地时间 "M/D HH:mm" */
+export function fmtTime(iso: string): string {
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return ''
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm
+}
+
+/** 文件选择框取值：立即复位 value（否则失败后再次选同一个文件 value 不变、change 不触发），返回选中的第一个文件 */
+export function pickedFile(e: Event): File | null {
+  const el = e.target as HTMLInputElement
+  const f = el.files?.[0] ?? null
+  el.value = ''
+  return f
+}
+
+/** 拖放取值：第一个文件 */
+export function droppedFile(e: DragEvent): File | null {
+  return e.dataTransfer?.files?.[0] ?? null
+}
+
+/** 两段式确认的计时器：start() 后 ms 毫秒未再点自动还原；stop() 立即停表；组件卸载时清表 */
+export function useConfirmTimer(reset: () => void, ms = 3000): { start: () => void; stop: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const stop = (): void => {
+    clearTimeout(timer)
+    timer = undefined
+  }
+  onBeforeUnmount(stop)
+  return {
+    start: () => {
+      stop()
+      timer = setTimeout(reset, ms)
+    },
+    stop
+  }
+}
+
+// —— 表格复制到剪贴板（Word 直贴）——
+
+const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const CELL = 'border:1px solid #7f7f7f;padding:4px 6px;vertical-align:middle'
+const TH = CELL + ';background:#f2f2f2;font-family:黑体'
+const TABLE = '<table border="1" cellspacing="0" style="border-collapse:collapse;font-family:宋体;font-size:10.5pt">'
+
+/** 复制方式：html=带格式（Word 直贴成表格）；text=制表符文本兜底；failed=剪贴板不可用 */
+export type CopyResult = 'html' | 'text' | 'failed'
+
+async function writeClipboard(html: string, tsv: string): Promise<CopyResult> {
+  try {
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([tsv], { type: 'text/plain' })
+      })
+    ])
+    return 'html'
+  } catch {
+    try {
+      await navigator.clipboard.writeText(tsv)
+      return 'text'
+    } catch {
+      return 'failed'
+    }
+  }
+}
+
+/** 复制普通表格（首行表头 + 数据行） */
+export async function copyFlatTable(heads: string[], rows: string[][]): Promise<CopyResult> {
+  let html = TABLE + '<thead><tr>' + heads.map(h => `<th style="${TH}">${esc(h)}</th>`).join('') + '</tr></thead><tbody>'
+  const tsv: string[] = [heads.join('\t')]
+  for (const r of rows) {
+    html += '<tr>' + r.map(c => `<td style="${CELL}">${esc(c)}</td>`).join('') + '</tr>'
+    tsv.push(r.join('\t'))
+  }
+  return writeClipboard(html + '</tbody></table>', tsv.join('\r\n'))
+}
+
+/** 复制带合并单元格的表格（双层表头 colspan/rowspan + 数据行纵向合并；span=0 的格不输出） */
+export async function copyMergedTable(
+  headTop: Array<{ text: string; colspan: number; rowspan: number }>,
+  headSub: Array<{ text: string }>,
+  rows: Array<{ cells: string[]; span: number[] }>,
+  totalCols: number
+): Promise<CopyResult> {
+  let html = TABLE + '<thead><tr>' + headTop.map(h => `<th colspan="${h.colspan}" rowspan="${h.rowspan}" style="${TH}">${esc(h.text)}</th>`).join('') + '</tr>'
+  if (headSub.length > 0) {
+    html += '<tr>' + headSub.map(h => `<th style="${TH}">${esc(h.text)}</th>`).join('') + '</tr>'
+  }
+  html += '</thead><tbody>'
+  const tsvRows: string[] = []
+  for (const r of rows) {
+    html += '<tr>'
+    const tsv: string[] = []
+    for (let c = 0; c < totalCols; c++) {
+      if (r.span[c] === 0) {
+        tsv.push('')
+        continue
+      }
+      const rs = r.span[c] > 1 ? ` rowspan="${r.span[c]}"` : ''
+      html += `<td${rs} style="${CELL}">${esc(r.cells[c])}</td>`
+      tsv.push(r.cells[c])
+    }
+    html += '</tr>'
+    tsvRows.push(tsv.join('\t'))
+  }
+  const tsv = [...headTop.map(h => h.text), ...(headSub.length ? [headSub.map(h => h.text).join('\t')] : []), ...tsvRows].join('\r\n')
+  return writeClipboard(html + '</tbody></table>', tsv)
+}

@@ -11,7 +11,7 @@ import { sha132, mergeRestored, EDIT_STATE_VERSION, type EditState, type StoredC
 import { loadSettings } from '../store.ts'
 import { loadProjectEdits, saveProjectEdits, projectId, recordParse } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { fixFileName, logUploadStart, type EditProgress } from './shared.ts'
+import { logUploadStart, errMsg, readUpload, type EditProgress } from './shared.ts'
 
 /** 解析大纲 → 转换层用例行（恢复编辑保持排除口径；trace/parse 的大纲通道与 /api/parse 同源） */
 export function parseOutlineCases(name: string, hash: string, bytes: Uint8Array): { cases: CaseRow[]; stats: { items: number; cases: number; steps: number }; sysDocName?: string } {
@@ -63,15 +63,13 @@ export function parseAndRestore(name: string, hash: string, bytes: Uint8Array) {
 export async function apiParse(req: Request): Promise<Response> {
   logUploadStart(req, '工具一')
   const form = await req.formData()
-  const file = form.get('file')
-  if (!(file instanceof File)) {
+  // 上传抵达日志（内网 35MB 记录 "failed to fetch" 取证 2026-11-21）：日志里有这条 = 请求已达服务
+  const up = await readUpload(form, 'file', '')
+  if (up === null) {
     return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
   }
-  const name = fixFileName(file.name || '未命名.docx')
-  const bytes = new Uint8Array(await file.arrayBuffer())
+  const { name, bytes } = up
   const hash = sha132(bytes)
-  // 上传抵达日志（内网 35MB 记录 "failed to fetch" 取证 2026-11-21）：日志里有这条 = 请求已达服务
-  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB`)
 
   try {
     const data = parseAndRestore(name, hash, bytes)    // 解析成功自动建档/更新（09）：写源副本、刷统计，已有编辑保留
@@ -79,7 +77,7 @@ export async function apiParse(req: Request): Promise<Response> {
     return Response.json({ ok: true, ...data })
   } catch (e) {
     // 外层 catch 只记 ERROR 无上下文；这里补上文件名与大小，内网排障一眼定位是哪份文件、多大
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog(`解析 ${name}（${(bytes.length / 1048576).toFixed(1)}MB）失败：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }

@@ -12,18 +12,11 @@ import { bodyElements, localName, textOf, numPrOf, type OfficeFile } from './doc
 import { parseNumbering, createChapterCounter } from './numbering.ts'
 import { parseStyles, headingLevel, styleNumPr } from './styles.ts'
 import { extractItemTable } from './table.ts'
-import { parseCaseRecordTable, parseRecordTrace } from './record.ts'
+import { parseCaseRecordTable, parseRecordTrace, stackTypeName } from './record.ts'
 import { parseSrsTrace } from './outline.ts'
 import { KNOWN_TYPE_NAMES, type IssueCollector } from '../domain.ts'
 
 /** heading 栈里最靠前的已知类型名（与 record.ts 同判据） */
-function stackTypeName(stack: Array<{ text: string }>): string {
-  for (const h of stack) {
-    if (KNOWN_TYPE_NAMES.includes(h.text)) return h.text
-  }
-  return ''
-}
-
 /** 回归说明里的一个测试项（「回归测试需求」章） */
 export interface ReturnSpecItem {
   name: string

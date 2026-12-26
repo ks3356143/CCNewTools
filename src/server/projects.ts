@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EDIT_STATE_VERSION, type EditState } from '../core/persistence.ts'
 import { dataRoot } from './store.ts'
@@ -48,9 +48,14 @@ export function projectId(hash: string): string {
   return hash.slice(0, 12)
 }
 
+/** id 是否合法（12 位小写十六进制）：请求里带来的 hash/id 先用它判，再拿去拼路径 */
+export function isProjectId(id: string): boolean {
+  return ID_RE.test(id)
+}
+
 /** id 来自请求参数，严格校验防路径穿越 */
 function assertId(id: string): void {
-  if (!ID_RE.test(id)) throw new Error('非法项目 ID')
+  if (!isProjectId(id)) throw new Error('非法项目 ID')
 }
 
 function projectDir(id: string): string {
@@ -71,6 +76,16 @@ export function sourceTypeOf(meta: ProjectMeta): 'outline' | 'spec' | 'record' |
   return meta.sourceType ?? 'outline'
 }
 
+/** 按 hash 读项目源副本：项目不存在 / 没有源副本 / 类型不符 → null（调用方各自给提示文案） */
+export function readProjectSource(
+  hash: string,
+  type: 'outline' | 'spec' | 'record' | 'returnSpec'
+): { meta: ProjectMeta; bytes: Uint8Array } | null {
+  const p = loadProject(projectId(hash))
+  if (p === null || !p.meta.hasSource || sourceTypeOf(p.meta) !== type) return null
+  return { meta: p.meta, bytes: new Uint8Array(readFileSync(sourceFileOf(p.meta.id, type))) }
+}
+
 export function loadProject(id: string): ProjectFile | null {
   try {
     const raw = readFileSync(fileOf(id), 'utf8')
@@ -84,7 +99,10 @@ export function loadProject(id: string): ProjectFile | null {
 
 function saveProjectFile(id: string, file: ProjectFile): void {
   mkdirSync(projectDir(id), { recursive: true })
-  writeFileSync(fileOf(id), JSON.stringify(file), 'utf8')
+  // 先写临时文件再改名：写到一半崩溃/断电只会留下 .tmp，不会把 项目.json（meta + 编辑存档）截成半截
+  const tmp = fileOf(id) + '.tmp'
+  writeFileSync(tmp, JSON.stringify(file), 'utf8')
+  renameSync(tmp, fileOf(id))
 }
 
 export function listProjects(): ProjectMeta[] {

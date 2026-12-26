@@ -137,14 +137,14 @@ describe('工具三：撞号草稿与按行勾选', () => {
     expect(keys.length).toBe(2)
     expect(new Set(keys).size).toBe(2)
     // 只勾第二个 → 产物只含那一行
-    const data = buildRegressData(parsed, [], [keys[1]], PARAMS)
+    const data = buildRegressData(parsed, [keys[1]], PARAMS)
     expect(data.regCases.length).toBe(1)
     expect(data.regCases[0].caseId).toBe('YL_A_B_001')
   })
 
   test('旧前端传纯标识仍可用（勾全部同号行 + 提示）', () => {
     const parsed = parsedOf(dupOutline())
-    const data = buildRegressData(parsed, [], ['YL_A_B_001'], PARAMS)
+    const data = buildRegressData(parsed, ['YL_A_B_001'], PARAMS)
     expect(data.regCases.length).toBe(2)
     expect(data.issues.some(i => i.code === 'REGRESS_LEGACY_SELECT')).toBe(true)
   })
@@ -266,7 +266,7 @@ describe('撞键与重复标签只加告警', () => {
   test('itemId+章节撞键 → 回归与报告各出一条告警', () => {
     const parsed = parsedOf(collideOutline())
     const rows = convertToTemplateData(parsed, PARAMS).cases
-    const data = buildRegressData(parsed, [], rows.map(r => rowKeyOf(r)), PARAMS)
+    const data = buildRegressData(parsed, rows.map(r => rowKeyOf(r)), PARAMS)
     expect(data.issues.some(i => i.code === 'REGRESS_ITEM_KEY_DUP')).toBe(true)
     const conf = buildConfData(parsed, [rec({})], [], PARAMS)
     expect(conf.issues.some(i => i.code === 'REPORT_ITEM_KEY_DUP')).toBe(true)

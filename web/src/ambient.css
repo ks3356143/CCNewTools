@@ -16,15 +16,6 @@
   background-image: radial-gradient(rgba(110, 153, 195, 0.12) 0.6px, transparent 0.8px);
 }
 
-/* 旧漂移光斑层退役：各屏模板里的 .amb/.amb-b1/.amb-b2 结构保留但不再渲染 */
-.amb,
-.amb-b1,
-.amb-b2,
-.amb-b3 { display: none; }
-
-/* 点阵网格（旧类保留：不再单独铺层） */
-.amb-dots { display: none; }
-
 /* 玻璃/面板工具类：实色面板（数据承载区从不用半透明玻璃） */
 .glass {
   background: var(--cn-surface);
@@ -35,13 +26,3 @@
 
 /* 标题：实色深蓝（渐变墨水文字已于 v6 退役） */
 .amb-title { color: var(--cn-accent-strong); }
-
-/* 进场编排 */
-@keyframes ambRise {
-  from { opacity: 0; transform: translateY(14px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .amb-title { animation: none; }
-}

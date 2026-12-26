@@ -4,6 +4,7 @@ import { store, doRegressParse, loadProjects, showToast, clearRegressDraft } fro
 import { loadSettings, deleteProject } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
 import { dedupeByName, type ProjectMeta } from '../types.ts'
+import { stripDocx, fmtTime, pickedFile, droppedFile, useConfirmTimer } from '../ui.ts'
 
 // 回归测试说明 第 1 步（F11/13）：配对大纲 + 上传测试记录（或从最近记录项目打开）
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
@@ -60,16 +61,13 @@ function pick(): void {
   if (phase.value === 'idle') fileInput.value?.click()
 }
 function onFile(e: Event): void {
-  const el = e.target as HTMLInputElement
-  const f = el.files?.[0]
-  // value 复位：失败后再次选择同一个文件也能触发 change（Screen1 同款坑位）
-  el.value = ''
+  const f = pickedFile(e)
   if (f) void startParse(f)
 }
 function onDrop(e: DragEvent): void {
   dragging.value = false
   if (phase.value !== 'idle') return
-  const f = e.dataTransfer?.files?.[0]
+  const f = droppedFile(e)
   if (f) void startParse(f)
 }
 function pickOutline(): void {
@@ -95,9 +93,7 @@ function resetAlign(): void {
   alignFileName.value = ''
 }
 function onOutlineFile(e: Event): void {
-  const el = e.target as HTMLInputElement
-  const f = el.files?.[0]
-  el.value = ''
+  const f = pickedFile(e)
   if (f) {
     invalidateDraftOnAlignChange()
     alignProject.value = null
@@ -165,23 +161,12 @@ onMounted(async () => {
 
 const clearArmed = ref(false)
 const delArmed = ref<string | null>(null)
-let confirmTimer: ReturnType<typeof setTimeout> | undefined
+const confirm = useConfirmTimer(() => {
+  clearArmed.value = false
+  delArmed.value = null
+})
 function armConfirm(): void {
-  clearTimeout(confirmTimer)
-  confirmTimer = setTimeout(() => {
-    clearArmed.value = false
-    delArmed.value = null
-  }, 3000)
-}
-function stripDocx(name: string): string {
-  return name.replace(/\.docx$/i, '')
-}
-function fmtTime(iso: string): string {
-  const d = new Date(iso)
-  if (isNaN(d.getTime())) return ''
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm
+  confirm.start()
 }
 async function removeOne(p: ProjectMeta): Promise<void> {
   if (delArmed.value !== p.id) {
@@ -189,7 +174,7 @@ async function removeOne(p: ProjectMeta): Promise<void> {
     armConfirm()
     return
   }
-  clearTimeout(confirmTimer)
+  confirm.stop()
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
@@ -215,7 +200,7 @@ async function removeOutline(p: ProjectMeta): Promise<void> {
     armConfirm()
     return
   }
-  clearTimeout(confirmTimer)
+  confirm.stop()
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
@@ -236,7 +221,7 @@ async function clearAll(): Promise<void> {
     armConfirm()
     return
   }
-  clearTimeout(confirmTimer)
+  confirm.stop()
   clearArmed.value = false
   const curHash = store.regressPrimary.hash
   const hadCurrent = curHash !== '' && recordProjects.value.some(x => x.hash === curHash)
@@ -257,9 +242,6 @@ async function clearAll(): Promise<void> {
 
 <template>
   <div class="amb-wrap">
-    <div class="amb" aria-hidden="true">
-      <div class="amb-b1" /><div class="amb-b2" />
-    </div>
     <div class="wrap">
     <div class="hero">
       <h1 class="amb-title">生成回归测试说明</h1>

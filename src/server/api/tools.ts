@@ -9,12 +9,12 @@ import { fillCells, clearCells, extractCells } from '../../core/tools/cells.ts'
 import { checkRecord } from '../../core/tools/checkup.ts'
 import { cleanupDocx } from '../../core/tools/cleanup.ts'
 import { countDocStats } from '../../core/tools/stats.ts'
-import { renderTemplate, renderTemplateBatched, stripAnchorMarks } from '../../core/render/docx.ts'
+
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../../core/domain.ts'
 import { sha132 } from '../../core/persistence.ts'
 import { appendLog } from '../log.ts'
 import { dataRoot } from '../store.ts'
-import { templateFile, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, TOOLS_INLINE_MAX_BYTES } from './shared.ts'
+import { templateFile, logUploadStart, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, INLINE_MAX_BYTES, errMsg, readUpload, renderDoc, specAuxRows } from './shared.ts'
 
 /* ------------------------------------------------------------------ *
  * 小工具集合（工具五，15-小工具集合）：无状态，不进项目库；≤10MB 直出 base64，>10MB 落盘 数据/生成/小工具-<hash>/
@@ -32,7 +32,7 @@ function safeBaseName(name: string): string {
  */
 function deliverToolDoc(srcBuf: Buffer, outBuf: Buffer, outName: string): { delivery: { doc: string } | { path: string }; sizeKB: string; savedTo: string } {
   const sizeKB = (outBuf.length / 1024).toFixed(1)
-  if (outBuf.length <= TOOLS_INLINE_MAX_BYTES) {
+  if (outBuf.length <= INLINE_MAX_BYTES) {
     return { delivery: { doc: outBuf.toString('base64') }, sizeKB, savedTo: '' }
   }
   const id12 = sha132(srcBuf).slice(0, 12)
@@ -52,13 +52,11 @@ export async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec
   const tag = mode === 'spec2rec' ? '小工具·说明→记录' : '小工具·记录→说明'
   logUploadStart(req, tag)
   const form = await req.formData()
-  const file = form.get('file')
-  if (!(file instanceof File)) {
+  const up = await readUpload(form, 'file', '${tag}')
+  if (up === null) {
     return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
   }
-  const name = fixFileName(file.name || '未命名.docx')
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（${tag}）`)
+  const { name, bytes } = up
 
   let params: GlobalParams = { ...DEFAULT_PARAMS }
   const raw = String(form.get('params') ?? '')
@@ -101,27 +99,13 @@ export async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec
         error: `用例数 ${cases.length} 超出测试记录文档的 Word 可用范围（上限 ${RECORD_CASE_LIMIT} 例），请按测试类型拆分后分批转换`
       }, { status: 400 })
     }
-    const caselist = cases.map((c, i) => ({ no: i + 1, mingcheng: c.mingcheng, caseId: c.caseId, summary: c.summary }))
-    const traceRows = cases.map((c, i) => ({
-      no: i + 1,
-      srsChapter: c.srsChapter,
-      srsDesc: c.srsDesc,
-      outlineChapter: c.chapter,
-      itemName: c.itemName,
-      itemItemId: c.itemItemId,
-      caseName: c.mingcheng,
-      caseId: c.caseId
-    }))
+    const { caselist, traceRows } = specAuxRows(cases)
     const batched = cases.length > BATCH_RENDER_THRESHOLD
     const t0 = Date.now()
     // 目标模板整篇渲染一次，只为拿到同构的用例表（清单表/追踪表/审查单等一概不取）
     const rendered = mode === 'rec2spec'
-      ? (batched
-          ? renderTemplateBatched(templateFile('测试说明模板.docx'), { cases, caselist, traceRows, configName: params.configName }, SPEC_LOOPS)
-          : stripAnchorMarks(renderTemplate(templateFile('测试说明模板.docx'), { cases, caselist, traceRows, configName: params.configName })))
-      : (batched
-          ? renderTemplateBatched(templateFile('测试记录模板.docx'), { cases, configName: params.configName }, REC_LOOPS)
-          : stripAnchorMarks(renderTemplate(templateFile('测试记录模板.docx'), { cases, configName: params.configName })))
+      ? renderDoc(templateFile('测试说明模板.docx'), { cases, caselist, traceRows, configName: params.configName }, SPEC_LOOPS, batched)
+      : renderDoc(templateFile('测试记录模板.docx'), { cases, configName: params.configName }, REC_LOOPS, batched)
     // 原地换表：只把用例表换进源文档，封面/标题/章节号/其他表逐字节不变
     const swapped = swapCaseTables(srcBuf, scan, rendered, mode)
     const steps = cases.reduce((a, c) => a + c.steps.length, 0)
@@ -137,7 +121,7 @@ export async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec
       issues: issues.issues
     })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog(`ERROR ${tag} ${name}：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
@@ -147,13 +131,11 @@ export async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec
 export async function apiToolsCells(req: Request, op: 'fill' | 'clear' | 'extract'): Promise<Response> {
   logUploadStart(req, '小工具·单元格')
   const form = await req.formData()
-  const file = form.get('file')
-  if (!(file instanceof File)) {
+  const up = await readUpload(form, 'file', '小工具·单元格 ${op}')
+  if (up === null) {
     return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
   }
-  const name = fixFileName(file.name || '未命名.docx')
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（小工具·单元格 ${op}）`)
+  const { name, bytes } = up
 
   try {
     const srcBuf = Buffer.from(bytes)
@@ -198,7 +180,7 @@ export async function apiToolsCells(req: Request, op: 'fill' | 'clear' | 'extrac
     appendLog(`小工具·清空：${name}，命中 ${r.hit} 表 / 清空 ${r.cleared} 格，${(r.doc.length / 1048576).toFixed(1)}MB${savedTo}`)
     return Response.json({ ok: true, ...delivery, sizeKB, hit: r.hit, cleared: r.cleared })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog(`ERROR 小工具·单元格 ${op} ${name}：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
@@ -208,13 +190,11 @@ export async function apiToolsCells(req: Request, op: 'fill' | 'clear' | 'extrac
 export async function apiToolsCheckup(req: Request): Promise<Response> {
   logUploadStart(req, '小工具·记录交付体检')
   const form = await req.formData()
-  const file = form.get('file')
-  if (!(file instanceof File)) {
+  const up = await readUpload(form, 'file', '小工具·记录交付体检')
+  if (up === null) {
     return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
   }
-  const name = fixFileName(file.name || '未命名.docx')
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（小工具·记录交付体检）`)
+  const { name, bytes } = up
 
   try {
     const buf = Buffer.from(bytes)
@@ -233,7 +213,7 @@ export async function apiToolsCheckup(req: Request): Promise<Response> {
     appendLog(`小工具·记录交付体检：${name}，${report.cases} 例 / ${report.steps} 步，问题 ${report.problems.length} 条`)
     return Response.json({ ok: true, report: report, issues: issues.issues })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog(`ERROR 小工具·记录交付体检 ${name}：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
@@ -243,13 +223,11 @@ export async function apiToolsCheckup(req: Request): Promise<Response> {
 export async function apiToolsCleanup(req: Request): Promise<Response> {
   logUploadStart(req, '小工具·外发清理')
   const form = await req.formData()
-  const file = form.get('file')
-  if (!(file instanceof File)) {
+  const up = await readUpload(form, 'file', '小工具·外发清理')
+  if (up === null) {
     return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
   }
-  const name = fixFileName(file.name || '未命名.docx')
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（小工具·外发清理）`)
+  const { name, bytes } = up
 
   let opts = { acceptRevisions: false, clearComments: false, clearProps: false }
   const raw = String(form.get('options') ?? '')
@@ -276,6 +254,9 @@ export async function apiToolsCleanup(req: Request): Promise<Response> {
     if (r.stats.cellMarks > 0) {
       issues.warning('CLEANUP_CELL_MARKS', `有 ${r.stats.cellMarks} 处单元格插入/删除修订只剥掉了标记、单元格结构保持原样，请人工确认`)
     }
+    if (r.stats.unparsed > 0) {
+      issues.warning('CLEANUP_UNPARSED', `有 ${r.stats.unparsed} 个含修订/批注的块解析失败、未处理，产物中可能残留修订或批注，请人工核对后再外发`)
+    }
     const outName = '已清理-' + safeBaseName(name)
     const { delivery, sizeKB, savedTo } = deliverToolDoc(srcBuf, r.doc, outName)
     appendLog(`小工具·外发清理：${name}，修订 ${r.stats.revisions} 处 / 批注 ${r.stats.comments} 条 / 属性 ${r.stats.props} 项，${(r.doc.length / 1048576).toFixed(1)}MB${savedTo}`)
@@ -288,7 +269,7 @@ export async function apiToolsCleanup(req: Request): Promise<Response> {
       issues: issues.issues
     })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog(`ERROR 小工具·外发清理 ${name}：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
@@ -298,13 +279,11 @@ export async function apiToolsCleanup(req: Request): Promise<Response> {
 export async function apiToolsStats(req: Request): Promise<Response> {
   logUploadStart(req, '小工具·测试项与用例统计')
   const form = await req.formData()
-  const file = form.get('file')
-  if (!(file instanceof File)) {
+  const up = await readUpload(form, 'file', '小工具·测试项与用例统计')
+  if (up === null) {
     return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
   }
-  const name = fixFileName(file.name || '未命名.docx')
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（小工具·测试项与用例统计）`)
+  const { name, bytes } = up
 
   const round = form.get('round') === 'regress' ? 'regress' : 'first'
   try {
@@ -313,7 +292,7 @@ export async function apiToolsStats(req: Request): Promise<Response> {
     appendLog(`小工具·测试项与用例统计：${name}，${stats.kind === 'outline' ? '测试大纲' : '说明/记录'}，用例 ${stats.cases.total}（步骤行口径 ${stats.stepCases.total}）`)
     return Response.json({ ok: true, stats: stats, issues: issues.issues })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog(`ERROR 小工具·测试项与用例统计 ${name}：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }

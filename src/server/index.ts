@@ -1,5 +1,5 @@
 import { handle } from './app.ts'
-import { VERSION } from './app.ts'
+import { VERSION } from './version.ts'
 import { migrateLegacyEdits } from './projects.ts'
 import { appendLog } from './log.ts'
 import { dataRoot, dataRootFallbackNotice, exeDirNotice } from './store.ts'

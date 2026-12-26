@@ -5,6 +5,7 @@ import { downloadBase64 } from '../api.ts'
 import { headRowsOf, applyTraceCols } from '../../../src/core/trace/table.ts'
 import type { TraceTable } from '../../../src/core/trace/table.ts'
 import type { TraceRowVM } from '../types.ts'
+import { copyMergedTable } from '../ui.ts'
 
 // 第 2 步：追踪表预览（双层表头 + vmerge rowspan）+ 列显隐/顺序配置 + 执行结果编辑 + 复制/下载（12 v2，2026-11-28 列配置）
 
@@ -131,15 +132,17 @@ const editableCols = computed<Set<number>>(() => {
   return s
 })
 
-/** 报告执行结果/说明作源 SRS 列编辑：预览行按变量名映射写回全量 rows，生成随请求发送 */
-function onEditResult(i: number, e: Event): void {
+/** 报告执行结果/说明作源 SRS 列编辑：预览格按变量名映射写回全量 rows，生成随请求发送。
+ *  rowIdx 必须是全量行下标（预览分页后 = 页码 × 每页 + 页内下标），colIdx 是预览列下标 */
+function onEditResult(rowIdx: number, colIdx: number, e: Event): void {
   const v = (e.target as HTMLInputElement).value
   const view = viewSpec.value
   const full = fullSpec.value
   if (view === null || full === null) return
-  const varName = view.vars?.[i]
-  const fullCol = view.vars && full.vars ? full.vars.indexOf(varName) : -1
-  if (varName !== undefined && fullCol >= 0 && fullCol < full.rows[i].cells.length) full.rows[i].cells[fullCol] = v
+  const varName = view.vars?.[colIdx]
+  const fullCol = view.vars && full.vars ? full.vars.indexOf(varName ?? '') : -1
+  const row = full.rows[rowIdx]
+  if (varName !== undefined && fullCol >= 0 && row !== undefined && fullCol < row.cells.length) row.cells[fullCol] = v
 }
 
 // —— 搜索定位（300+ 行找标识不用肉眼滚；只定位不过滤——vmerge 合并块一过滤就断裂） ——
@@ -210,50 +213,8 @@ function isMonoCol(c: number): boolean {
 
 /** 复制表格：text/html（含 colspan/rowspan，Word 直贴成合并单元格）+ text/plain TSV 兜底 */
 async function copyTable(): Promise<void> {
-  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const st = 'border:1px solid #7f7f7f;padding:4px 6px;vertical-align:middle'
-  // 表头
-  let html = '<table border="1" cellspacing="0" style="border-collapse:collapse;font-family:宋体;font-size:10.5pt"><thead>'
-  html += '<tr>' + headTop.value.map(h => `<th colspan="${h.colspan}" rowspan="${h.rowspan}" style="${st};background:#f2f2f2;font-family:黑体">${esc(h.text)}</th>`).join('') + '</tr>'
-  if (headSub.value.length > 0) {
-    html += '<tr>' + headSub.value.map(h => `<th style="${st};background:#f2f2f2;font-family:黑体">${esc(h.text)}</th>`).join('') + '</tr>'
-  }
-  html += '</thead><tbody>'
-  const tsvRows: string[] = []
-  for (const r of rows.value) {
-    html += '<tr>'
-    const tsv: string[] = []
-    for (let c = 0; c < totalCols.value; c++) {
-      if (r.span[c] === 0) {
-        tsv.push('')
-        continue
-      }
-      const rs = r.span[c] > 1 ? ` rowspan="${r.span[c]}"` : ''
-      const text = r.cells[c]
-      html += `<td${rs} style="${st}">${esc(text)}</td>`
-      tsv.push(text)
-    }
-    html += '</tr>'
-    tsvRows.push(tsv.join('\t'))
-  }
-  html += '</tbody></table>'
-  const tsv = [...headTop.value.map(h => h.text), ...(headSub.value.length ? [headSub.value.map(h => h.text).join('\t')] : []), ...tsvRows].join('\r\n')
-  try {
-    await navigator.clipboard.write([
-      new ClipboardItem({
-        'text/html': new Blob([html], { type: 'text/html' }),
-        'text/plain': new Blob([tsv], { type: 'text/plain' })
-      })
-    ])
-    showToast('已复制到剪贴板，可直接粘贴进 Word（保留合并单元格）')
-  } catch {
-    try {
-      await navigator.clipboard.writeText(tsv)
-      showToast('已复制为文本表格（制表符分隔），粘贴后可转为表格')
-    } catch {
-      showToast('复制失败：请改用下载文档后从 Word 里复制')
-    }
-  }
+  const r = await copyMergedTable(headTop.value, headSub.value, rows.value, totalCols.value)
+  showToast(r === 'html' ? '已复制到剪贴板，可直接粘贴进 Word（保留合并单元格）' : r === 'text' ? '已复制为文本表格（制表符分隔），粘贴后可转为表格' : '复制失败：请改用下载文档后从 Word 里复制')
 }
 
 /** 追踪表预览卡 hover 只作用边框（与工具一第二屏同轮移除跟随柔光，用户"挡视野"） */
@@ -287,9 +248,6 @@ async function download(): Promise<void> {
 
 <template>
   <div class="amb-wrap">
-    <div class="amb" aria-hidden="true">
-      <div class="amb-b1" /><div class="amb-b2" /><div class="amb-b3" /><div class="amb-dots" />
-    </div>
     <div class="wrap">
     <div class="head">
       <h1 class="amb-title">追踪表</h1>
@@ -337,7 +295,7 @@ async function download(): Promise<void> {
                   <input
                     v-if="editableCols.has(c - 1)"
                     class="res-input" :value="r.cells[c - 1]"
-                    @input="onEditResult(i, $event)"
+                    @input="onEditResult(page * PAGE_SIZE + i, c - 1, $event)"
                   />
                   <template v-else>{{ r.cells[c - 1] }}</template>
                 </td>

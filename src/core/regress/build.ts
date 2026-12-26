@@ -50,12 +50,12 @@ export interface RegressDraft {
 }
 
 /** 标识去尾号：末尾的「_数字」整段剥掉，不限位数（2026-12-26 内网：记录标识常带一位尾号，如 YL_AC_TXXY_XN001_1） */
-const baseId = (id: string): string => id.replace(/_\d+$/, '')
+export const baseId = (id: string): string => id.replace(/_\d+$/, '')
 /** 零宽字符（Word 粘贴常见 U+200B~U+200D/U+2060）不在 \s 与 trim 的空白集内——标识格里混一个就废掉整条精确匹配 */
 const ZW_RE = /[\u200b-\u200d\u2060]/g
 const normText = (s: string): string => s.replace(ZW_RE, '').replace(/\s+/g, '')
 /** 标识比对统一入口：Word 单元格常见首尾空白，裸相等会把「YL_A_001 」直接打成未匹配（2026-11-22 鲁棒性审查） */
-const normId = (s: string): string =>
+export const normId = (s: string): string =>
   s.replace(ZW_RE, '')
     .replace(/\s+/g, '')
     .replace(/[Ａ-Ｚａ-ｚ０-９＿]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
@@ -137,9 +137,16 @@ function pickByName(cands: CaseRow[], rec: RecordCase, cursor?: MatchCursor, key
   return { row: cands[0], byName: false }
 }
 
+/** 项名与追踪名归一比对：去空白后互含（关键词检索 ↔ 关键词检索测试项），长度 ≥3 防误配（追踪、报告共用） */
+export function nameHit(x: string, y: string): boolean {
+  const a = x.replace(/\s+/g, '')
+  const c = y.replace(/\s+/g, '')
+  return a.length >= 3 && c.length >= 3 && (a.includes(c) || c.includes(a))
+}
+
 /** 记录用例名剥尾部序号（同事口径：一个子项可写多张用例表，「…功能测试1」～「…测试14」同指一个大纲用例）。
  *  前一字符须是汉字，防误剥 IPv6/MD5 之类以数字结尾的专名。 */
-const stripTailNum = (n: string): string => {
+export const stripTailNum = (n: string): string => {
   const s = n.replace(/\s+/g, '')
   const m = /^(.*[一-鿿])\d{1,3}$/.exec(s)
   return m !== null ? m[1] : s
@@ -236,11 +243,6 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
     // 测试项名称两级匹配：精确 → 双向包含（≥3 字，2026-11-28 ELJG 实证：记录少写「功能」二字），
     // 两级都命中才用（精确有解不放宽）；同项唯一才认，跨项不猜
     const nameEq = rows.filter(r => r.itemName === rec.traceItemName)
-    const nameHit = (x: string, y: string): boolean => {
-      const a = x.replace(/\s+/g, '')
-      const c = y.replace(/\s+/g, '')
-      return a.length >= 3 && c.length >= 3 && (a.includes(c) || c.includes(a))
-    }
     const nameIn = nameEq.length > 0 ? nameEq : rows.filter(r => nameHit(r.itemName, rec.traceItemName))
     const inName = nameIn
     if (inName.length > 0 && new Set(inName.map(r => r.itemItemId + '\0' + r.chapter)).size === 1) {
@@ -530,7 +532,7 @@ function spreadTestTime(i: number, n: number, params: GlobalParams): string {
   return dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate())
 }
 
-export function buildRegressData(parsed: ParsedOutline, records: RecordCase[], selectedCaseIds: string[], params: GlobalParams): RegressData {
+export function buildRegressData(parsed: ParsedOutline, selectedCaseIds: string[], params: GlobalParams): RegressData {
   const issues = new IssueCollector()
   const rows = convertToTemplateData(parsed, params).cases
   const selected = new Set(selectedCaseIds)

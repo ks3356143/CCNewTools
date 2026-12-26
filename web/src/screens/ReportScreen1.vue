@@ -4,6 +4,7 @@ import { ref, computed, useTemplateRef, onMounted } from 'vue'
 import { store, loadProjects, showToast } from '../store.ts'
 import { reportGenerate, downloadBase64, deleteProject, type ReportGenerateResponse } from '../api.ts'
 import { dedupeByName, type ProjectMeta } from '../types.ts'
+import { stripDocx, fmtTime, pickedFile } from '../ui.ts'
 
 /** 工具四（F14 报告统计与需求符合性）第一版：单屏选输入 → 生成表38 需求符合性对照。
  *  v1 范围（用户拍板"重点是需求符合性，先做一版"）：只生成表38，其余批注位置保留原文。 */
@@ -101,9 +102,7 @@ function resetAlign(): void {
   outlineFileRef = null
 }
 function onOutlineFile(e: Event): void {
-  const el = e.target as HTMLInputElement
-  const f = el.files?.[0]
-  el.value = ''
+  const f = pickedFile(e)
   if (f) {
     alignProject.value = null
     alignFileName.value = f.name
@@ -121,9 +120,7 @@ function resetRecord(): void {
   recordFileRef = null
 }
 function onRecordFile(e: Event): void {
-  const el = e.target as HTMLInputElement
-  const f = el.files?.[0]
-  el.value = ''
+  const f = pickedFile(e)
   if (f) {
     recordPick.value = null
     recordFileName.value = f.name
@@ -131,9 +128,7 @@ function onRecordFile(e: Event): void {
   }
 }
 function onRegFile(e: Event): void {
-  const el = e.target as HTMLInputElement
-  const f = el.files?.[0]
-  el.value = ''
+  const f = pickedFile(e)
   if (f) {
     regFileName.value = f.name
     regFileRef = f
@@ -186,16 +181,6 @@ function download(f: { name: string; doc?: string }): void {
   else showToast('产物超过 10MB，未附下载，请到生成目录取文件')
 }
 
-function stripDocx(name: string): string {
-  return name.replace(/\.docx$/i, '')
-}
-function fmtTime(iso: string): string {
-  const d = new Date(iso)
-  if (isNaN(d.getTime())) return ''
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm
-}
 
 onMounted(() => {
   void loadProjects()

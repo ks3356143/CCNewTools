@@ -2,9 +2,9 @@
 import type { CaseRow } from '../../src/core/convert/rows.ts'
 import type { Issue } from '../../src/core/domain.ts'
 import type { GlobalParams } from '../../src/core/domain.ts'
-import type { TraceTable, TraceRowVM, TraceHeadGroup } from '../../src/core/trace/table.ts'
+import type { TraceTable, TraceRowVM } from '../../src/core/trace/table.ts'
 
-export type { CaseRow, Issue, GlobalParams, TraceTable, TraceRowVM, TraceHeadGroup }
+export type { CaseRow, Issue, GlobalParams, TraceTable, TraceRowVM }
 
 /** 追踪工具的四种表类型（12-追踪文档工具 v2） */
 export type TraceType = 'outline' | 'spec' | 'report' | 'returnSpec'
@@ -40,6 +40,10 @@ export interface ProjectMeta {
   updatedAt: string
   lastGeneratedAt?: string
   hasSource: boolean
+  /** 源文档类型（与 src/server/projects.ts 一致）：outline=大纲（默认）/ spec=说明 / record=测试记录 / returnSpec=回归说明 */
+  sourceType?: 'outline' | 'spec' | 'record' | 'returnSpec'
+  /** 记录/回归说明项目配对的大纲项目 hash */
+  alignHash?: string
   stats: { items: number; cases: number; steps: number } | null
   progress: { reviewed: number; suspects: number } | null
 }

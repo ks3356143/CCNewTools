@@ -98,9 +98,6 @@ export function headRowsOf(heads: TraceHeadGroup[]): [HeadCellVM[], HeadCellVM[]
   return [top, sub]
 }
 
-/** 列配置：勾选列的变量名有序清单（子集投影用） */
-export interface TraceColConfig { cols: string[] }
-
 /**
  * 按列配置把全量追踪表投影成显示/生成用的形态：
  * heads 按 varName 重排（组内连续选中的列合成组，组名保留；全组未选 → 组整块消失）；

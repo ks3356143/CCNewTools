@@ -5,6 +5,7 @@ import { store, showToast, scheduleSettingsSave, type ToolsTabKey } from '../sto
 import { toolsConvert, toolsCells, toolsCheckup, toolsCleanup, toolsStats, downloadBase64, base64KB, type CheckupKind, type CheckupReport, type DocStats, type StatsCountBlock, type StatsRound } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
 import type { Issue } from '../types.ts'
+import { pickedFile, droppedFile, copyFlatTable } from '../ui.ts'
 
 /** 小工具集合（15-小工具集合）：七个一次性工具，单屏七 tab，无状态 */
 type TabKey = ToolsTabKey
@@ -95,7 +96,7 @@ const elapsed = ref(0)
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
 const error = ref<string | null>(null)
 const result = ref<{ name: string; doc?: string; path?: string; sizeKB: string } | null>(null)
-const stats = ref<{ cases: number; steps: number } | null>(null)
+const stats = ref<{ cases: number; steps: number; tables?: number } | null>(null)
 const issues = ref<Issue[]>([])
 const cellsNote = ref('')
 
@@ -157,10 +158,7 @@ function pick(): void {
 }
 
 function onFile(e: Event): void {
-  const el = e.target as HTMLInputElement
-  const f = el.files?.[0] ?? null
-  // 同一文件可重复选择：value 不清空时浏览器不再派发 change（2026-11-16 内网实测坑）
-  el.value = ''
+  const f = pickedFile(e)
   if (f === null) return
   file.value = f
   fileName.value = f.name
@@ -169,7 +167,7 @@ function onFile(e: Event): void {
 
 function onDrop(e: DragEvent): void {
   dragging.value = false
-  const f = e.dataTransfer?.files?.[0] ?? null
+  const f = droppedFile(e)
   if (f === null) return
   file.value = f
   fileName.value = f.name
@@ -321,33 +319,8 @@ async function extract(): Promise<void> {
 
 /** 复制预览表：text/html（Word 直贴成表格）+ text/plain 制表符兜底 */
 async function copyRows(): Promise<void> {
-  const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const st = 'border:1px solid #7f7f7f;padding:4px 6px;vertical-align:middle'
-  let html = '<table border="1" cellspacing="0" style="border-collapse:collapse;font-family:宋体;font-size:10.5pt"><thead><tr>'
-  html += usedLabels.value.map(h => `<th style="${st};background:#f2f2f2;font-family:黑体">${esc(h)}</th>`).join('')
-  html += '</tr></thead><tbody>'
-  const tsv: string[] = [usedLabels.value.join('\t')]
-  for (const r of rows.value) {
-    html += '<tr>' + r.map(c => `<td style="${st}">${esc(c)}</td>`).join('') + '</tr>'
-    tsv.push(r.join('\t'))
-  }
-  html += '</tbody></table>'
-  try {
-    await navigator.clipboard.write([
-      new ClipboardItem({
-        'text/html': new Blob([html], { type: 'text/html' }),
-        'text/plain': new Blob([tsv.join('\r\n')], { type: 'text/plain' })
-      })
-    ])
-    showToast('已复制到剪贴板，可直接粘贴进 Word')
-  } catch {
-    try {
-      await navigator.clipboard.writeText(tsv.join('\r\n'))
-      showToast('已复制为文本表格（制表符分隔）')
-    } catch {
-      showToast('复制失败：请检查浏览器剪贴板权限')
-    }
-  }
+  const r = await copyFlatTable(usedLabels.value, rows.value)
+  showToast(r === 'html' ? '已复制到剪贴板，可直接粘贴进 Word' : r === 'text' ? '已复制为文本表格（制表符分隔）' : '复制失败：请检查浏览器剪贴板权限')
 }
 
 async function checkup(): Promise<void> {
@@ -370,35 +343,11 @@ async function checkup(): Promise<void> {
 async function copyProblems(): Promise<void> {
   const list = shownProblems.value
   if (list.length === 0) return
-  const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const st = 'border:1px solid #7f7f7f;padding:4px 6px;vertical-align:middle'
-  const heads = ['类别', '级别', '用例标识', '用例名称', '位置', '说明']
-  let html = '<table border="1" cellspacing="0" style="border-collapse:collapse;font-family:宋体;font-size:10.5pt"><thead><tr>'
-  html += heads.map(h => `<th style="${st};background:#f2f2f2;font-family:黑体">${esc(h)}</th>`).join('')
-  html += '</tr></thead><tbody>'
-  const tsv: string[] = [heads.join('\t')]
-  for (const p of list) {
-    const cells = [KIND_LABEL[p.kind], p.level === 'error' ? '报错' : '提示', p.caseId, p.caseName, p.where, p.detail]
-    html += '<tr>' + cells.map(c => `<td style="${st}">${esc(c)}</td>`).join('') + '</tr>'
-    tsv.push(cells.join('\t'))
-  }
-  html += '</tbody></table>'
-  try {
-    await navigator.clipboard.write([
-      new ClipboardItem({
-        'text/html': new Blob([html], { type: 'text/html' }),
-        'text/plain': new Blob([tsv.join('\r\n')], { type: 'text/plain' })
-      })
-    ])
-    showToast('已复制到剪贴板，可直接粘贴进 Word')
-  } catch {
-    try {
-      await navigator.clipboard.writeText(tsv.join('\r\n'))
-      showToast('已复制为文本表格（制表符分隔）')
-    } catch {
-      showToast('复制失败：请检查浏览器剪贴板权限')
-    }
-  }
+  const r = await copyFlatTable(
+    ['类别', '级别', '用例标识', '用例名称', '位置', '说明'],
+    list.map(p => [KIND_LABEL[p.kind], p.level === 'error' ? '报错' : '提示', p.caseId, p.caseName, p.where, p.detail])
+  )
+  showToast(r === 'html' ? '已复制到剪贴板，可直接粘贴进 Word' : r === 'text' ? '已复制为文本表格（制表符分隔）' : '复制失败：请检查浏览器剪贴板权限')
 }
 
 async function cleanup(): Promise<void> {

@@ -28,6 +28,8 @@ export interface CleanupStats {
   props: number
   /** 单元格修订标记数（只剥标记，需人工确认） */
   cellMarks: number
+  /** 含修订/批注但解析失败、没能处理的块/部件数：产物里可能残留，调用方必须提示人工核对 */
+  unparsed: number
 }
 
 export interface CleanupResult {
@@ -169,29 +171,30 @@ type XmlDomNode = Parameters<XMLSerializer['serializeToString']>[0]
 
 const STORY_PART = /^word\/(header\d*|footer\d*|footnotes|endnotes)\.xml$/
 
-/** 页眉/页脚/脚注/尾注整份处理（部件小，不做分块）；无标记返回 null 表示不动 */
-function processStoryPart(text: string, opts: CleanupOptions, stats: CleanupStats): string | null {
+/** 页眉/页脚/脚注/尾注整份处理（部件小，不做分块）。
+ *  next 为 null 表示无标记不用动；failed 表示解析失败——该部件原样留在产物里，调用方要计数提示 */
+function processStoryPart(text: string, opts: CleanupOptions, stats: CleanupStats): { next: string | null; failed: boolean } {
   const needRev = opts.acceptRevisions && REV_MARK.test(text)
   const needCmt = opts.clearComments && CMT_MARK.test(text)
-  if (!needRev && !needCmt) return null
+  if (!needRev && !needCmt) return { next: null, failed: false }
   let doc: Document | null = null
   try {
     doc = new DOMParser().parseFromString(text, 'application/xml') as unknown as Document
   } catch {
-    return null
+    return { next: null, failed: true }
   }
-  if (doc === null || !doc.documentElement) return null
+  if (doc === null || !doc.documentElement) return { next: null, failed: true }
   const root = doc.documentElement
   if (needRev) acceptRevisionsIn(root, stats)
   if (needCmt) clearCommentsIn(root, stats)
   const body = new XMLSerializer().serializeToString(root as unknown as XmlDomNode)
-  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + body
+  return { next: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + body, failed: false }
 }
 
 export function cleanupDocx(buf: Buffer, opts: CleanupOptions): CleanupResult {
   const { zip, xml } = readDocXml(buf)
   let docXml = xml
-  const stats: CleanupStats = { revisions: 0, comments: 0, props: 0, cellMarks: 0 }
+  const stats: CleanupStats = { revisions: 0, comments: 0, props: 0, cellMarks: 0, unparsed: 0 }
 
   /* ① 正文：按顶层块处理，只重序列化含标记的块 */
   if (opts.acceptRevisions || opts.clearComments) {
@@ -204,7 +207,11 @@ export function cleanupDocx(buf: Buffer, opts: CleanupOptions): CleanupResult {
       const needCmt = opts.clearComments && CMT_MARK.test(chunk)
       if (!needRev && !needCmt) continue
       const c = chunkElement(parser, docOpen, chunk)
-      if (c === null) continue
+      if (c === null) {
+        // 解析失败的块原样留在产物里（修订/批注没清掉）——计数，调用方提示人工核对，不能静默
+        stats.unparsed++
+        continue
+      }
       if (needRev) acceptRevisionsIn(c.el, stats)
       if (needCmt) clearCommentsIn(c.el, stats)
       reps.push({ from: r.from, to: r.to, xml: serializeEl(c.el, docOpen) })
@@ -218,8 +225,9 @@ export function cleanupDocx(buf: Buffer, opts: CleanupOptions): CleanupResult {
       if (!STORY_PART.test(name)) continue
       const text = partText(zip, name)
       if (text === null) continue
-      const next = processStoryPart(text, opts, stats)
-      if (next !== null) zip.file(name, next)
+      const r = processStoryPart(text, opts, stats)
+      if (r.failed) stats.unparsed++
+      else if (r.next !== null) zip.file(name, r.next)
     }
   }
 

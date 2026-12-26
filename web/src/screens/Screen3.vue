@@ -22,7 +22,9 @@ onMounted(async () => {
     pct.value = p
     requestAnimationFrame(() => logEl.value?.scrollTo({ top: logEl.value.scrollHeight }))
   })
+  // 生成失败不能停在「正在生成文档」：回核对屏让用户改了再试（失败原因由 doGenerate 的 toast 给出）
   if (ok) phase.value = 'done'
+  else store.screen = 2
 })
 
 function back(): void {
@@ -35,9 +37,10 @@ function restart(): void {
 }
 function dl(which: 'spec' | 'rec'): void {
   const r = store.genResult!
-  // v1.3.0 双轨：≤10MB 响应带 base64 可下载；大文档无 base64，按落盘路径取用
-  if (!r.spec || !r.rec) return
-  downloadBase64(which === 'spec' ? r.spec : r.rec, which === 'spec' ? r.specName : r.recName)
+  // v1.3.0 双轨：≤10MB 响应带 base64 可下载；大文档无 base64，按落盘路径取用；记录被跳过时只有说明可下载
+  const base64 = which === 'spec' ? r.spec : r.rec
+  if (!base64) return
+  downloadBase64(base64, which === 'spec' ? r.specName : r.recName)
 }
 const specKB = computed(() => (store.genResult?.spec ? base64KB(store.genResult.spec) : ''))
 const recKB = computed(() => (store.genResult?.rec ? base64KB(store.genResult.rec) : ''))

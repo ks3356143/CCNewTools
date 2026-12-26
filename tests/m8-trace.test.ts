@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import PizZip from 'pizzip'
 import { DOMParser } from '@xmldom/xmldom'
-import { buildDocxBuffer, itemTable, DESC, METHOD } from './helpers/ooxml.ts'
+import { buildDocxBuffer, itemTable, recordTable as recordTableOf, DESC, METHOD } from './helpers/ooxml.ts'
 import { handle } from '../src/server/app.ts'
 import { renderTemplate, stripAnchorMarks } from '../src/core/render/docx.ts'
 import { applyVmergeToDocx } from '../src/core/render/vmerge.ts'
@@ -47,23 +47,8 @@ function sampleOutline(): Buffer {
   })
 }
 
-/** 合成测试记录：一张用例记录表（YL_A_B_001，2 步全通过、无问题单） */
 export function sampleRecordTable(caseId: string, caseName: string, results: string[], problem: string): { kind: 'tbl'; rows: any[][] } {
-  return {
-    kind: 'tbl',
-    rows: [
-      [{ text: '' }],
-      [{ text: '测试用例名称' }, { text: caseName }, { text: '标识' }, { text: caseId }],
-      [{ text: '追踪关系' }, { text: '软件测试依据：软件测评大纲\n测试需求分析：6.2.1.1 某测试项\n测试需求标识：XQ_A_B' }],
-      [{ text: '测试步骤' }],
-      [{ text: '序号' }, { text: '输入及操作' }, { text: '期望结果与评估标准' }, { text: '实测结果' }, { text: '通过与否' }],
-      ...results.map((r, i) => [{ text: String(i + 1) }, { text: '执行操作' + (i + 1) }, { text: '结果正确' }, { text: '' }, { text: r }]),
-      [{ text: '执行状态' }, { text: '已执行' }, { text: '测试时间' }, { text: '2026-08-18' }],
-      [{ text: '测试人员' }, { text: '张三' }, { text: '监测人员' }, { text: '李四' }],
-      [{ text: '问题单标识' }, { text: problem }],
-      [{ text: '备注' }, { text: '/' }]
-    ]
-  }
+  return recordTableOf({ caseId, caseName, traceItemId: 'XQ_A_B', chapter: '6.2.1.1', traceName: '某测试项', results, problemId: problem })
 }
 
 function sampleRecord(): Buffer {

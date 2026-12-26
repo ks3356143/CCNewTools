@@ -6,13 +6,13 @@ import Docxtemplater from 'docxtemplater'
 import { DOMParser } from '@xmldom/xmldom'
 import { zipSync, strToU8, unzipSync, strFromU8 } from 'fflate'
 import { handle } from '../src/server/app.ts'
-import { VERSION } from '../src/server/app.ts'
+import { VERSION } from '../src/server/version.ts'
 import { exeDirNotice } from '../src/server/store.ts'
 import { IssueCollector } from '../src/core/domain.ts'
 
 /** M0 冒烟：核心依赖在 Bun 下可用（实施计划 0.4） */
 
-const PKG_VERSION = VERSION // 与 app.ts 同源（根 package.json），发版无需改此断言
+const PKG_VERSION = VERSION // 与 version.ts 同源（根 package.json），发版无需改此断言
 
 const CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">

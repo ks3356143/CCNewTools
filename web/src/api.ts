@@ -30,11 +30,13 @@ export async function saveEdits(
   await post('/api/edits', { outline: outline, cases: cases, progress: progress })
 }
 
-/** 项目列表（按 updatedAt 降序）；接口异常时返回空列表 */
+/** 项目列表（按 updatedAt 降序）。接口返回失败必须抛错：调用方有把「空列表」当成「项目已删除」而清空内存态的，
+ *  返回 [] 会让一次接口异常变成误删（2026-12-26 复查） */
 export async function listProjects(): Promise<ProjectMeta[]> {
   const res = await fetch('/api/projects')
   const data = (await res.json()) as { ok: boolean; projects?: ProjectMeta[] }
-  return data.ok && Array.isArray(data.projects) ? data.projects : []
+  if (!data.ok || !Array.isArray(data.projects)) throw new Error('项目列表读取失败')
+  return data.projects
 }
 
 /** 打开项目：服务端读源副本重新解析并恢复编辑，返回结构与 /api/parse 一致 */

@@ -8,7 +8,7 @@
 import { readDocx } from '../parse/docx.ts'
 import { extractOutline } from '../parse/outline.ts'
 import { extractDocCases } from './doc2doc.ts'
-import { STATIC_TYPES } from '../report/build.ts'
+import { STATIC_TYPES } from '../domain.ts'
 import { DEFAULT_PARAMS, type IssueCollector, type ParsedOutline } from '../domain.ts'
 
 export type StatsRound = 'first' | 'regress'

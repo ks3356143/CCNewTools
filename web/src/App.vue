@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, computed, watch } from 'vue'
 import { useTheme } from 'vuetify'
-import { store, scheduleSettingsSave, showToast, openTool, goHome, restoreSession, saveSession } from './store.ts'
+import { store, scheduleSettingsSave, showToast, goHome, restoreSession, saveSession } from './store.ts'
 import { loadSettings } from './api.ts'
 import Screen0 from './screens/Screen0.vue'
 import Screen1 from './screens/Screen1.vue'

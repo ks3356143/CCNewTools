@@ -7,8 +7,8 @@ import type { CaseRow } from '../core/convert/rows.ts'
 import { loadSettings, saveSettings, type Settings } from './store.ts'
 import { listProjects, loadProject, deleteProject, sourceFileOf, sourceTypeOf } from './projects.ts'
 import { appendLog } from './log.ts'
-import { VERSION } from './app.ts'
-import type { EditProgress } from './api/shared.ts'
+import { VERSION } from './version.ts'
+import { errMsg, type EditProgress } from './api/shared.ts'
 import { apiParse, parseAndRestore, saveEdits } from './api/parse.ts'
 import { apiGenerate } from './api/generate.ts'
 import { apiTraceParse, apiTraceOpen, apiTraceGenerate } from './api/trace.ts'
@@ -116,7 +116,7 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
     }
     return Response.json({ ok: false, error: '未知接口 ' + url.pathname }, { status: 404 })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog('ERROR ' + msg)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }

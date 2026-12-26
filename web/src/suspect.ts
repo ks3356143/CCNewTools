@@ -16,3 +16,17 @@ export function stepSuspectActive(row: CaseRow, s: CaseRow['steps'][number]): bo
 export function activeSuspects(row: CaseRow): number {
   return row.steps.filter(s => stepSuspectActive(row, s)).length
 }
+
+/** 增删/移动步骤行后，已「确认无误」的步骤号跟着位置重映射（步骤号 = 位置 + 1，StepsTable 用）。
+ *  insert：在 idx 后插入一行；delete：删除 idx 行；swap：idx 与 idx+dir 互换 */
+export function remapDismissed(list: number[], op: 'insert' | 'delete' | 'swap', idx: number, dir = 0): number[] {
+  const at = idx + 1
+  const out: number[] = []
+  for (const n of list) {
+    if (op === 'insert') out.push(n > at ? n + 1 : n)
+    else if (op === 'delete') {
+      if (n !== at) out.push(n > at ? n - 1 : n)
+    } else out.push(n === at ? at + dir : n === at + dir ? at : n)
+  }
+  return out
+}

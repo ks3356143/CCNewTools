@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { store, goCase } from '../store.ts'
-import { activeSuspects } from '../suspect.ts'
+import { store } from '../store.ts'
 import TreeLevel from './TreeLevel.vue'
 import type { PathNode } from '../types.ts'
 import type { CaseRow } from '../types.ts'
@@ -30,24 +29,26 @@ watch(searchInput, v => {
 // 依赖 keyword，清空即全量重建。拆出 baseTree（只依赖 store.cases）：非搜索态直接复用
 // 其缓存结果（同一批节点对象，TreeLevel 按 key 复用不重渲染），搜索态独立建树（命中
 // 子集的 caseCount 不同，不能共享节点）。
+/** 把一个用例按大纲路径逐级挂进树（baseTree 与搜索树共用） */
+function insertCase(roots: PathNode[], c: CaseRow, i: number): void {
+  let level = roots
+  let chain = ''
+  const pathTexts = c.path.map(p => p.text)
+  for (const [d, text] of pathTexts.entries()) {
+    chain = chain + '\u0000' + text
+    let node = level.find(n => n.key === chain)
+    if (!node) {
+      node = { key: chain, name: text, children: [], cases: [], caseCount: 0 }
+      level.push(node)
+    }
+    node.caseCount++
+    if (d < pathTexts.length - 1) level = node.children
+    else node.cases.push({ row: c, idx: i })
+  }
+}
 const baseTree = computed<{ roots: PathNode[] }>(() => {
   const roots: PathNode[] = []
-  for (const [i, c] of store.cases.entries()) {
-    let level = roots
-    let chain = ''
-    const pathTexts = c.path.map(p => p.text)
-    for (const [d, text] of pathTexts.entries()) {
-      chain = chain + '\u0000' + text
-      let node = level.find(n => n.key === chain)
-      if (!node) {
-        node = { key: chain, name: text, children: [], cases: [], caseCount: 0 }
-        level.push(node)
-      }
-      node.caseCount++
-      if (d < pathTexts.length - 1) level = node.children
-      else node.cases.push({ row: c, idx: i })
-    }
-  }
+  for (const [i, c] of store.cases.entries()) insertCase(roots, c, i)
   return { roots }
 })
 const tree = computed<{ roots: PathNode[]; hits: number }>(() => {
@@ -59,20 +60,7 @@ const tree = computed<{ roots: PathNode[]; hits: number }>(() => {
     if (!(c.mingcheng + c.caseId + c.itemId).toLowerCase().includes(kw)) continue
     hits++
     if (hits > SEARCH_RENDER_LIMIT) continue
-    let level = roots
-    let chain = ''
-    const pathTexts = c.path.map(p => p.text)
-    for (const [d, text] of pathTexts.entries()) {
-      chain = chain + '\u0000' + text
-      let node = level.find(n => n.key === chain)
-      if (!node) {
-        node = { key: chain, name: text, children: [], cases: [], caseCount: 0 }
-        level.push(node)
-      }
-      node.caseCount++
-      if (d < pathTexts.length - 1) level = node.children
-      else node.cases.push({ row: c, idx: i })
-    }
+    insertCase(roots, c, i)
   }
   return { roots, hits }
 })
@@ -202,7 +190,6 @@ const totalCases = computed(() => store.cases.length)
 .found { flex: none; font-size: 10.5px; color: var(--cn-subtle); padding: 7px 12px; border-top: 1px solid var(--cn-border); }
 .found.overflow { color: var(--cn-warning); }
 .empty { padding: 18px 12px; font-size: 12px; color: var(--cn-subtle); }
-</style>
-
 .v-theme--dark .search :deep(.v-field--focused) { box-shadow: inset 0 0 0 1px var(--cn-accent), 0 0 0 3px rgba(101, 169, 244, 0.22); }
 .v-theme--dark .search :deep(.v-field) { background: var(--cn-bg); }
+</style>

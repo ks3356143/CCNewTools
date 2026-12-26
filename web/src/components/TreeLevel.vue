@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { store, goCase } from '../store.ts'
 import SuspectDot from './SuspectDot.vue'
-import type { CaseRow, PathNode } from '../types.ts'
+import type { PathNode } from '../types.ts'
 
 const props = defineProps<{ node: PathNode; openFn: (key: string) => boolean; depth: number }>()
 

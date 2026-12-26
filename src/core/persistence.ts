@@ -63,10 +63,11 @@ export function mergeRestored(fresh: CaseRow[], storedCases: StoredCase[]): Rest
     const s = q !== undefined && q.length > 0 ? q.shift() : undefined
     if (!s) return row
     used.add(s)
+    let changed = false
     const steps = row.steps.map((step, i) => {
       const saved = s.steps[i]
       if (!saved) return step
-      if (saved.action !== step.action || saved.expect !== step.expect) restoredSteps++
+      if (saved.action !== step.action || saved.expect !== step.expect) { restoredSteps++; changed = true }
       return { ...step, action: saved.action, expect: saved.expect }
     })
     // 用户在界面上手动新增的步骤（存档超出新解析数的部分）必须原样保留，
@@ -74,12 +75,13 @@ export function mergeRestored(fresh: CaseRow[], storedCases: StoredCase[]): Rest
     for (let i = row.steps.length; i < s.steps.length; i++) {
       steps.push({ no: i + 1, action: s.steps[i].action, expect: s.steps[i].expect, actual: '', result: '通过' })
       restoredSteps++
+      changed = true
     }
     if (
       s.reviewed !== row.reviewed ||
       s.excluded !== row.excluded ||
       s.dismissedSuspects.length > 0 ||
-      restoredSteps > 0
+      changed
     ) {
       restoredCases++
     }

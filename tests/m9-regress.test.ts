@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import PizZip from 'pizzip'
 import { DOMParser } from '@xmldom/xmldom'
-import { buildDocxBuffer, buildDocx, DESC, METHOD, type Cell, type DocSpec } from './helpers/ooxml.ts'
+import { buildDocxBuffer, buildDocx, recordTable as recordTableOf, DESC, METHOD, type Cell, type DocSpec } from './helpers/ooxml.ts'
 import { handle } from '../src/server/app.ts'
 import { extractOutline } from '../src/core/parse/outline.ts'
 import { extractRecordCases } from '../src/core/parse/record.ts'
@@ -66,31 +66,8 @@ function sampleOutline(): Buffer {
   return buildDocxBuffer(outlineSpec())
 }
 
-/** 用例记录表（追踪行可自定义——测试需求的标识决定兜底匹配路径；章节号/执行状态可覆盖做纠错夹具） */
-function recordTable(
-  caseId: string,
-  caseName: string,
-  traceItemId: string,
-  results: string[],
-  opts: { chapter?: string; executed?: string } = {}
-): { kind: 'tbl'; rows: Cell[][] } {
-  const chapter = opts.chapter ?? '1.1.1.1'
-  const executed = opts.executed ?? '已执行'
-  return {
-    kind: 'tbl',
-    rows: [
-      [{ text: '' }],
-      [{ text: '测试用例名称' }, { text: caseName }, { text: '标   识' }, { text: caseId }],
-      [{ text: '追踪关系' }, { text: '软件测试依据：软件测评大纲\n测试需求分析：' + chapter + ' 某测试项\n测试需求标识：' + traceItemId }],
-      [{ text: '测试步骤' }],
-      [{ text: '序号' }, { text: '输入及操作' }, { text: '期望结果与评估标准' }, { text: '实测结果' }, { text: '通过与否' }],
-      ...results.map((r, i) => [{ text: String(i + 1) }, { text: '执行操作' + (i + 1) }, { text: '结果正确' }, { text: '' }, { text: r }]),
-      [{ text: '执行状态' }, { text: executed }, { text: '测试时间' }, { text: '2026-08-18' }],
-      [{ text: '测试人员' }, { text: '张三' }, { text: '监测人员' }, { text: '李四' }],
-      [{ text: '问题单标识' }, { text: '/' }],
-      [{ text: '备注' }, { text: '/' }]
-    ]
-  }
+function recordTable(caseId: string, caseName: string, traceItemId: string, results: string[], opts: { chapter?: string; executed?: string } = {}) {
+  return recordTableOf({ caseId, caseName, traceItemId, results, chapter: opts.chapter, executed: opts.executed, traceName: '某测试项' })
 }
 
 /** 合成记录：YL_DC 无尾号（前缀匹配）YL_A_B_001 精确、YL_A_B_002 也失败、YL_ANY 走单用例兜底、YL_GHOST 匹配不上。
@@ -145,7 +122,7 @@ describe('M9 选择与数据组装', () => {
     const { outline, records } = parseFixtures()
     const draft = selectRegressCases(outline, records, PARAMS)
     const selected = draft.types.flatMap(t => t.cases.map(c => c.caseId))
-    const data = buildRegressData(outline, records, selected, PARAMS)
+    const data = buildRegressData(outline, selected, PARAMS)
     // 需求表三个测试项，五字段全为大纲原文（v2：测试项描述/测试方法/充分性要求/通过准则一并原样拷贝）
     expect(data.regItems.map(i => [i.h3, i.name, i.itemId, i.priority, i.traceRaw, i.reqDesc])).toEqual([
       ['文档审查', '文档审查', 'XQ_DC', '高', '隐含需求', '--'],
@@ -216,7 +193,7 @@ describe('M9 选择与数据组装', () => {
       const draft = selectRegressCases(outline, records, PARAMS)
       expect(draft.issues.some(i => i.code === 'REGRESS_DUP_CASEID')).toBe(true)
       const picked = draft.types.flatMap(t => t.cases).filter(c => c.matched).map(c => c.caseId)
-      const data = buildRegressData(outline, records, picked, PARAMS)
+      const data = buildRegressData(outline, picked, PARAMS)
       // 双键修复：追踪行取自第一项（甲），不是后解析的同标识项（乙）
       expect(data.regCases[0].regTypeName).toBe('甲')
       expect(data.regCases[0].reqChapter).toBe('1.1.1.1')
@@ -238,14 +215,14 @@ describe('M9 选择与数据组装', () => {
       ] }), new IssueCollector())
       const records = extractRecordCases(buildDocx({ content: [hp('测试记录', 1, 0), recordTable('YL_P2_001', '用例乙', 'XQ_P2', ['未通过'])] }), new IssueCollector())
       const draft = selectRegressCases(outline, records, PARAMS)
-      const data = buildRegressData(outline, records, draft.types.flatMap(t => t.cases).filter(c => c.matched).map(c => c.caseId), PARAMS)
+      const data = buildRegressData(outline, draft.types.flatMap(t => t.cases).filter(c => c.matched).map(c => c.caseId), PARAMS)
       expect([data.regCases[0].h3, data.regCases[0].h4, data.regCases[0].h5]).toEqual(['功能测试', '子系统A', '乙'])
     }
   })
 
   test('空勾选 → REGRESS_EMPTY 错误', () => {
     const { outline, records } = parseFixtures()
-    const data = buildRegressData(outline, records, [], PARAMS)
+    const data = buildRegressData(outline, [], PARAMS)
     expect(data.stats.cases).toBe(0)
     expect(data.issues.some(i => i.code === 'REGRESS_EMPTY')).toBe(true)
   })

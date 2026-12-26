@@ -1,19 +1,18 @@
 /**
  * 工具四 · 报告统计与需求符合性（14）：/api/report/generate。
  */
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { readDocx } from '../../core/parse/docx.ts'
 import { extractRecordCases } from '../../core/parse/record.ts'
-import { buildConfData, type DescMode, type ProofMode } from '../../core/report/build.ts'
+import { buildConfData } from '../../core/report/build.ts'
+import type { DescMode } from '../../core/report/trim.ts'
+import type { ProofMode } from '../../core/report/proof.ts'
 import { reportPost } from '../../core/report/post.ts'
 import { renderTemplate } from '../../core/render/docx.ts'
 import { IssueCollector, DEFAULT_PARAMS } from '../../core/domain.ts'
 import { sha132 } from '../../core/persistence.ts'
-import { loadProject, recordParse, recordGenerated, projectId, sourceFileOf, sourceTypeOf } from '../projects.ts'
-import { dataRoot } from '../store.ts'
+import { recordParse, recordGenerated, projectId, readProjectSource } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, fixFileName, logUploadStart } from './shared.ts'
+import { templateFile, logUploadStart, INLINE_MAX_BYTES, errMsg, readUpload, saveGenerated } from './shared.ts'
 import { resolveOutlineForRegress } from './regress.ts'
 
 /** 工具四生成（14）：大纲 + 首轮记录（项目库或现场上传）+ 回归记录（可选上传）→ 表38 需求符合性对照。
@@ -26,39 +25,33 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
   if ('err' in outline) return Response.json({ ok: false, error: outline.err }, { status: 400 })
 
   // 首轮记录：项目库 hash 或现场上传（现场上传自动建档，之后可从项目库直开）
-  const rfile = form.get('recordFile')
   const recordHash = String(form.get('recordHash') ?? '')
   let rname = ''
   let rb: Uint8Array
   let rhash = ''
   let freshUpload = false
-  if (rfile instanceof File) {
-    rname = fixFileName(rfile.name || '未命名.docx')
-    rb = new Uint8Array(await rfile.arrayBuffer())
-    appendLog(`上传抵达：${rname}，${(rb.length / 1048576).toFixed(1)}MB（首轮记录）`)
+  const rup = await readUpload(form, 'recordFile', '首轮记录')
+  if (rup !== null) {
+    rname = rup.name
+    rb = rup.bytes
     rhash = sha132(rb)
     freshUpload = true
   } else if (recordHash !== '') {
-    const p = loadProject(recordHash.slice(0, 12))
-    if (p === null || !p.meta.hasSource || sourceTypeOf(p.meta) !== 'record') {
+    const src = readProjectSource(recordHash, 'record')
+    if (src === null) {
       return Response.json({ ok: false, error: '首轮记录项目无效或没有源文件副本，请重新选择或上传' }, { status: 400 })
     }
-    rname = p.meta.name
-    rhash = p.meta.hash
-    rb = new Uint8Array(readFileSync(sourceFileOf(p.meta.id, 'record')))
+    rname = src.meta.name
+    rhash = src.meta.hash
+    rb = src.bytes
   } else {
     return Response.json({ ok: false, error: '缺少首轮测试记录（从项目库选择或上传）' }, { status: 400 })
   }
 
   // 回归记录：可选，仅现场上传（不入项目库，避免混进工具三的「最近测试记录」列表）
-  const gfile = form.get('regFile')
-  let gb: Uint8Array | null = null
-  let gname = ''
-  if (gfile instanceof File) {
-    gname = fixFileName(gfile.name || '回归测试记录.docx')
-    gb = new Uint8Array(await gfile.arrayBuffer())
-    appendLog(`上传抵达：${gname}，${(gb.length / 1048576).toFixed(1)}MB（回归记录）`)
-  }
+  const gup = await readUpload(form, 'regFile', '回归记录')
+  const gb: Uint8Array | null = gup !== null ? gup.bytes : null
+  const gname = gup !== null ? gup.name : ''
 
   try {
     const issues = new IssueCollector()
@@ -84,11 +77,7 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
       ...data.vars
     }))
     // 落盘交付沿用工具三规则：数据/生成/<大纲项目id12>/，≤10MB 附 base64 下载
-    const id12 = projectId(outline.info.hash)
-    const dir = join(dataRoot(), '生成', id12)
-    mkdirSync(dir, { recursive: true })
-    const fpath = join(dir, '软件测评报告-生成.docx')
-    writeFileSync(fpath, docBuf)
+    const saved = saveGenerated(projectId(outline.info.hash), '软件测评报告-生成.docx', docBuf)
     if (freshUpload) {
       const rstats = { items: outline.parsed.stats.items, cases: records.length, steps: records.reduce((a, r) => a + r.stepCount, 0) }
       recordParse(rname, rhash, rb, rstats, 'record', outline.info.hash)
@@ -102,17 +91,15 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
     return Response.json({
       ok: true,
       files: [{
-        name: '软件测评报告-生成.docx',
-        sizeKB: (docBuf.length / 1024).toFixed(1),
-        path: fpath,
-        ...(docBuf.length <= 10 * 1024 * 1024 ? { doc: docBuf.toString('base64') } : {})
+        ...saved,
+        ...(docBuf.length <= INLINE_MAX_BYTES ? { doc: docBuf.toString('base64') } : {})
       }],
       stats: data.stats,
       issues: [...issues.issues, ...data.issues],
       untestedDiag: data.untestedDiag
     })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog('ERROR ' + msg)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }

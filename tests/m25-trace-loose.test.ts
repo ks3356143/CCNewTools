@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test'
-import { buildDocx, itemTable, DESC, METHOD, type Cell, type DocSpec } from './helpers/ooxml.ts'
+import { buildDocx, itemTable, recordTable, DESC, METHOD, type Cell, type DocSpec } from './helpers/ooxml.ts'
 import { extractOutline } from '../src/core/parse/outline.ts'
 import { extractRecordCases } from '../src/core/parse/record.ts'
 import { convertToTemplateData } from '../src/core/convert/index.ts'
@@ -12,23 +12,7 @@ import { IssueCollector, DEFAULT_PARAMS } from '../src/core/domain.ts'
  * 既有路线（精确/去尾号/删段/测试项兜底）的用例一并回归，行为不变。
  */
 
-function recTable(caseId: string, caseName: string, traceItemId: string, traceName = ''): { kind: 'tbl'; rows: Cell[][] } {
-  return {
-    kind: 'tbl',
-    rows: [
-      [{ text: '' }],
-      [{ text: '测试用例名称' }, { text: caseName }, { text: '标   识' }, { text: caseId }],
-      [{ text: '追踪关系' }, { text: '软件测试依据：软件测评大纲\n测试需求分析：1.1.1.1' + (traceName === '' ? '' : ' ' + traceName) + '\n测试需求标识：' + traceItemId }],
-      [{ text: '测试步骤' }],
-      [{ text: '序号' }, { text: '输入及操作' }, { text: '期望结果与评估标准' }, { text: '实测结果' }, { text: '通过与否' }],
-      [{ text: '1' }, { text: '执行操作' }, { text: '结果正确' }, { text: '结果正确' }, { text: '通过' }],
-      [{ text: '执行状态' }, { text: '已执行' }, { text: '测试时间' }, { text: '2026-08-18' }],
-      [{ text: '测试人员' }, { text: '张三' }, { text: '监测人员' }, { text: '李四' }],
-      [{ text: '问题单标识' }, { text: '/' }],
-      [{ text: '备注' }, { text: '/' }]
-    ]
-  }
-}
+const recTable = (caseId: string, caseName: string, traceItemId: string, traceName = '') => recordTable({ caseId, caseName, traceItemId, traceName, actual: '结果正确' })
 
 /** 三子项测试项（指令管理）+ 单用例测试项（PLJG 速度精度） */
 const outlineSpec = (): DocSpec => ({

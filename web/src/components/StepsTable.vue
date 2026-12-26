@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { CaseRow } from '../types.ts'
-import { stepSuspectActive } from '../suspect.ts'
+import { stepSuspectActive, remapDismissed } from '../suspect.ts'
 import { store } from '../store.ts'
 
 const props = defineProps<{ row: CaseRow }>()
@@ -32,7 +32,7 @@ function onPaste(e: ClipboardEvent): void {
 
 function onBlur(e: FocusEvent, idx: number, field: 'action' | 'expect'): void {
   const el = e.target as HTMLElement
-  props.row.steps[idx][field] = el.innerText.replace(/ /g, ' ')
+  props.row.steps[idx][field] = el.innerText
   emit('changed')
 }
 
@@ -41,12 +41,14 @@ const suspectCount = computed(() => props.row.steps.reduce((n, _s, i) => n + (is
 function addRow(idx: number): void {
   const no = props.row.steps[idx].no
   props.row.steps.splice(idx + 1, 0, { no: no + 1, action: '', expect: '', actual: '', result: '通过' })
+  props.row.dismissedSuspects = remapDismissed(props.row.dismissedSuspects, 'insert', idx)
   renumber()
   emit('changed')
 }
 function delRow(idx: number): void {
   if (props.row.steps.length <= 1) return
   props.row.steps.splice(idx, 1)
+  props.row.dismissedSuspects = remapDismissed(props.row.dismissedSuspects, 'delete', idx)
   renumber()
   emit('changed')
 }
@@ -57,6 +59,7 @@ function moveRow(idx: number, dir: -1 | 1): void {
   const tmp = arr[idx]
   arr[idx] = arr[j]
   arr[j] = tmp
+  props.row.dismissedSuspects = remapDismissed(props.row.dismissedSuspects, 'swap', idx, dir)
   renumber()
   emit('changed')
 }
@@ -129,7 +132,7 @@ td.no { color: var(--cn-accent); font-weight: 650; font-size: 12px; }
 .c-act { width: 42%; }
 /* 操作列：4×32 + gap6 + 盒内边距 = 138，列宽 156（v5 评审值） */
 .c-ops { width: 156px; }
-td.editable, .edit { outline: none; cursor: text; min-height: 22px; }
+.edit { outline: none; cursor: text; min-height: 22px; }
 .edit {
   padding: 2px 6px;
   border: 1px dashed transparent;

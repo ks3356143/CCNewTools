@@ -45,4 +45,3 @@ export async function runWithProgress<T>(
   }
 }
 
-if (typeof window !== 'undefined') (window as unknown as { __progress?: unknown }).__progress = progress

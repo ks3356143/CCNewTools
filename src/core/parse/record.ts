@@ -171,7 +171,7 @@ interface HeadNode {
 }
 
 /** 栈里最靠前（最外层）的已知类型名；无命中返回空串 */
-function stackTypeName(stack: HeadNode[]): string {
+export function stackTypeName(stack: Array<{ text: string }>): string {
   for (const h of stack) {
     if (KNOWN_TYPE_NAMES.includes(h.text)) return h.text
   }

@@ -3,12 +3,12 @@ import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import PizZip from 'pizzip'
-import { buildDocx, buildDocxBuffer, DESC, METHOD, type Cell, type DocSpec } from './helpers/ooxml.ts'
+import { buildDocx, buildDocxBuffer, recordTable as recordTableOf, DESC, METHOD, type Cell, type DocSpec } from './helpers/ooxml.ts'
 import { handle } from '../src/server/app.ts'
 import { extractOutline } from '../src/core/parse/outline.ts'
 import { extractRecordCases } from '../src/core/parse/record.ts'
-import { buildConfData, STATIC_TYPES } from '../src/core/report/build.ts'
-import { DEFAULT_PARAMS, IssueCollector, type GlobalParams } from '../src/core/domain.ts'
+import { buildConfData } from '../src/core/report/build.ts'
+import { DEFAULT_PARAMS, IssueCollector, STATIC_TYPES, type GlobalParams } from '../src/core/domain.ts'
 import type { RecordCase } from '../src/core/parse/record.ts'
 
 /** M10 工具四「报告统计与需求符合性」（14）v2：用例=步骤行口径 + 静/动态分组 + 表26/33/34 + 表38 列4 用例文字 */
@@ -47,43 +47,11 @@ function outlineSpec(): DocSpec {
   }
 }
 
-/** 用例记录表（m9 同构；期望结果列写「期望文字X」供表38 列4 断言） */
-function recordTable(caseId: string, caseName: string, traceItemId: string, results: string[], expect: string, traceName = '某测试项'): { kind: 'tbl'; rows: Cell[][] } {
-  return {
-    kind: 'tbl',
-    rows: [
-      [{ text: '' }],
-      [{ text: '测试用例名称' }, { text: caseName }, { text: '标   识' }, { text: caseId }],
-      [{ text: '追踪关系' }, { text: '软件测试依据：软件测评大纲\n测试需求分析：1.1.1.1 ' + traceName + '\n测试需求标识：' + traceItemId }],
-      [{ text: '测试步骤' }],
-      [{ text: '序号' }, { text: '输入及操作' }, { text: '期望结果与评估标准' }, { text: '实测结果' }, { text: '通过与否' }],
-      ...results.map((r, i) => [{ text: String(i + 1) }, { text: '执行操作' + (i + 1) }, { text: expect }, { text: '' }, { text: r }]),
-      [{ text: '执行状态' }, { text: '已执行' }, { text: '测试时间' }, { text: '2026-08-18' }],
-      [{ text: '测试人员' }, { text: '张三' }, { text: '监测人员' }, { text: '李四' }],
-      [{ text: '问题单标识' }, { text: '/' }],
-      [{ text: '备注' }, { text: '/' }]
-    ]
-  }
-}
+const recordTable = (caseId: string, caseName: string, traceItemId: string, results: string[], expect: string, traceName = '某测试项') =>
+  recordTableOf({ caseId, caseName, traceItemId, results, expects: expect, traceName })
 
-/** 记录表变体：每步一条不同的期望（测期望去重/修整用） */
-function recordTableExpects(caseId: string, caseName: string, traceItemId: string, expects: string[]): { kind: 'tbl'; rows: Cell[][] } {
-  return {
-    kind: 'tbl',
-    rows: [
-      [{ text: '' }],
-      [{ text: '测试用例名称' }, { text: caseName }, { text: '标   识' }, { text: caseId }],
-      [{ text: '追踪关系' }, { text: '软件测试依据：软件测评大纲\n测试需求分析：1.1.1.1 某测试项\n测试需求标识：' + traceItemId }],
-      [{ text: '测试步骤' }],
-      [{ text: '序号' }, { text: '输入及操作' }, { text: '期望结果与评估标准' }, { text: '实测结果' }, { text: '通过与否' }],
-      ...expects.map((e, i) => [{ text: String(i + 1) }, { text: '执行操作' + (i + 1) }, { text: e }, { text: '' }, { text: '通过' }]),
-      [{ text: '执行状态' }, { text: '已执行' }, { text: '测试时间' }, { text: '2026-08-18' }],
-      [{ text: '测试人员' }, { text: '张三' }, { text: '监测人员' }, { text: '李四' }],
-      [{ text: '问题单标识' }, { text: '/' }],
-      [{ text: '备注' }, { text: '/' }]
-    ]
-  }
-}
+const recordTableExpects = (caseId: string, caseName: string, traceItemId: string, expects: string[]) =>
+  recordTableOf({ caseId, caseName, traceItemId, expects, results: expects.map(() => '通过'), traceName: '某测试项' })
 
 /** 首轮记录：甲通过、乙丙不通过、幽灵对不上、项丁无记录；另有「同名异标识」幽灵（项丁用例名挂在别的标识下 → 改名嫌疑） */
 function firstRecordSpec(): DocSpec {

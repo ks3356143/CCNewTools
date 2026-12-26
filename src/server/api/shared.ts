@@ -2,11 +2,13 @@
  * API 共享工具与常量（api/ 下各工具处理函数与路由 api.ts 共用）。
  * 只依赖 core 与同级服务模块，绝不反向引用 api.ts，避免循环 import。
  */
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import PizZip from 'pizzip'
-import type { LoopSpec } from '../../core/render/docx.ts'
+import type { CaseRow } from '../../core/convert/rows.ts'
+import { renderTemplate, renderTemplateBatched, stripAnchorMarks, type LoopSpec } from '../../core/render/docx.ts'
 import { appendLog } from '../log.ts'
+import { dataRoot } from '../store.ts'
 import { EMBEDDED_TEMPLATES } from '../assets.ts'
 
 export function templateFile(name: string): Buffer {
@@ -97,6 +99,55 @@ export function logUploadStart(req: Request, tag: string): void {
 }
 
 /** 小工具产物交付阈值（2026-12-24：内网实测 >60MB 文档被旧 64MB 直出上限拒绝，改沿用大文档落盘交付规则 10 §5.3）：
- *  ≤10MB 直出 base64 供浏览器下载；>10MB 落盘 数据/生成/小工具-<源文档哈希12>/，响应只回路径（浏览器不扛大 base64 JSON） */
-export const TOOLS_INLINE_MAX_MB = 10
-export const TOOLS_INLINE_MAX_BYTES = TOOLS_INLINE_MAX_MB * 1024 * 1024
+ *  ≤10MB 直出 base64 供浏览器下载；>10MB 只给落盘路径（浏览器不扛大 base64 JSON）。五个工具同一阈值 */
+export const INLINE_MAX_MB = 10
+export const INLINE_MAX_BYTES = INLINE_MAX_MB * 1024 * 1024
+
+/** 异常 → 可读消息（各处理函数 catch 里统一用） */
+export function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+/** 读上传文件：文件名过 fixFileName 兜底 + 记「上传抵达」日志；该字段不是文件 → null */
+export async function readUpload(form: FormData, field: string, tag: string): Promise<{ name: string; bytes: Uint8Array } | null> {
+  const file = form.get(field)
+  if (!(file instanceof File)) return null
+  const name = fixFileName(file.name || '未命名.docx')
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB` + (tag === '' ? '' : `（${tag}）`))
+  return { name, bytes }
+}
+
+/** 产物落盘交付（10-大文档处理 5.3）：写 数据/生成/<dirName>/<name>，返回文件信息 */
+export function saveGenerated(dirName: string, name: string, buf: Buffer): { name: string; sizeKB: string; path: string } {
+  const dir = join(dataRoot(), '生成', dirName)
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, name)
+  writeFileSync(path, buf)
+  return { name, sizeKB: (buf.length / 1024).toFixed(1), path }
+}
+
+/** 渲染一份 docx：分批（大数据量，内存与总数脱钩）或整体（成熟路径） */
+export function renderDoc(template: Buffer, data: Record<string, unknown>, loops: LoopSpec[], batched: boolean): Buffer {
+  return batched ? renderTemplateBatched(template, data, loops) : stripAnchorMarks(renderTemplate(template, data))
+}
+
+/** 测试说明的用例清单与追踪表行（工具一生成与说明↔记录转换共用） */
+export function specAuxRows(cases: CaseRow[]): {
+  caselist: Array<{ no: number; mingcheng: string; caseId: string; summary: string }>
+  traceRows: Array<{ no: number; srsChapter: string; srsDesc: string; outlineChapter: string; itemName: string; itemItemId: string; caseName: string; caseId: string }>
+} {
+  return {
+    caselist: cases.map((c, i) => ({ no: i + 1, mingcheng: c.mingcheng, caseId: c.caseId, summary: c.summary })),
+    traceRows: cases.map((c, i) => ({
+      no: i + 1,
+      srsChapter: c.srsChapter,
+      srsDesc: c.srsDesc,
+      outlineChapter: c.chapter,
+      itemName: c.itemName,
+      itemItemId: c.itemItemId,
+      caseName: c.mingcheng,
+      caseId: c.caseId
+    }))
+  }
+}

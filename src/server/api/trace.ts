@@ -1,23 +1,21 @@
 /**
  * 工具二 · 追踪文档（12）：/api/trace/parse、/api/trace/open、/api/trace/generate。
  */
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { readDocx } from '../../core/parse/docx.ts'
 import { extractRecordCases } from '../../core/parse/record.ts'
 import { extractReturnSpec, type ReturnSpecData } from '../../core/parse/returnspec.ts'
 import type { CaseRow } from '../../core/convert/rows.ts'
-import { renderTemplate, renderTemplateBatched, stripAnchorMarks } from '../../core/render/docx.ts'
 import { applyVmergeToDocx } from '../../core/render/vmerge.ts'
 import { buildTraceTable, TYPE_VARS, TRACE_TEMPLATE_NAMES, OUTLINE_VARS, OUTLINE_TASK_VARS, OUTLINE_TEMPLATE, OUTLINE_TASK_TEMPLATE, HEADS_OUTLINE, HEADS_OUTLINE_TASK, HEADS_SPEC, HEADS_REPORT, HEADS_RETURNSPEC, withSysDocName } from '../../core/trace/build.ts'
 import { reshapeTraceTemplate } from '../../core/render/tracecols.ts'
 import type { TraceRowVM, TraceTable } from '../../core/trace/table.ts'
 import { IssueCollector } from '../../core/domain.ts'
 import { sha132 } from '../../core/persistence.ts'
-import { loadSettings, dataRoot } from '../store.ts'
-import { loadProject, recordParse, recordGenerated, projectId, sourceFileOf, sourceTypeOf } from '../projects.ts'
+import { loadSettings } from '../store.ts'
+import { loadProject, recordParse, recordGenerated, projectId, sourceFileOf, sourceTypeOf, isProjectId } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, readTemplateGrid, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, TRACE_LOOPS, TRACE_MODES, type TraceMode } from './shared.ts'
+import { templateFile, readTemplateGrid, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, TRACE_LOOPS, TRACE_MODES, INLINE_MAX_BYTES, errMsg, readUpload, renderDoc, saveGenerated, type TraceMode } from './shared.ts'
 import { parseOutlineCases } from './parse.ts'
 
 /**
@@ -54,7 +52,7 @@ async function resolveAlign(
   if (outlineFile !== null) {
     const ob = new Uint8Array(await outlineFile.arrayBuffer())
     const oh = sha132(ob)
-    const n = outlineFile.name || '文档.docx'
+    const n = fixFileName(outlineFile.name || '文档.docx')
     // 自动识别：先按大纲解析（找「测试项及方法」章），失败转说明解析
     try {
       const r = parseOutlineCases(n, oh, ob)
@@ -86,14 +84,11 @@ export async function apiTraceParse(req: Request): Promise<Response> {
   if (!TRACE_MODES.includes(mode)) {
     return Response.json({ ok: false, error: '未知追踪类型 ' + mode }, { status: 400 })
   }
-  const file = form.get('file')
-  if (!(file instanceof File)) {
+  const up = await readUpload(form, 'file', '追踪[' + mode + ']')
+  if (up === null) {
     return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
   }
-  const name = fixFileName(file.name || '未命名.docx')
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  // 上传抵达日志（取证 2026-11-21）
-  appendLog(`上传抵达：${name}，${(bytes.length / 1048576).toFixed(1)}MB（追踪[${mode}]）`)
+  const { name, bytes } = up
   const hash = sha132(bytes)
   try {
     const issues = new IssueCollector()
@@ -186,7 +181,7 @@ export async function apiTraceParse(req: Request): Promise<Response> {
       primary: { name: name, hash: hash }
     })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog(`追踪解析[${mode}] ${name}（${(bytes.length / 1048576).toFixed(1)}MB）失败：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
@@ -272,7 +267,7 @@ export async function apiTraceOpen(req: Request): Promise<Response> {
       outline: aligned.info, primary: { name: p.meta.name, hash: p.meta.hash }
     })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = errMsg(e)
     appendLog('ERROR 追踪打开失败 ' + msg)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
@@ -299,6 +294,11 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
   const rows = body.rows
   if (!Array.isArray(rows) || rows.length === 0 || !Array.isArray(rows[0]?.cells)) {
     return Response.json({ ok: false, error: '没有可生成的追踪表行' }, { status: 400 })
+  }
+  // 项目 id 来自请求，先判合法再拿去拼落盘路径（2026-12-26 复查：以前能把产物写到数据目录之外）
+  const id12 = body.primary.hash ? projectId(body.primary.hash) : null
+  if (id12 !== null && !isProjectId(id12)) {
+    return Response.json({ ok: false, error: '项目标识无效' }, { status: 400 })
   }
   // 大纲表按形态分派：无任务书 / 含任务书模板（任务书块整块省略 = 用户裁定动态表头）；
   // 行数据是前端列配置投影后的形态，列序 = 行内 cells 序，按此组装渲染对象
@@ -375,10 +375,7 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
     const groupsOf: string[] = []
     const widthsOf: number[] = []
     for (const g of heads) {
-      for (const _c of g.cols) {
-        groupsOf.push(g.group)
-        void _c
-      }
+      groupsOf.push(...g.cols.map(() => g.group))
     }
     // 组行宽度 = 叶宽和；模板原叶子宽 = 模板 gridCol（生成时按比例分摊）
     const tmplGrid = readTemplateGrid(tmplName)
@@ -397,26 +394,17 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
       toWidths: widthsOf
     })
   }
-  const buf0 = rows.length > BATCH_RENDER_THRESHOLD
-    ? renderTemplateBatched(tmpl, { traceRows: data, configName }, TRACE_LOOPS)
-    : stripAnchorMarks(renderTemplate(tmpl, { traceRows: data, configName }))
+  const batched = rows.length > BATCH_RENDER_THRESHOLD
+  const buf0 = renderDoc(tmpl, { traceRows: data, configName }, TRACE_LOOPS, batched)
   // vMerge 后处理：按 span 标记对数据行做纵向合并（双层表头 = 2 行）
   const buf = applyVmergeToDocx(buf0, rows, 2)
   const elapsed = Date.now() - t0
 
   // 落盘交付（10-大文档处理 5.3 规则沿用）：写 数据/生成/<项目id12>/，≤10MB 附 base64 下载
-  const id12 = body.primary.hash ? projectId(body.primary.hash) : null
   const name = '追踪文档-生成.docx'
-  let files: Array<{ name: string; sizeKB: string; path: string }> = []
-  if (id12) {
-    const dir = join(dataRoot(), '生成', id12)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, name), buf)
-    files.push({ name: name, sizeKB: (buf.length / 1024).toFixed(1), path: join(dir, name) })
-  }
-  const batched = rows.length > BATCH_RENDER_THRESHOLD
+  const files = id12 !== null ? [saveGenerated(id12, name, buf)] : []
   const mode = batched ? `分批渲染（${Math.ceil(rows.length / 1000)} 批追踪行）` : '整体渲染'
-  appendLog(`生成追踪文档[${body.traceType}]：${body.primary.name}，${rows.length} 行，${mode} ${elapsed}ms${id12 ? '，已落盘 数据/生成/' + id12 : ''}`)
+  appendLog(`生成追踪文档[${body.traceType}]：${body.primary.name}，${rows.length} 行，${mode} ${elapsed}ms${id12 !== null ? '，已落盘 数据/生成/' + id12 : ''}`)
   if (body.primary.hash) recordGenerated(body.primary.hash)
   return Response.json({
     ok: true,
@@ -424,6 +412,6 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
     sizeKB: (buf.length / 1024).toFixed(1),
     files: files,
     // ≤10MB 保留下载双轨（习惯延续）；大文档只给落盘路径，免浏览器大内存
-    ...(buf.length <= 10 * 1024 * 1024 ? { doc: buf.toString('base64') } : {})
+    ...(buf.length <= INLINE_MAX_BYTES ? { doc: buf.toString('base64') } : {})
   })
 }

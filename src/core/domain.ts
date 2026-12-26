@@ -160,6 +160,9 @@ export interface ParsedOutline {
 /** 静态三类型名（转换层固定话术的键，解析层类型识别共用；03 转换层 STATIC_TEMPLATES 的键必须与此一致） */
 export const STATIC_TYPE_NAMES = ['文档审查', '静态分析', '代码审查']
 
+/** 静态类型集合（不进需求符合性表、不进动态统计）：报告与小工具统计共用同一份名单 */
+export const STATIC_TYPES: ReadonlySet<string> = new Set(['文档审查', '静态分析', '代码审查', '代码走查'])
+
 /**
  * 已知测试类型清单（静态三类型 + 军用软件测评常见动态类型）。
  * typeName 从路径最深层往上找第一个命中；容器名（如「XX星…配置项测试」）以「测试」结尾

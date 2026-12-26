@@ -7,7 +7,7 @@
  * 复制一份按麒麟命名交付。
  */
 import { readdirSync, statSync, copyFileSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
-import { join, relative, extname } from 'node:path'
+import { join, relative } from 'node:path'
 import { $ } from 'bun'
 
 const ROOT = import.meta.dir + '/..'
@@ -88,4 +88,3 @@ for (const t of targets) {
 copyFileSync(join(OUT, `CCNewTools_v${VER}_linux-x64`), join(OUT, `CCNewTools_v${VER}_kylin-v10`))
 console.log(`产物已输出到 ${relative(ROOT, OUT)}：`)
 for (const f of readdirSync(OUT)) console.log('  ' + f)
-void extname

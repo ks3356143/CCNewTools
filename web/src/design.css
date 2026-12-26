@@ -157,25 +157,6 @@ textarea:focus-visible,
   font-family: var(--cn-font-mono);
   font-variant-numeric: tabular-nums;
 }
-.u-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--cn-accent);
-  font-family: var(--cn-font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-.u-kicker::before,
-.u-kicker::after {
-  content: "";
-  width: 24px;
-  height: 1px;
-  background: var(--cn-accent-line);
-}
-
 /* 面板（卡片）基础：实色表面 + 稳定边框 + 轻阴影（装饰不进数据区） */
 /* 空态容器（虚线框 + 居中 + 图标/标题/说明），各屏只留内容与尺寸差异 */
 .u-empty {
@@ -191,12 +172,6 @@ textarea:focus-visible,
 .u-empty > span { font-size: 12px; line-height: 1.7; color: var(--cn-subtle); }
 .v-theme--dark .u-empty { background: #0f1e31; border-color: #507aa4; }
 
-.u-panel {
-  background: var(--cn-surface);
-  border: 1px solid var(--cn-border);
-  border-radius: var(--cn-r-3);
-  box-shadow: var(--cn-shadow-1);
-}
 .u-panel-head {
   display: flex;
   align-items: center;

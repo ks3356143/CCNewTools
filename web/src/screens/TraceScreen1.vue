@@ -3,6 +3,7 @@ import { ref, computed, useTemplateRef, onMounted, watch, nextTick } from 'vue'
 import { store, TRACE_TABS, traceNeedsOutline, setTraceType, doTraceParse, loadProjects, openTraceProject, showToast } from '../store.ts'
 import { deleteProject } from '../api.ts'
 import { dedupeByName, type ProjectMeta, type TraceType } from '../types.ts'
+import { stripDocx, fmtTime, pickedFile, droppedFile, useConfirmTimer } from '../ui.ts'
 
 // 四 tab 追踪（12-追踪文档工具 v2）：主文档上传 + report/returnSpec 的大纲配对 + 按类型过滤的最近项目
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
@@ -42,9 +43,7 @@ function pick(): void {
   if (phase.value === 'idle' || phase.value === 'done') fileInput.value?.click()
 }
 function onFile(e: Event): void {
-  const el = e.target as HTMLInputElement
-  const f = el.files?.[0]
-  el.value = '' // 同文件重选也能触发 change（v1.8.3 工具一同款坑：不复位则第二次选同名文件无反应）
+  const f = pickedFile(e)
   if (f) void startParse(f)
 }
 function onDrop(e: DragEvent): void {
@@ -55,16 +54,14 @@ function onDrop(e: DragEvent): void {
     showToast(store.traceLastError)
     return
   }
-  const f = e.dataTransfer?.files?.[0]
+  const f = droppedFile(e)
   if (f) void startParse(f)
 }
 function pickOutline(): void {
   outlineInput.value?.click()
 }
 function onOutlineFile(e: Event): void {
-  const el = e.target as HTMLInputElement
-  const f = el.files?.[0]
-  el.value = '' // 同款复位：同文件重选配对大纲也能触发
+  const f = pickedFile(e)
   if (f) {
     alignProject.value = null
     alignFileName.value = f.name
@@ -80,11 +77,10 @@ async function removeAlignOne(p: ProjectMeta): Promise<void> {
   const key = 'a:' + p.id
   if (delArmed.value !== key) {
     delArmed.value = key
-    clearTimeout(confirmTimer)
-    confirmTimer = setTimeout(() => (delArmed.value = null), 3000)
+    armConfirm()
     return
   }
-  clearTimeout(confirmTimer)
+  confirm.stop()
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
@@ -134,10 +130,6 @@ onMounted(() => {
 
 // 解析开始即清上一次的错误（新尝试 = 新状态）
 watch(phase, p => { if (p !== 'idle') store.traceLastError = null })
-// 兜底：解析成功/失败都会走 finally 复位，双保险清残留
-watch(store, s => {
-  if (s.traceParsed) store.traceLastError = null
-})
 
 // 切 tab 丢弃解析结果时，本屏的展示状态同步复位（store 已被 setTraceType 重置，
 // phase 若留在 done 态会显示上一轮文件与"生成"入口，误导用户）
@@ -152,23 +144,12 @@ watch(() => store.traceType, () => {
 
 const clearArmed = ref(false)
 const delArmed = ref<string | null>(null)
-let confirmTimer: ReturnType<typeof setTimeout> | undefined
+const confirm = useConfirmTimer(() => {
+  clearArmed.value = false
+  delArmed.value = null
+})
 function armConfirm(): void {
-  clearTimeout(confirmTimer)
-  confirmTimer = setTimeout(() => {
-    clearArmed.value = false
-    delArmed.value = null
-  }, 3000)
-}
-function stripDocx(name: string): string {
-  return name.replace(/\.docx$/i, '')
-}
-function fmtTime(iso: string): string {
-  const d = new Date(iso)
-  if (isNaN(d.getTime())) return ''
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm
+  confirm.start()
 }
 async function openOne(p: ProjectMeta): Promise<void> {
   if (phase.value === 'parsing') return
@@ -189,7 +170,7 @@ async function removeOne(p: ProjectMeta): Promise<void> {
     armConfirm()
     return
   }
-  clearTimeout(confirmTimer)
+  confirm.stop()
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
@@ -206,7 +187,7 @@ async function clearAll(): Promise<void> {
     armConfirm()
     return
   }
-  clearTimeout(confirmTimer)
+  confirm.stop()
   clearArmed.value = false
   for (const p of [...visibleProjects.value]) {
     await deleteProject(p.id).catch(() => false)
@@ -228,12 +209,8 @@ function issueCounts(): string {
 
 <template>
   <div class="amb-wrap">
-    <div class="amb" aria-hidden="true">
-      <div class="amb-b1" /><div class="amb-b2" /><div class="amb-b3" /><div class="amb-dots" />
-    </div>
     <div class="wrap">
     <div class="hero">
-      <div class="badge"><v-icon size="34">mdi-link-variant</v-icon></div>
       <h1 class="amb-title">生成追踪表</h1>
       <p>选择追踪类型，导入对应文档，自动生成追踪表，复制贴入你的文档。</p>
     </div>
@@ -404,7 +381,6 @@ function issueCounts(): string {
 
 /* ---- 页头（v2：标题左对齐，功能入口优先） ---- */
 .hero { text-align: left; margin-bottom: 14px; animation: rise var(--cn-dur-4) var(--cn-ease-out) both; }
-.badge { display: none; }
 .hero h1 { margin: 0; font-family: var(--cn-font-display); font-size: 24px; font-weight: 650; letter-spacing: -0.025em; color: var(--cn-fg); }
 .hero p { margin: 7px 0 0; color: var(--cn-muted); font-size: 12px; line-height: 1.7; }
 

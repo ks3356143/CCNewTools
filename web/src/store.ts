@@ -29,7 +29,6 @@ export const store = reactive({
   params: { ...DEFAULT_PARAMS } as GlobalParams,
   restored: { cases: 0, steps: 0, skipped: 0 },
   currentIdx: 0,
-  generating: false,
   genResult: null as { spec?: string; rec?: string; specName: string; recName: string; files?: GeneratedFile[]; recSkipped?: boolean; recNote?: string } | null,
   /** 生成完成时仍存在的疑问文案（doGenerate 算一次，完成页横幅与日志共用同一来源） */
   genWarnings: [] as string[],
@@ -117,6 +116,13 @@ if (typeof window !== 'undefined') {
  */
 export function showToast(text: string): void {
   toast.info(text, { duration: 2600 })
+}
+
+/** 请求没送达/中途断开时的统一文案（TypeError = fetch 层失败；其余取异常消息） */
+function netErr(e: unknown): string {
+  return e instanceof TypeError
+    ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1'
+    : e instanceof Error ? e.message : '无法连接本地服务'
 }
 
 // —— 刷新恢复（2026-10-22 用户反馈：核对屏 F5 后回到首页，项目与核对进度全丢）——
@@ -212,7 +218,7 @@ export async function doParse(file: File): Promise<boolean> {
     applyParseResult(res)
     return true
   } catch (e) {
-    showToast(e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务')
+    showToast(netErr(e))
     return false
   } finally {
     store.parsing = false
@@ -386,13 +392,15 @@ export async function doTraceParse(file: File, outline?: { hash?: string; file?:
   try {
     const res = await runWithProgress(() => traceParse(store.traceType, file, outline), { text: '正在解析文档…' })
     if (!res.ok) {
+      resetTraceParse() // 失败 = 没有解析结果：上一次成功的表不能留在内存里冒充本次结果
       store.traceLastError = res.error ?? '解析失败'
       showToast(store.traceLastError)
       return
     }
     applyTraceResult(res)
   } catch (e) {
-    store.traceLastError = e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务'
+    resetTraceParse()
+    store.traceLastError = netErr(e)
     showToast(store.traceLastError)
   } finally {
     store.traceParsing = false
@@ -406,6 +414,7 @@ export async function openTraceProject(id: string): Promise<boolean> {
   try {
     const res = await runWithProgress(() => traceOpen(id, store.traceType), { text: '正在打开项目…' })
     if (!res.ok) {
+      resetTraceParse()
       store.traceLastError = res.error ?? '打开失败'
       showToast(store.traceLastError)
       return false
@@ -415,7 +424,8 @@ export async function openTraceProject(id: string): Promise<boolean> {
     showToast('已打开项目')
     return true
   } catch (e) {
-    store.traceLastError = e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务'
+    resetTraceParse()
+    store.traceLastError = netErr(e)
     showToast(store.traceLastError)
     return false
   } finally {
@@ -449,7 +459,7 @@ export async function doTraceGenerate(): Promise<boolean> {
     store.traceResult = { name: r.name, sizeKB: r.sizeKB, doc: r.doc, path: r.files?.[0]?.path }
     return true
   } catch (e) {
-    showToast(e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务')
+    showToast(netErr(e))
     return false
   } finally {
     store.traceGenerating = false
@@ -464,6 +474,7 @@ export async function doRegressParse(record: { file?: File; hash?: string }, out
   try {
     const res = await runWithProgress(() => regressParse(record, outline), { text: '正在解析测试记录…' })
     if (!res.ok) {
+      clearRegressDraft() // 失败 = 没有草稿：上一次成功的草稿不能冒充本次结果
       showToast(res.error ?? '解析失败')
       return false
     }
@@ -474,7 +485,8 @@ export async function doRegressParse(record: { file?: File; hash?: string }, out
     void loadProjects()
     return true
   } catch (e) {
-    showToast(e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务')
+    clearRegressDraft()
+    showToast(netErr(e))
     return false
   } finally {
     store.regressParsing = false
@@ -509,7 +521,7 @@ export async function doRegressGenerate(selected: string[]): Promise<boolean> {
     store.regressResult = r.files.map(f => ({ name: f.name, sizeKB: f.sizeKB, path: f.path, doc: f.doc }))
     return true
   } catch (e) {
-    showToast(e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务')
+    showToast(netErr(e))
     return false
   } finally {
     store.regressGenerating = false
@@ -530,7 +542,7 @@ export async function openProjectById(id: string, opts: { silent?: boolean } = {
     if (!opts.silent) showToast('已打开项目')
     return true
   } catch (e) {
-    showToast(e instanceof TypeError ? '无法连接本地服务：请求未送达或中途断开。请确认黑色控制台窗口仍在运行；反复出现时检查浏览器代理例外是否包含 127.0.0.1' : e instanceof Error ? e.message : '无法连接本地服务')
+    showToast(netErr(e))
     return false
   } finally {
     store.parsing = false
@@ -607,7 +619,6 @@ export async function doGenerate(onLog: (lines: GenLogLine[], pct: number) => vo
     store.screen = 2
     return false
   }
-  store.generating = true
   // 按真实测试项生成日志序列（逐表展示）
   const tableNames: string[] = []
   let lastName = ''
@@ -646,7 +657,6 @@ export async function doGenerate(onLog: (lines: GenLogLine[], pct: number) => vo
   }
 
   const result = await request
-  store.generating = false
   if (genError || result === null) {
     showToast(genError || '生成失败')
     return false
@@ -680,32 +690,9 @@ export async function doGenerate(onLog: (lines: GenLogLine[], pct: number) => vo
   return true
 }
 
-export function currentCase(): CaseRow | null {
-  return store.cases[store.currentIdx] ?? null
-}
-
 export function goCase(idx: number): void {
   store.suspectFlash = null
   if (idx >= 0 && idx < store.cases.length) store.currentIdx = idx
-}
-
-export function resetAll(): void {
-  store.view = 'home'
-  store.screen = 1
-  store.parsed = false
-  store.outlineDeleted = false
-  store.cases = []
-  store.issues = []
-  store.genResult = null
-  store.genWarnings = []
-  store.suspectFlash = null
-  store.currentIdx = 0
-  store.outline = { name: '', hash: '' }
-  // 工具二状态一并复位（防御性：当前无调用方，保持与轮 10"复位补齐"约定一致）
-  store.traceScreen = 1
-  store.traceType = 'spec'
-  store.traceGenerating = false
-  resetTraceParse()
 }
 
 // 调试探针（M5 开发期使用，打包前保留无妨——本地单用户工具）

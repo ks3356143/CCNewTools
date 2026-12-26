@@ -9,7 +9,8 @@
     "dev:web": "vite",
     "build": "vite build",
     "start": "bun run build && bun src/server/index.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "acceptance": "bun scripts/acceptance.ts"
   },
   "dependencies": {
     "@mdi/font": "^7.4.47",

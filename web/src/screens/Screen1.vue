@@ -4,6 +4,7 @@ import { store, doParse, loadProjects, openProjectById, showToast, forgetProject
 import { activeSuspects } from '../suspect.ts'
 import { deleteProject } from '../api.ts'
 import type { Issue, ProjectMeta } from '../types.ts'
+import { stripDocx, fmtTime, pickedFile, droppedFile, useConfirmTimer } from '../ui.ts'
 
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 const dragging = ref(false)
@@ -21,17 +22,13 @@ function pick(): void {
   if (phase.value === 'idle') fileInput.value?.click()
 }
 function onFile(e: Event): void {
-  const el = e.target as HTMLInputElement
-  const f = el.files?.[0]
-  // value 立即复位：否则失败后再次选择同一个文件时 value 不变，change 事件不触发，
-  // 表现为"再点上传没反应、刷新后才行"（用户实测）；File 对象在清空 value 后仍有效
-  el.value = ''
+  const f = pickedFile(e)
   if (f) void startParse(f)
 }
 function onDrop(e: DragEvent): void {
   dragging.value = false
   if (phase.value !== 'idle') return
-  const f = e.dataTransfer?.files?.[0]
+  const f = droppedFile(e)
   if (f) void startParse(f)
 }
 async function startParse(f: File): Promise<void> {
@@ -67,28 +64,13 @@ onMounted(() => {
 
 const clearArmed = ref(false) // 「清空全部」待确认状态
 const delArmed = ref<string | null>(null) // 待确认删除的项目 id
-let confirmTimer: ReturnType<typeof setTimeout> | undefined
-
 /** 两段式确认共用：3 秒未再点自动还原 */
+const confirm = useConfirmTimer(() => {
+  clearArmed.value = false
+  delArmed.value = null
+})
 function armConfirm(): void {
-  clearTimeout(confirmTimer)
-  confirmTimer = setTimeout(() => {
-    clearArmed.value = false
-    delArmed.value = null
-  }, 3000)
-}
-
-/** 去掉 .docx 后缀用于展示 */
-function stripDocx(name: string): string {
-  return name.replace(/\.docx$/i, '')
-}
-/** 本地时间 "M/D HH:mm" */
-function fmtTime(iso: string): string {
-  const d = new Date(iso)
-  if (isNaN(d.getTime())) return ''
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm
+  confirm.start()
 }
 
 /** 打开项目：复用 drop 区的解析中状态；失败 toast 由 openProjectById 统一处理 */
@@ -113,7 +95,7 @@ async function removeOne(p: ProjectMeta): Promise<void> {
     armConfirm()
     return
   }
-  clearTimeout(confirmTimer)
+  confirm.stop()
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
@@ -133,7 +115,7 @@ async function clearAll(): Promise<void> {
     armConfirm()
     return
   }
-  clearTimeout(confirmTimer)
+  confirm.stop()
   clearArmed.value = false
   // 只清大纲项目：项目库同时装着工具三的记录项目，裸清 store.projects 会把它们连带删掉
   for (const p of [...outlineProjects.value]) {
@@ -164,9 +146,6 @@ function jumpTo(issue: Issue): void {
 
 <template>
   <div class="amb-wrap">
-    <div class="amb" aria-hidden="true">
-      <div class="amb-b1" /><div class="amb-b2" />
-    </div>
     <div class="wrap">
       <header class="page-head">
         <div class="head-text">

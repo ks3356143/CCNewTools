@@ -9,7 +9,7 @@ import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
 import type { ReturnSpecData } from '../parse/returnspec.ts'
 import { applyVmerge, type TraceTable, type TraceRowVM, type TraceHeadGroup } from './table.ts'
-import { segDropVariants, looseName, coreName, stripIdPrefix } from '../regress/build.ts'
+import { FAIL_RE, segDropVariants, looseName, coreName, stripIdPrefix, normId, baseId, stripTailNum, nameHit } from '../regress/build.ts'
 import type { IssueCollector } from '../domain.ts'
 
 export interface TraceBuildInput {
@@ -108,13 +108,8 @@ export const TRACE_TEMPLATE_NAMES: Record<Exclude<TraceTable['type'], 'outline'>
 export const OUTLINE_TEMPLATE = '追踪-大纲模板.docx'
 export const OUTLINE_TASK_TEMPLATE = '追踪-大纲-含任务书模板.docx'
 
-/** SRS 章节号/描述的展示值：'/'或空 → 大纲附件2 语境用 '--' */
-function srsDash(v: string): string {
-  return v === '/' || v === '' ? '--' : v
-}
-
-/** 系统规格说明章节号/名称的展示值：与 SRS 同规则（'/'或空 → '--'） */
-function sysDash(v: string): string {
+/** 章节号/名称的展示值：'/'或空 → '--'（SRS、系统规格说明、任务书同一规则） */
+function dash(v: string): string {
   return v === '/' || v === '' ? '--' : v
 }
 
@@ -145,11 +140,6 @@ function outlineItemRows(cases: CaseRow[], issues?: IssueCollector): CaseRow[] {
   return out
 }
 
-/** 任务书列展示值：空或'/' → '--'（与 SRS 同规则） */
-function tbDash(v: string): string {
-  return v === '/' || v === '' ? '--' : v
-}
-
 /**
  * 大纲追踪表（2026-10-10 改版，每测试项一行；2026-11-28 全量列超集）：
  * SRS/系统规格说明章节号/名称取追踪关系行解析值（无对应 '--'）；大纲块 = 大纲章节号+测试项名称+测试项标识+测试类型；
@@ -173,11 +163,11 @@ function buildOutlineTable(cases: CaseRow[], issues: IssueCollector, sysDocName?
   })
   const cellsList = items.map((c, i) =>
     hasTask
-      ? [String(i + 1), tbDash(c.taskBookChapter ?? '/'), tbDash(c.taskBookName ?? '/'),
-         sysDash(c.sysChapter), sysDash(c.sysName), srsDash(c.srsChapter), srsDash(c.srsDesc),
+      ? [String(i + 1), dash(c.taskBookChapter ?? '/'), dash(c.taskBookName ?? '/'),
+         dash(c.sysChapter), dash(c.sysName), dash(c.srsChapter), dash(c.srsDesc),
          c.chapter, c.itemName, c.itemItemId, c.typeName, '/']
-      : [String(i + 1), sysDash(c.sysChapter), sysDash(c.sysName),
-         srsDash(c.srsChapter), srsDash(c.srsDesc), c.chapter, c.itemName, c.itemItemId, c.typeName, '/']
+      : [String(i + 1), dash(c.sysChapter), dash(c.sysName),
+         dash(c.srsChapter), dash(c.srsDesc), c.chapter, c.itemName, c.itemItemId, c.typeName, '/']
   )
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   return {
@@ -205,11 +195,6 @@ function buildSpecTable(cases: CaseRow[], sysDocName?: string): TraceTable {
   return { type: 'spec', heads: withSysDocName(HEADS_SPEC, sysDocName), rows: rows, vars: TYPE_VARS.spec }
 }
 
-/** 用例标识的对比基形：去尾部序号（YL_DC_001 → YL_DC）——记录/回归说明多用老工具的无序号写法 */
-function baseOf(caseId: string): string {
-  return caseId.replace(/_\d+$/, '')
-}
-
 /** 对齐源条目：按用例标识取"对齐文档侧"的信息（大纲源全有、说明源 SRS/系统规格说明空） */
 interface AlignEntry {
   /** 源用例标识（落位提示消息用） */
@@ -227,15 +212,6 @@ interface AlignEntry {
   /** 用例级标识（大纲用例标题（XQ_IO_RWGL_IO01）派生硬键用；说明源没有 → ''） */
   itemId: string
 }
-
-/** 标识键归一：剥零宽字符、去全部空白、全角转半角、连字符转下划线、字母转大写
- *  （2026-12-17：手打标识的大小写/空格手滑不再对不上；matchRow 的 normId 同口径） */
-const normKey = (s: string): string =>
-  s.replace(/[\u200b-\u200d\u2060]/g, '')
-    .replace(/\s+/g, '')
-    .replace(/[\uff21-\uff3a\uff41-\uff5a\uff10-\uff19\uff3f]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
-    .replace(/-/g, '_')
-    .toUpperCase()
 
 /** 说明（ReturnSpecData）→ 对齐索引：大纲侧信息取用例表追踪关系行，SRS/系统规格说明里没有 → 留空 */
 function alignIndexOfSpec(rs: ReturnSpecData): AlignIdx {
@@ -258,11 +234,11 @@ function alignIndexOfSpec(rs: ReturnSpecData): AlignIdx {
       caseName: c.caseName,
       itemId: ''
     }
-    const id = normKey(c.caseId)
+    const id = normId(c.caseId)
     ;(exact.get(id) ?? exact.set(id, []).get(id)!).push(entry)
-    const b = baseOf(id)
+    const b = baseId(id)
     ;(base.get(b) ?? base.set(b, []).get(b)!).push(entry)
-    const iid = normKey(c.traceItemId)
+    const iid = normId(c.traceItemId)
     if (iid !== '') (byItemId.get(iid) ?? byItemId.set(iid, []).get(iid)!).push(entry)
     if (c.traceItemName !== '') (byItemName.get(c.traceItemName) ?? byItemName.set(c.traceItemName, []).get(c.traceItemName)!).push(entry)
   }
@@ -305,23 +281,15 @@ function rowsToAlign(cases: CaseRow[]): AlignIdx {
       caseName: c.mingcheng,
       itemId: c.itemId
     }
-    const id = normKey(c.caseId)
+    const id = normId(c.caseId)
     ;(exact.get(id) ?? exact.set(id, []).get(id)!).push(entry)
-    const b = baseOf(id)
+    const b = baseId(id)
     ;(base.get(b) ?? base.set(b, []).get(b)!).push(entry)
-    const iid = normKey(c.itemItemId)
+    const iid = normId(c.itemItemId)
     if (iid !== '') (byItemId.get(iid) ?? byItemId.set(iid, []).get(iid)!).push(entry)
     if (c.itemName !== '') (byItemName.get(c.itemName) ?? byItemName.set(c.itemName, []).get(c.itemName)!).push(entry)
   }
   return { exact: exact, base: base, byItemId: byItemId, byItemName: byItemName, cursor: new Map(), dups: new Set(), overflow: [] }
-}
-
-/** 记录用例名剥尾部序号（同事口径：一个子项可写多张用例表，「…功能测试1」～「…测试14」同指一个大纲用例）。
- *  前一字符须是汉字，防误剥 IPv6/MD5 之类以数字结尾的专名。 */
-const stripTailNum = (n: string): string => {
-  const s = n.replace(/\s+/g, '')
-  const m = /^(.*[一-鿿])\d{1,3}$/.exec(s)
-  return m !== null ? m[1] : s
 }
 
 /** 对齐取值路由：direct/seg = 精确与删段强证据（硬键/单候选/用例名/同段码收窄）；segName = 剥尾部序号的用例名；
@@ -336,13 +304,13 @@ export type AlignRoute = 'direct' | 'seg' | 'segName' | 'segOrd' | 'itemSingle' 
  *  或名称定位唯一大纲测试项，项内按 单例 → 名称 → 剥序号名 → 子项号序数 落位。 */
 function alignById(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }, id: string): { entry: AlignEntry; via: AlignRoute } | undefined {
   const exactHit = idx.exact.get(id)
-  const direct = exactHit ?? idx.base.get(baseOf(id))
+  const direct = exactHit ?? idx.base.get(baseId(id))
   if (direct !== undefined && direct.length > 0) {
     // 单候选：行为不变
     if (direct.length === 1) return { entry: direct[0], via: 'direct' }
     // 多候选 = 配对文档里标识重复（测试项标识写重，用例标识随之重复）→ 按出现顺序逐个配对，
     // 候选用完的行留空 + 告警（不猜，避免把需求列记到别的测试项头上）
-    const key = exactHit !== undefined ? 'e:' + id : 'b:' + baseOf(id)
+    const key = exactHit !== undefined ? 'e:' + id : 'b:' + baseId(id)
     idx.dups.add(rec.caseId)
     const n = idx.cursor.get(key) ?? 0
     if (n < direct.length) {
@@ -352,7 +320,7 @@ function alignById(idx: AlignIdx, rec: { caseId: string; caseName: string; trace
     idx.overflow.push(rec.caseId)
     return undefined
   }
-  const b = baseOf(id)
+  const b = baseId(id)
   const cands: AlignEntry[] = []
   let bases = 0
   let droppedSeg = ''
@@ -375,7 +343,7 @@ function alignById(idx: AlignIdx, rec: { caseId: string; caseName: string; trace
     }
     if (!segAbort) {
       if (pool.length === 1) return { entry: pool[0], via: 'seg' }
-      const hard = pool.filter(e => 'YL_' + normKey(e.itemId).replace(/^XQ_/, '') === b)
+      const hard = pool.filter(e => 'YL_' + normId(e.itemId).replace(/^XQ_/, '') === b)
       if (hard.length === 1) return { entry: hard[0], via: 'seg' }
       const byName = pool.filter(e => e.caseName.replace(/\s+/g, '') === rec.caseName.replace(/\s+/g, ''))
       if (byName.length === 1) return { entry: byName[0], via: 'seg' }
@@ -397,14 +365,14 @@ function alignById(idx: AlignIdx, rec: { caseId: string; caseName: string; trace
  *  候选用完（标识重复）时保持原样不重试。 */
 function alignGetEx(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }): { entry: AlignEntry; via: AlignRoute } | undefined {
   const overflowBefore = idx.overflow.length
-  const first = alignById(idx, rec, normKey(rec.caseId))
+  const first = alignById(idx, rec, normId(rec.caseId))
   if (first !== undefined || idx.overflow.length > overflowBefore) return first
-  const start = normKey(rec.caseId.split(/[~～〜]/)[0])
-  if (start !== normKey(rec.caseId)) {
+  const start = normId(rec.caseId.split(/[~～〜]/)[0])
+  if (start !== normId(rec.caseId)) {
     const second = alignById(idx, rec, start)
     if (second !== undefined || idx.overflow.length > overflowBefore) return second
   }
-  return alignLoose(idx, rec, baseOf(start))
+  return alignLoose(idx, rec, baseId(start))
 }
 
 /** 兜底匹配（与报告工具 matchRow 的兜底四层同口径）：既有路线全落空才走，每条都要求唯一命中，歧义不猜——
@@ -414,20 +382,20 @@ function alignLoose(idx: AlignIdx, rec: { caseId: string; caseName: string; trac
   const ln = looseName(rec.caseName)
   const idKey = b !== '' ? stripIdPrefix(b) : ''
   if (idKey !== '') {
-    const hard = all.filter(e => e.itemId !== '' && stripIdPrefix(normKey(e.itemId)) === idKey)
+    const hard = all.filter(e => e.itemId !== '' && stripIdPrefix(normId(e.itemId)) === idKey)
     if (hard.length === 1) return { entry: hard[0], via: 'looseId' }
-    const sameBase = all.filter(e => stripIdPrefix(baseOf(normKey(e.caseId))) === idKey)
+    const sameBase = all.filter(e => stripIdPrefix(baseId(normId(e.caseId))) === idKey)
     if (sameBase.length > 0) {
       const byName = ln === '' ? [] : sameBase.filter(e => looseName(e.caseName) === ln)
       if (byName.length === 1) return { entry: byName[0], via: 'looseId' }
       if (sameBase.length === 1) return { entry: sameBase[0], via: 'looseId' }
     }
   }
-  const tid = normKey(rec.traceItemId ?? '')
+  const tid = normId(rec.traceItemId ?? '')
   if (tid !== '') {
-    const hard = all.filter(e => e.itemId !== '' && normKey(e.itemId) === tid)
+    const hard = all.filter(e => e.itemId !== '' && normId(e.itemId) === tid)
     if (hard.length === 1) return { entry: hard[0], via: 'looseTrace' }
-    const itemRows = all.filter(e => tid.startsWith(normKey(e.itemItemId) + '_'))
+    const itemRows = all.filter(e => tid.startsWith(normId(e.itemItemId) + '_'))
     if (itemRows.length > 0 && new Set(itemRows.map(e => e.itemItemId + '\u0000' + e.chapter)).size === 1) {
       const byName = ln === '' ? [] : itemRows.filter(e => looseName(e.caseName) === ln)
       if (byName.length === 1) return { entry: byName[0], via: 'looseTrace' }
@@ -454,20 +422,15 @@ function alignLoose(idx: AlignIdx, rec: { caseId: string; caseName: string; trac
  *  项内四层落位（单例 → 名称 → 剥序号名 → 序数）。 */
 function alignItemFallback(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }, b: string): { entry: AlignEntry; via: AlignRoute } | undefined {
   let use: AlignEntry[] | undefined
-  if (rec.traceItemId !== undefined && rec.traceItemId !== '') use = idx.byItemId.get(normKey(rec.traceItemId))
+  if (rec.traceItemId !== undefined && rec.traceItemId !== '') use = idx.byItemId.get(normId(rec.traceItemId))
   if (use === undefined && rec.traceItemName !== undefined && rec.traceItemName !== '') {
     const es = idx.byItemName.get(rec.traceItemName)
     if (es !== undefined && new Set(es.map(e => e.itemItemId + '\u0000' + e.chapter)).size === 1) {
       use = es
     } else {
-      const hit = (x: string, y: string): boolean => {
-        const a = x.replace(/\s+/g, '')
-        const c = y.replace(/\s+/g, '')
-        return a.length >= 3 && c.length >= 3 && (a.includes(c) || c.includes(a))
-      }
       const inAll: AlignEntry[] = []
       for (const es2 of idx.byItemName.values()) {
-        if (es2.length > 0 && hit(es2[0].itemName, rec.traceItemName)) inAll.push(...es2)
+        if (es2.length > 0 && nameHit(es2[0].itemName, rec.traceItemName)) inAll.push(...es2)
       }
       if (inAll.length > 0 && new Set(inAll.map(e => e.itemItemId + '\u0000' + e.chapter)).size === 1) use = inAll
     }
@@ -480,7 +443,7 @@ function alignItemFallback(idx: AlignIdx, rec: { caseId: string; caseName: strin
   if (st.length === 1) return { entry: st[0], via: 'itemStrip' }
   // 候选跨测试项（测试项标识写重）→ 按出现顺序配对；候选用完留空 + 告警（2026-12-17）
   if (new Set(use.map(e => e.itemItemId + '\u0000' + e.chapter)).size > 1) {
-    const key = 'i:' + normKey(rec.traceItemId ?? '') + '\u0000' + (rec.traceItemName ?? '')
+    const key = 'i:' + normId(rec.traceItemId ?? '') + '\u0000' + (rec.traceItemName ?? '')
     idx.dups.add(rec.caseId)
     const n = idx.cursor.get(key) ?? 0
     if (n < use.length) {
@@ -498,7 +461,9 @@ function alignItemFallback(idx: AlignIdx, rec: { caseId: string; caseName: strin
 /** 报告追踪表的执行结果自动推导：全步骤通过、已执行、无问题单 → "通过"，否则留空人工判断 */
 function deriveResult(rec: RecordCase): string {
   if (rec.executed.includes('未执行')) return ''
-  if (rec.stepResults.some(r => r === '未通过')) return ''
+  // 无判定（全空）不能算通过；「不通过 / 未通过」都算不通过（与回归、报告同一判定口径）
+  if (rec.stepResults.length === 0 || rec.stepResults.every(r => r.trim() === '')) return ''
+  if (rec.stepResults.some(r => FAIL_RE.test(r))) return ''
   if (rec.problemId !== '/' && rec.problemId !== '') return ''
   return '通过'
 }
@@ -649,8 +614,8 @@ function buildReturnSpecTable(rs: ReturnSpecData, outlineCases: CaseRow[], issue
     let sysName = c ? c.sysName : '/'
     cellsList.push([
       String(cellsList.length + 1),
-      sysDash(sysChapter),
-      sysDash(sysName),
+      dash(sysChapter),
+      dash(sysName),
       srsChapter,
       srsDesc,
       c ? c.chapter : '',

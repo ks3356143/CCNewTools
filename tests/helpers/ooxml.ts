@@ -130,3 +130,46 @@ export function itemTable(name: string, itemId: string, extraRows: Cell[][]): Ce
 export const DESC = '测试项描述'
 export const METHOD = '测试方法'
 export const CRITERIA = '通过准则'
+
+/** 用例记录表构造参数（工具二/三/四的测试共用同一张表形状） */
+export interface RecordTableOpts {
+  caseId: string
+  caseName: string
+  /** 追踪行「测试需求标识」 */
+  traceItemId: string
+  /** 追踪行「测试需求分析」的章节号（默认 1.1.1.1） */
+  chapter?: string
+  /** 追踪行「测试需求分析」的测试项名；不给则只写章节号 */
+  traceName?: string
+  /** 各步「通过与否」判定（默认一步「通过」） */
+  results?: string[]
+  /** 各步「期望结果与评估标准」：一个字符串（各步相同）或逐条数组（默认「结果正确」） */
+  expects?: string | string[]
+  /** 各步「实测结果」（默认空） */
+  actual?: string
+  /** 执行状态（默认「已执行」） */
+  executed?: string
+  /** 问题单标识（默认「/」） */
+  problemId?: string
+}
+
+/** 合成一张用例记录表：名称 + 标识 + 追踪行 + 步骤行 + 执行信息（标签匹配去空白，「标   识」与「标识」等价） */
+export function recordTable(o: RecordTableOpts): { kind: 'tbl'; rows: Cell[][] } {
+  const results = o.results ?? ['通过']
+  const expectOf = (i: number): string => typeof o.expects === 'string' || o.expects === undefined ? (o.expects ?? '结果正确') : (o.expects[i] ?? '')
+  return {
+    kind: 'tbl',
+    rows: [
+      [{ text: '' }],
+      [{ text: '测试用例名称' }, { text: o.caseName }, { text: '标   识' }, { text: o.caseId }],
+      [{ text: '追踪关系' }, { text: '软件测试依据：软件测评大纲\n测试需求分析：' + (o.chapter ?? '1.1.1.1') + (o.traceName === undefined || o.traceName === '' ? '' : ' ' + o.traceName) + '\n测试需求标识：' + o.traceItemId }],
+      [{ text: '测试步骤' }],
+      [{ text: '序号' }, { text: '输入及操作' }, { text: '期望结果与评估标准' }, { text: '实测结果' }, { text: '通过与否' }],
+      ...results.map((r, i) => [{ text: String(i + 1) }, { text: '执行操作' + (i + 1) }, { text: expectOf(i) }, { text: o.actual ?? '' }, { text: r }]),
+      [{ text: '执行状态' }, { text: o.executed ?? '已执行' }, { text: '测试时间' }, { text: '2026-08-18' }],
+      [{ text: '测试人员' }, { text: '张三' }, { text: '监测人员' }, { text: '李四' }],
+      [{ text: '问题单标识' }, { text: o.problemId ?? '/' }],
+      [{ text: '备注' }, { text: '/' }]
+    ]
+  }
+}
