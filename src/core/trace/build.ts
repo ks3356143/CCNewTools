@@ -9,7 +9,7 @@ import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
 import type { ReturnSpecData } from '../parse/returnspec.ts'
 import { applyVmerge, type TraceTable, type TraceRowVM, type TraceHeadGroup } from './table.ts'
-import { segDropVariants } from '../regress/build.ts'
+import { segDropVariants, looseName, coreName, stripIdPrefix } from '../regress/build.ts'
 import type { IssueCollector } from '../domain.ts'
 
 export interface TraceBuildInput {
@@ -325,8 +325,8 @@ const stripTailNum = (n: string): string => {
 }
 
 /** 对齐取值路由：direct/seg = 精确与删段强证据（硬键/单候选/用例名/同段码收窄）；segName = 剥尾部序号的用例名；
- *  segOrd = 子项号序数（猜测性）；item* = 记录追踪行测试项兜底（类型码不同等形态）。调用方按路由聚合提示。 */
-export type AlignRoute = 'direct' | 'seg' | 'segName' | 'segOrd' | 'itemSingle' | 'itemName' | 'itemStrip' | 'itemOrd'
+ *  segOrd = 子项号序数（猜测性）；item* = 记录追踪行测试项兜底（类型码不同等形态）；loose* = 兜底匹配（2026-12-26）。调用方按路由聚合提示。 */
+export type AlignRoute = 'direct' | 'seg' | 'segName' | 'segOrd' | 'itemSingle' | 'itemName' | 'itemStrip' | 'itemOrd' | 'looseId' | 'looseTrace' | 'looseName' | 'looseCore'
 
 /** 对齐取值：精确 → 去尾号 → 删一段子项号（2026-11-27 同事形态 YL_IO_RWGL_IO01_001 ↔ 大纲 YL_IO_RWGL_001）。
  *  删段候选必须全落同一个大纲基形（跨多个基形 = 歧义不猜）；落位优先级与 matchRow 同款：
@@ -334,8 +334,7 @@ export type AlignRoute = 'direct' | 'seg' | 'segName' | 'segOrd' | 'itemSingle' 
  *  同一子项多张用例表尾号不限 001）。seg 候选跨测试项撞码时按记录追踪行的测试项名称收窄到唯一项。
  *  caseId 路线全断（记录类型码与大纲不同：YL_DC3_001 ↔ YL_DC_001）→ 测试项级兜底：记录追踪行的测试项标识
  *  或名称定位唯一大纲测试项，项内按 单例 → 名称 → 剥序号名 → 子项号序数 落位。 */
-function alignGetEx(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }): { entry: AlignEntry; via: AlignRoute } | undefined {
-  const id = normKey(rec.caseId)
+function alignById(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }, id: string): { entry: AlignEntry; via: AlignRoute } | undefined {
   const exactHit = idx.exact.get(id)
   const direct = exactHit ?? idx.base.get(baseOf(id))
   if (direct !== undefined && direct.length > 0) {
@@ -391,6 +390,63 @@ function alignGetEx(idx: AlignIdx, rec: { caseId: string; caseName: string; trac
     }
   }
   return alignItemFallback(idx, rec, b)
+}
+
+/** 对齐入口（2026-12-26）：先按记录标识原样走既有路线（alignById，一字未改）；全部落空后才追加——
+ *  ① 标识是「起~止」范围写法时，用起头的标识再走一遍既有路线；② 仍落空则走兜底匹配（alignLoose）。
+ *  候选用完（标识重复）时保持原样不重试。 */
+function alignGetEx(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }): { entry: AlignEntry; via: AlignRoute } | undefined {
+  const overflowBefore = idx.overflow.length
+  const first = alignById(idx, rec, normKey(rec.caseId))
+  if (first !== undefined || idx.overflow.length > overflowBefore) return first
+  const start = normKey(rec.caseId.split(/[~～〜]/)[0])
+  if (start !== normKey(rec.caseId)) {
+    const second = alignById(idx, rec, start)
+    if (second !== undefined || idx.overflow.length > overflowBefore) return second
+  }
+  return alignLoose(idx, rec, baseOf(start))
+}
+
+/** 兜底匹配（与报告工具 matchRow 的兜底四层同口径）：既有路线全落空才走，每条都要求唯一命中，歧义不猜——
+ *  ① 标识前缀不同（记录用 XQ_ 开头）；② 追踪项标识是子项级；③ 全大纲用例名唯一相等；④ 核心名唯一相等或互含。 */
+function alignLoose(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }, b: string): { entry: AlignEntry; via: AlignRoute } | undefined {
+  const all = [...new Set([...idx.base.values()].flat())]
+  const ln = looseName(rec.caseName)
+  const idKey = b !== '' ? stripIdPrefix(b) : ''
+  if (idKey !== '') {
+    const hard = all.filter(e => e.itemId !== '' && stripIdPrefix(normKey(e.itemId)) === idKey)
+    if (hard.length === 1) return { entry: hard[0], via: 'looseId' }
+    const sameBase = all.filter(e => stripIdPrefix(baseOf(normKey(e.caseId))) === idKey)
+    if (sameBase.length > 0) {
+      const byName = ln === '' ? [] : sameBase.filter(e => looseName(e.caseName) === ln)
+      if (byName.length === 1) return { entry: byName[0], via: 'looseId' }
+      if (sameBase.length === 1) return { entry: sameBase[0], via: 'looseId' }
+    }
+  }
+  const tid = normKey(rec.traceItemId ?? '')
+  if (tid !== '') {
+    const hard = all.filter(e => e.itemId !== '' && normKey(e.itemId) === tid)
+    if (hard.length === 1) return { entry: hard[0], via: 'looseTrace' }
+    const itemRows = all.filter(e => tid.startsWith(normKey(e.itemItemId) + '_'))
+    if (itemRows.length > 0 && new Set(itemRows.map(e => e.itemItemId + '\u0000' + e.chapter)).size === 1) {
+      const byName = ln === '' ? [] : itemRows.filter(e => looseName(e.caseName) === ln)
+      if (byName.length === 1) return { entry: byName[0], via: 'looseTrace' }
+      if (itemRows.length === 1) return { entry: itemRows[0], via: 'looseTrace' }
+    }
+  }
+  if (ln.length >= 4) {
+    const eq = all.filter(e => looseName(e.caseName) === ln)
+    if (eq.length === 1) return { entry: eq[0], via: 'looseName' }
+    const cn = coreName(rec.caseName)
+    if (cn.length >= 4) {
+      const hit = all.filter(e => {
+        const c = coreName(e.caseName)
+        return c.length >= 4 && (c === cn || c.includes(cn) || cn.includes(c))
+      })
+      if (hit.length === 1) return { entry: hit[0], via: 'looseCore' }
+    }
+  }
+  return undefined
 }
 
 /** 测试项级兜底（caseId 路线全断，含 seg 收窄失败跳入）：追踪行测试项标识精确 → 测试项名称
@@ -465,6 +521,7 @@ function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueC
   const segNameN: string[] = []
   const segOrdN: string[] = []
   const itemN: string[] = []
+  const looseN: string[] = []
   for (const rec of records) {
     const overflowBefore = align.overflow.length
     const c = rec.caseId === '' ? undefined : alignGetEx(align, rec)
@@ -480,6 +537,7 @@ function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueC
       if (c.via === 'seg') segN.push('「' + rec.caseId + '」→ 测试项「' + c.entry.itemName + '」')
       else if (c.via === 'segName') segNameN.push('「' + rec.caseName + '」（' + rec.caseId + '）')
       else if (c.via === 'segOrd') segOrdN.push('「' + rec.caseId + '」→ ' + c.entry.caseId + '（测试项「' + c.entry.itemName + '」）')
+      else if (c.via.startsWith('loose')) looseN.push('「' + rec.caseId + '」（' + rec.caseName + '）→ ' + c.entry.caseId + '（测试项「' + c.entry.itemName + '」）')
       else if (c.via !== 'direct') itemN.push('「' + rec.caseId + '」→ 测试项「' + c.entry.itemName + '」（' + c.entry.caseId + '）')
     }
     cellsList.push([
@@ -523,6 +581,9 @@ function buildReportTable(records: RecordCase[], align: AlignIdx, issues: IssueC
   }
   if (itemN.length > 0) {
     issues.info('TRACE_MATCH_BY_ITEM', itemN.length + ' 个用例标识的类型码与配对文档不同（如「' + itemN[0] + '），已按记录追踪行的测试项名称自动对应，请抽查', '用例标识')
+  }
+  if (looseN.length > 0) {
+    issues.info('TRACE_MATCH_LOOSE', looseN.length + ' 个用例的标识与配对文档对不上，已按兜底规则对应（如「' + looseN[0] + '），请人工核对', '用例标识')
   }
   const rows: TraceRowVM[] = cellsList.map(cells => ({ cells: cells, span: cells.map(() => 1) }))
   applyVmerge(rows, MERGE_COLS.report)

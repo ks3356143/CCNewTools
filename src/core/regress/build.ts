@@ -62,11 +62,11 @@ const normId = (s: string): string =>
     .replace(/-/g, '_')
     .toUpperCase()
 /** 用例名宽松归一：去空白、零宽与标点（括号/顿号/逗号/句号/连接号…），名称比对统一走它 */
-const looseName = (s: string): string => normText(s).replace(/[()（）【】[\]、，,。.：:；;·\-—_'"“”‘’]/g, '')
+export const looseName = (s: string): string => normText(s).replace(/[()（）【】[\]、，,。.：:；;·\-—_'"“”‘’]/g, '')
 /** 核心名：宽松归一后剥尾部序号与「测试/功能/性能/验证」这类通用词（大纲写「…性能测试」、记录写「…测试」也能对上） */
-const coreName = (s: string): string => stripTailNum(looseName(s)).replace(/测试|功能|性能|验证/g, '')
+export const coreName = (s: string): string => stripTailNum(looseName(s)).replace(/测试|功能|性能|验证/g, '')
 /** 标识去前缀：YL_/XQ_ 视作同一种（记录偶尔直接写需求标识） */
-const stripIdPrefix = (id: string): string => id.replace(/^(?:YL|XQ)_/, '')
+export const stripIdPrefix = (id: string): string => id.replace(/^(?:YL|XQ)_/, '')
 
 /** 匹配结果：kind 标命中路径（无尾号/单用例兜底是猜测性匹配，歧义时必须提示）；
  *  byName = 撞号消歧时用例名是否硬命中（false 且 baseCount>1 → 回退首个，调用方应告警请人工核对）；

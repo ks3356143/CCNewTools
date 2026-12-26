@@ -15,7 +15,7 @@ import { IssueCollector } from '../domain.ts'
 import { convertToTemplateData } from '../convert/index.ts'
 import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
-import { FAIL_RE, matchRow, newMatchCursor, segDropVariants } from '../regress/build.ts'
+import { FAIL_RE, matchRow, newMatchCursor, rowKeyOf, segDropVariants } from '../regress/build.ts'
 
 /** 用户定义的静态测试类型（2026-11-22 拍板），其余全部按动态测试统计 */
 export const STATIC_TYPES = new Set(['文档审查', '静态分析', '代码审查', '代码走查'])
@@ -160,6 +160,8 @@ function aggregate(
     return a.length >= 3 && b.length >= 3 && (a.includes(b) || b.includes(a))
   }
   let recIdx = -1
+  /** 按用例名重定位的记录表：同一「原行 → 目标行」合并成一条提示（2026-12-26 内网实测：同一现象逐表刷屏） */
+  const relocByCase = new Map<string, { from: CaseRow; to: CaseRow; ids: string[] }>()
   for (const rec of records) {
     recIdx++
     const overflowBefore = cursor.overflow.length
@@ -179,9 +181,10 @@ function aggregate(
         r.itemItemId === row.itemItemId && r.chapter === row.chapter &&
         r.mingcheng.replace(/\s+/g, '') === rec.caseName.replace(/\s+/g, ''))
       if (byName.length === 1 && byName[0] !== row) {
-        issues.info('REPORT_MATCH_BY_CASE_NAME',
-          '记录表 ' + rec.caseId + '（' + rec.caseName + '）的标识指向子项「' + row.mingcheng + '」但用例名对不上，已按用例名重定位到「' +
-          byName[0].mingcheng + '」（' + byName[0].caseId + '）——大纲可能改版改号，请人工核对', rec.caseName)
+        const k = rowKeyOf(row) + '>' + rowKeyOf(byName[0])
+        const g = relocByCase.get(k)
+        if (g === undefined) relocByCase.set(k, { from: row, to: byName[0], ids: [rec.caseId] })
+        else g.ids.push(rec.caseId)
         row = byName[0]
         relocated = true
       }
@@ -264,6 +267,12 @@ function aggregate(
         for (const e of expects) if (!prev.expects.includes(e)) prev.expects.push(e)
       }
     }
+  }
+  for (const g of relocByCase.values()) {
+    const list = g.ids.length > 3 ? g.ids.slice(0, 3).join('、') + ' 等 ' + g.ids.length + ' 张' : g.ids.join('、')
+    issues.info('REPORT_MATCH_BY_CASE_NAME',
+      '记录表 ' + list + '（用例名「' + g.to.mingcheng + '」）的标识指向子项「' + g.from.mingcheng + '」但用例名对不上，已按用例名重定位到「' +
+      g.to.mingcheng + '」（' + g.to.caseId + '）——大纲可能改版改号，请人工核对', g.to.mingcheng)
   }
   if (cursor.dups.size > 0) {
     issues.warning(
@@ -1297,7 +1306,9 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     const maxLen = Math.max(...changedDescs.map(d => d.len))
     const text = descMode === 'smart'
       ? changedDescs.length + ' 个测试项的需求描述已按「智能精简」提取关键内容、省略处理流程等部分（原文最长 ' + maxLen + ' 字），表38 对应行已附省略标记；如需全文可在页面「需求描述较长时」切换后重新生成'
-      : changedDescs.length + ' 个测试项的需求描述较长，已按约 400 字截断（原文最长 ' + maxLen + ' 字）；可切换「智能精简」或「全文保留」后重新生成'
+      : descMode === 'brief'
+        ? changedDescs.length + ' 个测试项的需求描述已按「关键精简」只保留需求关键句（每项约 120 字以内，原文最长 ' + maxLen + ' 字），表38 对应行已附省略标记；如需更完整可切换「智能精简」或「全文保留」后重新生成'
+        : changedDescs.length + ' 个测试项的需求描述较长，已按约 400 字截断（原文最长 ' + maxLen + ' 字）；可切换「智能精简」或「全文保留」后重新生成'
     issues.info('REPORT_DESC_LONG', text, joinNames(changedDescs.map(d => d.name)))
   }
   // 图片引用（2026-11-24 用户反馈）：大纲/记录原文常写「如图X」，表38 无图时文字可能不连贯
@@ -1324,7 +1335,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
   }
   if (noRecord.length > 0) {
     issues.info('REPORT_CASE_NO_RECORD',
-      noRecord.length + ' 个测试项有用例未见首轮记录（' + joinNames(noRecord) + '），对应行按已记录用例判定')
+      noRecord.length + ' 个测试项有用例未见首轮记录（' + joinNames(noRecord) + '），对应行按已记录用例判定；未见记录的子项在列4 按大纲子项描述写出')
   }
   const ghostFirst = first.length - f.matched
   if (ghostFirst > 0) {
