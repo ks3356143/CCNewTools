@@ -1224,3 +1224,141 @@ describe('M10 记录标识范围写法与一位尾号（2026-12-26 内网形态�
     expect(d.hints.some(h => h.includes('记录里挂在本项下的用例 1 个') && h.includes('YL_ZZ_OTHER_1') && h.includes('别的名字'))).toBe(true)
   })
 })
+
+describe('M10 需求符合性生成：异常处理与风格处理（2026-12-26 复查）', () => {
+  const outlineOf = (typeName: string, name: string, itemId: string, reqDesc: string, desc: string, method: string) =>
+    extractOutline(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: typeName, heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: fullItemTable(name, itemId, '《某需求规格说明》3.1 ' + name, reqDesc, desc, method) }
+      ]
+    }), new IssueCollector())
+  const firstOf = (tables: Array<{ kind: 'tbl'; rows: Cell[][] }>): RecordCase[] =>
+    extractRecordCases(buildDocx({ content: [{ kind: 'p', para: { text: '测试记录', heading: 1 } }, ...tables] }), new IssueCollector())
+
+  test('接口测试项一个子项都没匹配到记录：不写固定句，末行「未测试」（两种写法一致）', () => {
+    const outline = outlineOf('接口测试', '与某软件接口', 'XQ_IO', '接口需求描述。', '1.接口查询（XQ_IO001）\n接口查询综述。', '1.接口查询（XQ_IO001）\n1）查询接口数据，查看返回是否正确；')
+    for (const mode of ['lines', 'merged'] as const) {
+      const data = buildConfData(outline, [], [], PARAMS, 'brief', mode)
+      expect(data.rows[0].result).toBe('接口查询：接口查询综述\n未测试')
+      expect(data.rows[0].result.includes('异常场景下也能正确丢弃或处理')).toBe(false)
+    }
+  })
+
+  test('记录表没有判定：不计入通过，整项无其他记录时「未测试」并点名', () => {
+    const outline = outlineOf('功能测试', '项乙', 'XQ_B', '需求描述原文。', '1.用例乙（XQ_B001）\n乙综述。', '1.用例乙（XQ_B001）\n1）执行操作乙；')
+    const data = buildConfData(outline, firstOf([recordTable('YL_B_001', '用例乙', 'XQ_B', [''], '期望文字乙')]), [], PARAMS)
+    expect(data.stats.untested).toBe(1)
+    expect(data.rows[0].result).toBe('用例乙：乙综述\n未测试')
+    expect(data.issues.some(i => i.code === 'REPORT_REC_NO_RESULT' && i.message.includes('未识别到「通过与否」判定'))).toBe(true)
+    expect(data.untestedDiag[0].hints.some(h => h.includes('该记录已匹配到'))).toBe(true)
+  })
+
+  test('记录表执行状态为「未执行」：不计入通过', () => {
+    const outline = outlineOf('功能测试', '项乙', 'XQ_B', '需求描述原文。', '1.用例乙（XQ_B001）\n乙综述。', '1.用例乙（XQ_B001）\n1）执行操作乙；')
+    const t = recordTable('YL_B_001', '用例乙', 'XQ_B', ['通过'], '期望文字乙')
+    const execRow = t.rows.find(r => typeof r[0] === 'object' && !Array.isArray(r[0]) && (r[0] as { text?: string }).text === '执行状态')!
+    ;(execRow[1] as { text: string }).text = '未执行'
+    const data = buildConfData(outline, firstOf([t]), [], PARAMS)
+    expect(data.stats.untested).toBe(1)
+    expect(data.issues.some(i => i.code === 'REPORT_REC_NO_RESULT' && i.message.includes('未执行'))).toBe(true)
+  })
+
+  test('同项另有已判定的记录：无判定表只点名，不改结论', () => {
+    const outline = outlineOf('功能测试', '项乙', 'XQ_B', '需求描述原文。', '1.用例乙一（XQ_B001）\n乙一综述。\n2.用例乙二（XQ_B002）\n乙二综述。', '1.用例乙一（XQ_B001）\n1）执行操作一；\n2.用例乙二（XQ_B002）\n1）执行操作二；')
+    const first = firstOf([
+      recordTable('YL_B_001', '用例乙一', 'XQ_B', ['通过'], '期望文字一'),
+      recordTable('YL_B_002', '用例乙二', 'XQ_B', [''], '期望文字二')
+    ])
+    const data = buildConfData(outline, first, [], PARAMS)
+    expect(data.stats.untested).toBe(0)
+    expect(data.rows[0].result).toBe('用例乙一：期望文字一\n用例乙二：乙二综述\n经过测试，符合需求')
+    expect(data.issues.some(i => i.code === 'REPORT_REC_NO_RESULT')).toBe(true)
+  })
+
+  test('没匹配到记录的子项：重复行去重；没有描述的填「/」', () => {
+    const outline = outlineOf('功能测试', '项乙', 'XQ_B', '需求描述原文。', '1.重复子项（XQ_B001）\n同一综述。\n2.重复子项（XQ_B002）\n同一综述。\n3.无描述子项（XQ_B003）', '1.重复子项（XQ_B001）\n1）执行操作一；\n2.重复子项（XQ_B002）\n1）执行操作二；\n3.无描述子项（XQ_B003）\n1）执行操作三；')
+    const data = buildConfData(outline, [], [], PARAMS)
+    expect(data.rows[0].result).toBe('重复子项：同一综述\n无描述子项：/\n未测试')
+  })
+
+  test('方法格没有用例标题行：用测试项名当子项名，不出现「：要点」', () => {
+    const outline = outlineOf('功能测试', '无标题项', 'XQ_N', '需求描述原文。', '无标题项综述。', '1）执行操作，查看结果是否正确；')
+    const first = firstOf([recordTable('YL_N_001', '无标题项', 'XQ_N', ['通过'], '结果正确')])
+    const data = buildConfData(outline, first, [], PARAMS)
+    expect(data.rows[0].result).toBe('无标题项：结果正确\n经过测试，符合需求')
+  })
+
+  test('列3 硬截不在英文/数字中间断开', () => {
+    const outline = outlineOf('功能测试', '项乙', 'XQ_B', '甲'.repeat(115) + 'ABCDEFG' + '乙'.repeat(20), '1.用例乙（XQ_B001）\n乙综述。', '1.用例乙（XQ_B001）\n1）执行操作乙；')
+    const data = buildConfData(outline, [], [], PARAMS, 'brief')
+    expect(data.rows[0].metric).toBe('甲'.repeat(115) + '……')
+  })
+})
+
+describe('M10 列3 条目编号剥离（2026-12-26 用户：同事写大纲需求喜欢用 a））', () => {
+  const metricOf = (reqDesc: string, mode: 'brief' | 'smart' | 'clip' | 'full' = 'full'): string => {
+    const outline = extractOutline(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: fullItemTable('项甲', 'XQ_A', '《某需求规格说明》3.1 甲', reqDesc, '1.用例甲（XQ_A001）\n甲综述。', '1.用例甲（XQ_A001）\n1）执行操作甲；') }
+      ]
+    }), new IssueCollector())
+    return buildConfData(outline, [], [], PARAMS, mode).rows[0].metric
+  }
+
+  test('字母编号 a）b）c）剥掉', () => {
+    expect(metricOf('a）界面有明显的程序名称、版本标识；b）界面布局按功能操作划分区域并有标识；c）界面以菜单或图标的方式提供用户操作。'))
+      .toBe('界面有明显的程序名称、版本标识；界面布局按功能操作划分区域并有标识；界面以菜单或图标的方式提供用户操作。')
+  })
+
+  test('半角括号、点、顿号写法', () => {
+    expect(metricOf('a) 甲。b. 乙。c、丙。')).toBe('甲。乙。丙。')
+    expect(metricOf('（a）甲；（b）乙。')).toBe('甲；乙。')
+    expect(metricOf('A）甲；B）乙。')).toBe('甲；乙。')
+  })
+
+  test('数字、圆圈、中文序号', () => {
+    expect(metricOf('1）甲；2）乙。')).toBe('甲；乙。')
+    expect(metricOf('（1）甲。（2）乙。')).toBe('甲。乙。')
+    expect(metricOf('1、甲。2、乙。')).toBe('甲。乙。')
+    expect(metricOf('①甲。②乙。')).toBe('甲。乙。')
+    expect(metricOf('一、甲。二、乙。')).toBe('甲。乙。')
+  })
+
+  test('换行开头的编号', () => {
+    expect(metricOf('a）甲\nb）乙')).toBe('甲\n乙')
+  })
+
+  test('不误伤：小数、句中引用', () => {
+    expect(metricOf('响应时间不超过3.5秒，重量小于2.0千克，符合附录a）的要求。')).toBe('响应时间不超过3.5秒，重量小于2.0千克，符合附录a）的要求。')
+  })
+
+  test('非全文模式同样剥', () => {
+    expect(metricOf('a）界面有明显的程序名称；b）界面布局合理。', 'brief')).toBe('界面有明显的程序名称；界面布局合理。')
+  })
+})
+
+describe('M10 列3 条目编号剥离：不吃换行（回归）', () => {
+  const metricOf = (reqDesc: string): string => {
+    const outline = extractOutline(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: fullItemTable('项甲', 'XQ_A', '《某需求规格说明》3.1 甲', reqDesc, '1.用例甲（XQ_A001）\n甲综述。', '1.用例甲（XQ_A001）\n1）执行操作甲；') }
+      ]
+    }), new IssueCollector())
+    return buildConfData(outline, [], [], PARAMS, 'full').rows[0].metric
+  }
+
+  test('冒号/分号后换行再接编号：换行保留、编号剥掉', () => {
+    expect(metricOf('要求：\n1）甲\n2）乙')).toBe('要求：\n甲\n乙')
+    expect(metricOf('甲；\n2）乙')).toBe('甲；\n乙')
+  })
+
+  test('编号后紧跟换行：换行保留', () => {
+    expect(metricOf('1）\n甲')).toBe('\n甲')
+  })
+})

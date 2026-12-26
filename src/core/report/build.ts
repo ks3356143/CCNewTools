@@ -243,6 +243,16 @@ function aggregate(
     }
     agg.matched++
     agg.rowOfRec.set(recIdx, row)
+    // 异常处理（2026-12-26 复查）：整表没有判定、或执行状态不是「已执行」的记录不能算通过——
+    // 以前会静默计入通过，报告里凭空多出「符合需求」。这类表只登记已匹配，不计入判定，并点名请人工核对
+    const noResult = rec.stepResults.every(s => s.trim() === '')
+    const notExecuted = rec.executed.trim() !== '' && !rec.executed.includes('已执行')
+    if (noResult || notExecuted) {
+      issues.warning('REPORT_REC_NO_RESULT',
+        '记录表 ' + rec.caseId + '（' + rec.caseName + '）' + (noResult ? '未识别到「通过与否」判定' : '执行状态为「' + rec.executed + '」') +
+        '，不计入通过/不通过，请人工核对', rec.caseName)
+      continue
+    }
     const key = keyOf(row.itemItemId, row.chapter)
     const failed = rec.stepResults.some(s => FAIL_RE.test(s))
     const bucket = failed ? agg.failedCases : agg.passedCases
@@ -672,7 +682,8 @@ function proofText(it: TestItem, myRows: CaseRow[], key: string, f: RoundAgg, mo
   for (const r of myRows) {
     const rec = f.caseRecs.get(r.caseId)
     const sub: ProofSub = {
-      name: shortSubName(r.mingcheng),
+      // 用例标题缺失（方法格没有标题行、整格按单个用例处理）时用测试项名顶上，避免出现「：要点」这种缺主语的行
+      name: shortSubName(r.mingcheng) || shortSubName(it.name) || it.name,
       rawName: r.mingcheng,
       desc: descById.get(r.itemId) ?? '',
       expects: [rec?.expects ?? [], r.steps.map(st => st.expect)]
@@ -680,12 +691,15 @@ function proofText(it: TestItem, myRows: CaseRow[], key: string, f: RoundAgg, mo
     if (!passed.has(r.caseId) && !failed.has(r.caseId)) { noRec.push(sub); continue }
     subs.push(sub)
   }
-  const noRecText = noRec.map(s => {
+  // 没匹配到记录的子项：子项名 + 大纲子项描述原文；描述也没有的填「/」（空不留白）；重复行去重
+  const noRecText = [...new Set(noRec.map(s => {
     const d = plainDesc(s.desc !== '' ? s.desc : it.description.shared ?? '')
-    return d === '' ? s.name : s.name + '：' + d
-  })
-  // 接口测试固定口径：说明异常场景下也能正确丢弃或处理（2026-12-25 用户口径；大纲/记录里已有异常子项时不重复）
-  const ifaceNote = it.typeName === '接口测试' && !subs.some(s => ABNORMAL_NAME_RE.test(s.rawName))
+    if (d !== '') return s.name + '：' + d
+    return s.name === '' ? '/' : s.name + '：/'
+  }))]
+  // 接口测试固定口径：说明异常场景下也能正确丢弃或处理（2026-12-25 用户口径；大纲/记录里已有异常子项时不重复）；
+  // 一个子项都没匹配到记录时不加——没有记录支撑的断言不能写进报告
+  const ifaceNote = subs.length > 0 && it.typeName === '接口测试' && !subs.some(s => ABNORMAL_NAME_RE.test(s.rawName))
   if (mode === 'lines') {
     const groups: ProofLine[] = []
     const groupOf: number[] = []
@@ -696,7 +710,10 @@ function proofText(it: TestItem, myRows: CaseRow[], key: string, f: RoundAgg, mo
       groups.push({ names: [s.name], claim })
       groupOf.push(groups.length - 1)
     }
-    const lines = groups.map(grp => `${grp.names.join('、')}${grp.claim === '' ? '' : '：' + grp.claim}`)
+    const lines = groups.map(grp => {
+      const names = grp.names.join('、')
+      return names + (grp.claim === '' || names === '' ? '' : '：' + grp.claim)
+    })
     const all = ifaceNote ? [...lines, IFACE_NOTE] : lines
     if (all.join('').length + 10 < THIN_LEN) {
       const byGroup = new Map<number, string[]>()
@@ -988,9 +1005,15 @@ function mergedText(subs: ProofSub[], ifaceNote = false): string {
   return joinPieces(pieces)
 }
 
+/** 需求描述里的条目编号（a）b）c）/ 1）2）/（1）/ ① / 一、…）：列3 只留内容，编号出现在句首或分句开头时剥掉
+ *  （2026-12-26 用户：同事写大纲需求喜欢用 a）这种编号）。数字后带小数点的不碰（3.5 秒不是编号）；
+ *  编号前后的空白只认空格/制表符，不吃换行——换行是段落结构，丢了会让精简档把整段当成一句。 */
+const ENUM_MARK_RE = /(^|[\n。；;！？!?，,、:：])[ \t　]*(?:[（(][ \t　]*(?:[a-zA-Z]{1,3}|[0-9]{1,2})[ \t　]*[）)]|[a-zA-Z]{1,3}[ \t　]*[）).．、]|[0-9]{1,2}[ \t　]*[）)、]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]|[一二三四五六七八九十]{1,3}、)[ \t　]*/g
+const stripEnumMarks = (t: string): string => t.replace(ENUM_MARK_RE, '$1')
+
 /** 表38 列3 取文（按模式）：'--' 占位与空串一律置空 */
 function metricOf(raw: string, mode: DescMode): string {
-  const t = raw === '--' ? '' : raw
+  const t = stripEnumMarks(raw === '--' ? '' : raw)
   if (mode === 'full') return t.trim() === '' ? '' : t
   if (mode === 'brief') return briefTrim(t)
   return mode === 'smart' ? smartTrim(t) : clipLong(t)
@@ -1017,7 +1040,14 @@ function briefTrim(text: string): string {
   if (joined.length > 124) {
     const cut = joined.slice(0, 120)
     const at = Math.max(cut.lastIndexOf('，'), cut.lastIndexOf('；'), cut.lastIndexOf('、'))
-    joined = (at >= 72 ? cut.slice(0, at + 1) : cut) + '……'
+    if (at >= 72) {
+      joined = cut.slice(0, at + 1) + '……'
+    } else {
+      // 没有可用的分句边界：不在数字/英文词中间断开（2026-12-26 复查：硬截会把标识、英文词劈成两半）
+      let end = cut.length
+      while (end > 0 && /[A-Za-z0-9.]/.test(cut[end - 1]) && /[A-Za-z0-9.]/.test(joined[end] ?? '')) end--
+      joined = cut.slice(0, end) + '……'
+    }
   }
   return n >= 120 && body.length > n ? joined + '\n……（详见需求规格说明）' : joined
 }
@@ -1042,6 +1072,7 @@ function diagnoseUntested(it: TestItem, myRows: CaseRow[], records: RecordCase[]
   }
   const hints: string[] = []
   const add = (h: string): void => { if (hints.length < 9 && !hints.includes(h)) hints.push(h) }
+  if (records.length === 0) add('记录文档没有解析出任何用例表')
   if (myRows.length === 0) add('大纲里该测试项没有用例行')
   for (const r of myRows) {
     const all = records.map((rec, i) => ({ rec, i }))
@@ -1269,7 +1300,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     }
     // 列3 功能性能指标 = 需求描述精简（批注59 口径不变；记录证明进列4 不进列3）
     const metric = metricOf(it.reqDesc, descMode)
-    if (descMode !== 'full' && metric !== normDesc(it.reqDesc)) {
+    if (descMode !== 'full' && metric !== normDesc(stripEnumMarks(it.reqDesc))) {
       changedDescs.push({ name: it.name, len: it.reqDesc.length })
     }
     // 空单元格不留白：来源/需求描述为空时填「/」（2026-12-25 用户看样后口径）
