@@ -395,6 +395,16 @@ onMounted(() => {
           <span class="iss-text">{{ iss.context ? '【' + iss.context + '】' : '' }}{{ iss.message }}</span>
         </v-alert>
 
+        <!-- 未测试项诊断（2026-12-25 内网实测「有结果却显示未测试」、内容无法外发）：逐项列出大纲用例与记录侧候选、差在哪 -->
+        <details v-if="result.untestedDiag && result.untestedDiag.length > 0" class="diag-panel" :open="result.untestedDiag.length <= 6">
+          <summary class="diag-title">未测试项诊断（{{ result.untestedDiag.length }} 项）：为什么没匹配上记录</summary>
+          <div v-for="d in result.untestedDiag" :key="d.no" class="diag-item">
+            <div class="diag-name">表38 第 {{ d.no }} 行 · {{ d.name }}</div>
+            <div class="diag-line">大纲用例：{{ d.cases.length > 0 ? d.cases.join('；') : '（大纲里该测试项没有用例行）' }}</div>
+            <div v-for="(h, j) in d.hints" :key="j" class="diag-hint">{{ h }}</div>
+          </div>
+        </details>
+
         <div v-for="f in result.files" :key="f.name" class="file-card">
           <v-icon size="20" color="primary">mdi-file-word</v-icon>
           <div class="f-main">
@@ -499,6 +509,12 @@ onMounted(() => {
 
 .row-alert { font-size: 12.5px; }
 .iss-text { flex: 1; text-align: left; }
+.diag-panel { border: 1px solid var(--cn-border); border-radius: var(--cn-r-3); background: var(--cn-surface); padding: 10px 16px; margin-top: 10px; }
+.diag-title { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--cn-fg); }
+.diag-item { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--cn-border); }
+.diag-name { font-size: 13px; font-weight: 600; color: var(--cn-fg); }
+.diag-line { font-size: 12px; line-height: 1.7; color: var(--cn-muted); word-break: break-all; }
+.diag-hint { font-size: 12px; line-height: 1.7; color: var(--cn-fg); word-break: break-all; }
 
 .file-card {
   display: flex; align-items: center; gap: 12px; padding: 12px 14px;

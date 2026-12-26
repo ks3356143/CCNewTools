@@ -187,6 +187,8 @@ export interface ReportGenerateResponse {
   ok: boolean
   error?: string
   files: Array<{ name: string; sizeKB: string; path?: string; doc?: string }>
+  /** 未测试项逐项诊断（为什么没匹配上记录） */
+  untestedDiag?: Array<{ no: number; name: string; cases: string[]; hints: string[] }>
   stats: {
     items: number
     outlineCases: number

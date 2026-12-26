@@ -108,7 +108,8 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
         ...(docBuf.length <= 10 * 1024 * 1024 ? { doc: docBuf.toString('base64') } : {})
       }],
       stats: data.stats,
-      issues: [...issues.issues, ...data.issues]
+      issues: [...issues.issues, ...data.issues],
+      untestedDiag: data.untestedDiag
     })
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)

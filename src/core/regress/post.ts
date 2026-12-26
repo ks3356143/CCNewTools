@@ -8,7 +8,7 @@ import { XMLSerializer } from '@xmldom/xmldom'
 import PizZip from 'pizzip'
 import { readDocx, bodyElements, textOf, W, type OfficeFile } from '../parse/docx.ts'
 
-const BOLD_ROWS = new Set(['测试项描述', '测试方法', '通过准则'])
+const BOLD_ROWS = new Set(['测试项描述', '测试方法', '测试内容及方法', '测试项及方法', '通过准则'])
 const SUB_ITEM_HEAD = /^\d+[、.．](?!\d)/
 /** xmldom 序列化器收自家 Node 类型，与全局 Document 类型不一致——运行时同一对象，边界就地取参数类型 */
 type XmlDomNode = Parameters<XMLSerializer['serializeToString']>[0]

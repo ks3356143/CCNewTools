@@ -86,17 +86,20 @@ export function extractItemTable(tbl: Element): ItemTable | null {
     }
   }
 
+  // 方法格行标签的写法变种（2026-12-26 用户：部分大纲写「测试内容及方法」）
+  const method = byLabel.get('测试方法') ?? byLabel.get('测试内容及方法') ?? byLabel.get('测试项及方法') ?? []
+
   return {
     name,
     itemId,
     traceText: (byLabel.get('追踪关系') ?? []).map(p => p.text).join('\n').trim(),
     description: byLabel.get('测试项描述') ?? [],
-    method: byLabel.get('测试方法') ?? [],
+    method: method,
     criteria: byLabel.get('通过准则') ?? [],
     priority,
     reqDesc: (byLabel.get('需求描述') ?? []).map(p => p.text).join('\n').trim(),
     descRaw: (byLabel.get('测试项描述') ?? []).map(p => p.text).join('\n').trim(),
-    methodRaw: (byLabel.get('测试方法') ?? []).map(p => p.text).join('\n').trim(),
+    methodRaw: method.map(p => p.text).join('\n').trim(),
     sufficientRaw: (byLabel.get('充分性要求') ?? []).map(p => p.text).join('\n').trim(),
     criteriaRaw: (byLabel.get('通过准则') ?? []).map(p => p.text).join('\n').trim(),
     dupLabels: dupLabels

@@ -75,7 +75,7 @@ export function extractOutline(office: OfficeFile, issues: IssueCollector): Pars
       }
 
       if (!inSection) {
-        if (text.replace(/\s+/g, '').includes('测试项及方法')) {
+        if (/测试(?:项|内容)及方法/.test(text.replace(/\s+/g, ''))) {
           inSection = true
           sectionLevel = lvl
           stack.length = 0
@@ -106,7 +106,7 @@ export function extractOutline(office: OfficeFile, issues: IssueCollector): Pars
   }
 
   if (!inSection) {
-    throw new Error('未找到「测试项及方法」章节，请确认导入的是测试大纲')
+    throw new Error('未找到「测试项及方法」或「测试内容及方法」章节，请确认导入的是测试大纲')
   }
   // 文档在节内直接结束（无同级标题终结）的兜底：栈里残留的悬空标题也要告警
   while (stack.length > 0) warnIfDropped(stack.pop()!, issues)
@@ -114,7 +114,7 @@ export function extractOutline(office: OfficeFile, issues: IssueCollector): Pars
     issues.info('MANUAL_CHAPTER_NUM', manualChapterCount + ' 个标题没有自动编号，已按正文手打编号还原章节号', '测试项及方法')
   }
   if (!sawTable) {
-    issues.error('NO_TABLES', '「测试项及方法」章节内没有测试项表格')
+    issues.error('NO_TABLES', '「测试项及方法 / 测试内容及方法」章节内没有测试项表格')
   }
 
   let caseCount = 0

@@ -118,12 +118,12 @@ function parseFixtures(): { outline: ReturnType<typeof extractOutline>; first: R
 }
 
 describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
-  test('列4 规则：静态类不进表；逐子项一行 + 「经过测试，符合需求」；无记录「未测试」', () => {
+  test('列4 规则：静态类不进表；逐子项一行 + 「经过测试，符合需求」；无记录按子项描述写出 + 「未测试」', () => {
     const { outline, first, reg } = parseFixtures()
     const data = buildConfData(outline, first, reg, PARAMS)
     expect(data.rows.map(r => r.result)).toEqual([
       '用例乙：期望文字乙\n经过测试，符合需求',  // 项乙：首轮不通过、回归闭环 → 逐子项一行 + 结论
-      '未测试'                                   // 项丁：无记录
+      '用例丁：用例丁综述\n未测试'              // 项丁：无记录 → 按大纲子项描述写出，末行「未测试」
     ])
     // 静态四类（项甲文档审查、项丙静态分析）不进需求符合性表；列2/列3 仍取大纲原文
     expect(data.rows.length).toBe(2)
@@ -156,7 +156,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     const data = buildConfData(outline, [], [], PARAMS)
     expect(data.rows[0].source).toBe('隐含需求')
     expect(data.rows[0].metric).toBe('/')
-    expect(data.rows[0].result).toBe('未测试')
+    expect(data.rows[0].result).toBe('用例己：己综述\n未测试')
   })
 
   test('列4 肯定化：记录期望里的「是否/能否」「验证…正确性」剥成断言句', () => {
@@ -485,7 +485,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     expect(run('通过人工在管理界面进行异常操作，查看软件错误提示及日志记录情况，验证软件异常处理实现的正确性。')).toBe('异常：具备错误提示及日志记录\n经过测试，符合需求')
   })
 
-  test('列4 子项分解（真实大纲句式）：描述格「查看…是否X，验证…正确性」提取结果要点；子项名剥后缀；没记录到的子项不进证明文字', () => {
+  test('列4 子项分解（真实大纲句式）：描述格「查看…是否X，验证…正确性」提取结果要点；子项名剥后缀；没记录到的子项按大纲子项描述原文写出', () => {
     const spec: DocSpec = {
       content: [
         { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
@@ -506,13 +506,13 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows[0].result).toBe('参数查询：查询结果正确显示符合条件的参数信息\n参数新增：参数成功入库并在参数列表中显示\n经过测试，符合需求')
+    expect(data.rows[0].result).toBe('参数查询：查询结果正确显示符合条件的参数信息\n参数新增：参数成功入库并在参数列表中显示\n参数管理异常：通过人工在参数管理中进行异常操作（如输入不完整参数信息、重复参数标识等），查看软件是否能正确给出错误提示并阻止异常操作，验证软件参数管理异常处理实现的正确性\n经过测试，符合需求')
   })
 
   test('未上传回归记录：首轮不通过项照样输出证明文字 + 告警提示尽量上传回归记录', () => {
     const { outline, first } = parseFixtures()
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['用例乙：期望文字乙\n经过测试，符合需求', '未测试'])
+    expect(data.rows.map(r => r.result)).toEqual(['用例乙：期望文字乙\n经过测试，符合需求', '用例丁：用例丁综述\n未测试'])
     expect(data.stats.firstFail).toBe(1)
     expect(data.stats.regLeft).toBe(2)
     const warn = data.issues.find(i => i.code === 'REPORT_REG_MISSING')
@@ -584,6 +584,32 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     expect(run(['被测软件正确接收到甲数据'], '功能测试', longDesc).merged).not.toContain('甲数据')
   })
 
+  test('未测试项诊断：记录里有同名用例但标识/追踪项对不上时，逐项列出候选与差异', () => {
+    const spec: DocSpec = {
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: fullItemTable('项乙', 'XQ_B', '《某需求规格说明》3.2 功能乙', '功能乙需求描述原文。', '1.用例乙（XQ_B001）\n用例乙综述。', '1.用例乙（XQ_B001）\n1）执行操作乙；') }
+      ]
+    }
+    const outline = extractOutline(buildDocx(spec), new IssueCollector())
+    // 记录用例名与大纲相同，但标识类型码与追踪项标识都是旧的 → 匹配不上
+    const first = extractRecordCases(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试记录', heading: 1 } },
+        recordTable('YL_C_001', '用例乙', 'XQ_OLD', ['通过'], '期望文字乙', '旧项名')
+      ]
+    }), new IssueCollector())
+    const data = buildConfData(outline, first, [], PARAMS)
+    expect(data.stats.untested).toBe(1)
+    expect(data.untestedDiag.length).toBe(1)
+    const d = data.untestedDiag[0]
+    expect(d.no).toBe(1)
+    expect(d.name).toBe('项乙')
+    expect(d.cases).toEqual(['YL_B_001 用例乙'])
+    expect(d.hints.some(h => h.includes('同名用例') && h.includes('标识不同') && h.includes('YL_C_001') && h.includes('旧项名') && h.includes('该记录未匹配'))).toBe(true)
+  })
+
   test('用例级改版漂移重定位：标识指向的子项名对不上，按用例名唯一锁定同项另一子项（证据错位）', () => {
     const spec: DocSpec = {
       content: [
@@ -602,8 +628,8 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS, 'brief', 'merged')
-    // 记录只有「指令导出」：按用例名落到导出子项；复制新增没有记录，不进证明
-    expect(data.rows[0].result).toBe('成功导出指令信息；经过测试，符合需求')
+    // 记录只有「指令导出」：按用例名落到导出子项；复制新增没有记录 → 按大纲子项描述原文写出
+    expect(data.rows[0].result).toBe('成功导出指令信息；指令复制新增：通过人工复制新增指令，查看是否成功新增一条指令；经过测试，符合需求')
     const w = data.issues.find(i => i.code === 'REPORT_MATCH_BY_CASE_NAME')
     expect(w !== undefined && w.message.includes('指令复制新增') && w.message.includes('指令导出')).toBe(true)
   })
@@ -628,7 +654,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['未测试', '用例名乙：期望文字乙\n经过测试，符合需求'])
+    expect(data.rows.map(r => r.result)).toEqual(['用例名甲：甲综述\n未测试', '用例名乙：期望文字乙\n经过测试，符合需求'])
     expect(data.stats.untested).toBe(1)
     expect(data.stats.firstPass).toBe(1)
   })
@@ -653,7 +679,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
     // 记录结果重定位到「关键词检索」；凭据检索不再错收别人的结果
-    expect(data.rows.map(r => r.result)).toEqual(['未测试', '关键词检索：期望文字关键词\n经过测试，符合需求'])
+    expect(data.rows.map(r => r.result)).toEqual(['甲凭据用例：甲综述\n未测试', '关键词检索：期望文字关键词\n经过测试，符合需求'])
     expect(data.stats.untested).toBe(1)
     expect(data.stats.firstPass).toBe(1)
     const w = data.issues.find(i => i.code === 'REPORT_MATCH_BY_NAME')
@@ -701,7 +727,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
-    expect(data.rows.map(r => r.result)).toEqual(['用例名甲：期望文字X\n经过测试，符合需求', '未测试'])
+    expect(data.rows.map(r => r.result)).toEqual(['用例名甲：期望文字X\n经过测试，符合需求', '用例名乙：乙综述\n未测试'])
     const w = data.issues.find(i => i.code === 'REPORT_DUP_CASEID')
     expect(w !== undefined && w.message.includes('2 行') && w.message.includes('项甲') && w.message.includes('未测试')).toBe(true)
   })
@@ -724,8 +750,9 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS)
-    // 段级对齐前 matchRow 落空 → 该项凭空「未测试」；现在按用例名落到检索正常这例，项级结果取记录期望文字
-    expect(data.rows.map(r => r.result)).toEqual(['检索正常：期望文字检索\n经过测试，符合需求'])
+    // 段级对齐前 matchRow 落空 → 该项凭空「未测试」；现在按用例名落到检索正常这例，项级结果取记录期望文字；
+    // 没记录的「检索异常」按大纲子项描述原文写出
+    expect(data.rows.map(r => r.result)).toEqual(['检索正常：期望文字检索\n检索异常：检索异常综述\n经过测试，符合需求'])
     expect(data.stats.untested).toBe(0)
     expect(data.stats.firstPass).toBe(1)
   })
@@ -1107,5 +1134,47 @@ describe.skipIf(!HAS_REPORT_TPL)('M10 模板守门', () => {
     // 打包清单登记（exe 内嵌守门，m0 同款口径）
     const pack = readFileSync('scripts/打包.ts', 'utf8')
     expect(pack.includes("'报告模板.docx'")).toBe(true)
+  })
+})
+
+describe('M10 记录标识范围写法与一位尾号（2026-12-26 内网形态）', () => {
+  const outlineOf = (): ReturnType<typeof extractOutline> => extractOutline(buildDocx({
+    content: [
+      { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+      { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+      { kind: 'tbl', rows: fullItemTable('指令管理', 'XQ_KZ', '《某需求规格说明》3.30 指令', '指令需求描述原文。',
+        '1.指令正常功能（XQ_KZ_SU01）\n指令正常综述。\n2.指令异常功能（XQ_KZ_SU02）\n指令异常综述。',
+        '1.指令正常功能（XQ_KZ_SU01）\n1）执行正常操作，查看结果是否正确；\n2.指令异常功能（XQ_KZ_SU02）\n1）执行异常操作，查看结果是否正确；') }
+    ]
+  }), new IssueCollector())
+  const firstOf = (tables: Array<{ kind: 'tbl'; rows: Cell[][] }>): RecordCase[] =>
+    extractRecordCases(buildDocx({ content: [{ kind: 'p', para: { text: '测试记录', heading: 1 } }, ...tables] }), new IssueCollector())
+
+  test('标识写范围「起 ~ 止」：取起头标识，按子项标识落到对应子项', () => {
+    const data = buildConfData(outlineOf(), firstOf([
+      recordTable('YL_KZ_SU01_1 ~ YL_KZ_SU01_16', '指令正常功能', 'XQ_KZ_SU01', ['通过'], '结果正确', ''),
+      recordTable('YL_KZ_SU02_1～YL_KZ_SU02_6', '指令异常功能', 'XQ_KZ_SU02', ['通过'], '结果正确', '')
+    ]), [], PARAMS)
+    expect(data.stats.untested).toBe(0)
+    expect(data.rows[0].result).toBe('指令、指令异常：结果正确\n经过测试，符合需求')
+  })
+
+  test('一位尾号（YL_KZ_SU01_1）：按子项标识硬键落位', () => {
+    const data = buildConfData(outlineOf(), firstOf([
+      recordTable('YL_KZ_SU01_1', '指令正常功能', 'XQ_KZ_SU01', ['通过'], '结果正确', ''),
+      recordTable('YL_KZ_SU02_1', '指令异常功能', 'XQ_KZ_SU02', ['未通过'], '结果正确', '')
+    ]), [], PARAMS)
+    expect(data.stats.untested).toBe(0)
+    expect(data.stats.firstFail).toBe(1)
+  })
+
+  test('实在匹配不上的子项：按大纲子项描述原文写出；整项无记录时末行仍写「未测试」', () => {
+    const part = buildConfData(outlineOf(), firstOf([
+      recordTable('YL_KZ_SU01_1', '指令正常功能', 'XQ_KZ_SU01', ['通过'], '结果正确', '')
+    ]), [], PARAMS)
+    expect(part.rows[0].result).toBe('指令：结果正确\n指令异常：指令异常综述\n经过测试，符合需求')
+    const none = buildConfData(outlineOf(), [], [], PARAMS)
+    expect(none.rows[0].result).toBe('指令：指令正常综述\n指令异常：指令异常综述\n未测试')
+    expect(none.stats.untested).toBe(1)
   })
 })

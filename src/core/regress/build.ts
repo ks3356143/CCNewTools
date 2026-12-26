@@ -141,12 +141,14 @@ const stripTailNum = (n: string): string => {
  *  候选用完返回 null，由调用方留空 + 告警。
  *  （工具四报告统计复用同一匹配口径，2026-11-22 起导出） */
 export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor): MatchResult | null {
-  const exact = rows.filter(r => normId(r.caseId) === normId(rec.caseId))
+  // 记录标识的「起~止」范围写法（2026-12-26 用户：很多用例这样写）→ 取起头的标识参与匹配
+  const recId = normId(rec.caseId.split(/[~～〜]/)[0])
+  const exact = rows.filter(r => normId(r.caseId) === recId)
   if (exact.length > 0) {
-    const p = pickByName(exact, rec, cursor, 'e:' + normId(rec.caseId))
+    const p = pickByName(exact, rec, cursor, 'e:' + recId)
     return p.row === null ? null : { row: p.row, byName: p.byName, kind: 'exact', baseCount: exact.length }
   }
-  const b = baseId(normId(rec.caseId))
+  const b = baseId(recId)
   if (b !== '') {
     const same = rows.filter(r => baseId(normId(r.caseId)) === b)
     if (same.length > 0) {
@@ -197,6 +199,13 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
         return { row: p.row, byName: false, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
       }
   }
+    // 子项标识硬键（2026-12-26 内网形态）：记录标识 = YL_ + 大纲子项标识（去 XQ_）_一位数字；
+    // 上面的段级路线只覆盖两位以上尾号（baseId 只剥两位起），一位尾号在这里补上
+    if (/_\d$/.test(b)) {
+      const hardKey = b.slice(0, -2)
+      const hard = rows.filter(r => 'YL_' + normId(r.itemId).replace(/^XQ_/, '') === hardKey)
+      if (hard.length === 1) return { row: hard[0], byName: true, kind: 'segdrop', baseCount: 1, segNote: b.slice(-1) }
+    }
   }
   if (rec.traceItemId !== '') {
     const inItem = rows.filter(r => normId(r.itemItemId) === normId(rec.traceItemId))

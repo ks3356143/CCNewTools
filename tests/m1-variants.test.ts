@@ -291,3 +291,42 @@ describe('内网实测形态固化（2026-10-09：无编号首子项标题 + 括
     expect(parsed.issues.filter(i => i.level !== 'error').length).toBe(0)
   })
 })
+
+describe('章节与行标签变种（2026-12-26 用户：「测试内容及方法」也要识别）', () => {
+  test('章节标题与表内方法行都写「测试内容及方法」→ 照常解析出用例', () => {
+    const parsed = extractOutline(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试内容及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'p', para: { text: '变种标签测试项', heading: 6, numId: 1, ilvl: 5 } },
+        {
+          kind: 'tbl',
+          rows: itemTable('变种标签测试项', 'XQ_BQ_BQ', [
+            [DESC, '1.变种子项（XQ_BQ_BQ_SU01）\n变种综述。'],
+            ['测试内容及方法', '1.变种子项（XQ_BQ_BQ_SU01）\n1）执行操作，查看结果是否正确；']
+          ])
+        }
+      ]
+    }), new IssueCollector())
+    expect(parsed.stats).toEqual({ items: 1, cases: 1, steps: 1 })
+    expect(parsed.items[0].methodRaw).toContain('XQ_BQ_BQ_SU01')
+    expect(parsed.items[0].cases[0].summary).toBe('变种综述。')
+  })
+
+  test('章节写「测试项及方法」、方法行写「测试项及方法」→ 同样识别', () => {
+    const parsed = extractOutline(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'p', para: { text: '变种标签测试项', heading: 6, numId: 1, ilvl: 5 } },
+        {
+          kind: 'tbl',
+          rows: itemTable('变种标签测试项', 'XQ_BQ_BQ', [
+            ['测试项及方法', '1.变种子项（XQ_BQ_BQ_SU01）\n1）执行操作，查看结果是否正确；']
+          ])
+        }
+      ]
+    }), new IssueCollector())
+    expect(parsed.stats).toEqual({ items: 1, cases: 1, steps: 1 })
+  })
+})

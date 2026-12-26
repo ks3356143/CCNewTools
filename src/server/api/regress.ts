@@ -43,7 +43,7 @@ export async function resolveOutlineForRegress(
       recordParse(n, oh, ob, parsed.stats, 'outline')
       return { parsed, info: { name: n, hash: oh } }
     } catch {
-      return { err: '配对文档不是测试大纲（未找到「测试项及方法」章节），请确认后重新上传' }
+      return { err: '配对文档不是测试大纲（未找到「测试项及方法」或「测试内容及方法」章节），请确认后重新上传' }
     }
   }
   return { err: '请提供测试大纲（从项目库选择或上传）' }

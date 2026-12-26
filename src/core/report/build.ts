@@ -15,7 +15,7 @@ import { IssueCollector } from '../domain.ts'
 import { convertToTemplateData } from '../convert/index.ts'
 import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
-import { FAIL_RE, matchRow, newMatchCursor } from '../regress/build.ts'
+import { FAIL_RE, matchRow, newMatchCursor, segDropVariants } from '../regress/build.ts'
 
 /** 用户定义的静态测试类型（2026-11-22 拍板），其余全部按动态测试统计 */
 export const STATIC_TYPES = new Set(['文档审查', '静态分析', '代码审查', '代码走查'])
@@ -94,9 +94,23 @@ export interface ConfStats {
   untested: number
 }
 
+/** 未测试项诊断：为什么这个测试项没匹配上记录（2026-12-25 用户内网实测「有结果却显示未测试」、内容无法外发） */
+export interface UntestedDiag {
+  /** 表38 行号 */
+  no: number
+  /** 测试项名称 */
+  name: string
+  /** 大纲用例（标识 + 名称） */
+  cases: string[]
+  /** 记录侧最接近的候选与差异 */
+  hints: string[]
+}
+
 export interface ConfData {
   rows: ConfRow[]
   t26Rows: T26Row[]
+  /** 未测试项逐项诊断（结果页展示） */
+  untestedDiag: UntestedDiag[]
   /** 段落统计与表33/34 单元格变量（docxtemplater 直接取值） */
   vars: Record<string, string | number>
   stats: ConfStats
@@ -120,6 +134,8 @@ interface RoundAgg {
   /** 大纲用例行 caseId → 该子项的记录证据（执行/不通过步数 + 步骤期望；列4 证明要点用） */
   caseRecs: Map<string, { exec: number; fail: number; expects: string[] }>
   matched: number
+  /** 记录表序号 → 匹配到的大纲用例行（未匹配项诊断用：候选记录是否已挂到别处） */
+  rowOfRec: Map<number, CaseRow>
 }
 
 /** 一轮记录按容差匹配挂到大纲转换行：按测试项聚合判定 + 按类型聚步骤数。
@@ -134,7 +150,7 @@ function aggregate(
   const agg: RoundAgg = {
     failedCases: new Map(), passedCases: new Map(),
     failStepsByType: new Map(), execStepsByType: new Map(), passStepsByType: new Map(),
-    caseRecs: new Map(), matched: 0
+    caseRecs: new Map(), matched: 0, rowOfRec: new Map()
   }
   const cursor = newMatchCursor()
   /** 项名与追踪名归一比对：去空白后互含（关键词检索 ↔ 关键词检索测试项），长度 ≥3 防误配 */
@@ -143,7 +159,9 @@ function aggregate(
     const b = traceName.replace(/\s+/g, '')
     return a.length >= 3 && b.length >= 3 && (a.includes(b) || b.includes(a))
   }
+  let recIdx = -1
   for (const rec of records) {
+    recIdx++
     const overflowBefore = cursor.overflow.length
     const m = matchRow(rows, rec, cursor)
     if (m === null) {
@@ -216,6 +234,7 @@ function aggregate(
       }
     }
     agg.matched++
+    agg.rowOfRec.set(recIdx, row)
     const key = keyOf(row.itemItemId, row.chapter)
     const failed = rec.stepResults.some(s => FAIL_RE.test(s))
     const bucket = failed ? agg.failedCases : agg.passedCases
@@ -622,26 +641,35 @@ function mergeLines(lines: ProofLine[]): ProofLine[] {
 /** 一个子项的证明素材：名称 + 三级要点来源（描述 → 记录期望 → 大纲步骤期望） */
 interface ProofSub { name: string; rawName: string; desc: string; expects: string[][] }
 
+/** 大纲子项描述原文（没匹配到记录的子项按它写出）：去换行与句末标点 */
+const plainDesc = (t: string): string => t.replace(/\s+/g, ' ').replace(/[。.；;，,]+$/, '').trim()
+
 /** 列4 证明正文（2026-12-25 韩总口径：语义重点=测试项描述的子项描述）：
  *  lines=逐子项一行「子项名：结果要点」；merged=合并成段（见 mergedText）。
- *  描述给不出要点时取记录期望，再取大纲步骤期望；不编号、不写导语与计数。无子项返回空串。 */
+ *  描述给不出要点时取记录期望，再取大纲步骤期望；不编号、不写导语与计数。无子项返回空串。
+ *  没匹配到记录的子项不进证明文字（2026-12-25 口径）→ 2026-12-26 用户改口：按大纲子项描述原文写出。 */
 function proofText(it: TestItem, myRows: CaseRow[], key: string, f: RoundAgg, mode: ProofMode): string {
   if (myRows.length === 0) return ''
   const passed = f.passedCases.get(key) ?? new Set<string>()
   const failed = f.failedCases.get(key) ?? new Set<string>()
   const descById = new Map(it.description.entries.map(e => [e.itemId, e.summary]))
   const subs: ProofSub[] = []
+  const noRec: ProofSub[] = []
   for (const r of myRows) {
-    // 没记录到的子项不进证明文字（2026-12-25 用户硬性口径：报告里不出现「未执行」）
-    if (!passed.has(r.caseId) && !failed.has(r.caseId)) continue
     const rec = f.caseRecs.get(r.caseId)
-    subs.push({
+    const sub: ProofSub = {
       name: shortSubName(r.mingcheng),
       rawName: r.mingcheng,
       desc: descById.get(r.itemId) ?? '',
       expects: [rec?.expects ?? [], r.steps.map(st => st.expect)]
-    })
+    }
+    if (!passed.has(r.caseId) && !failed.has(r.caseId)) { noRec.push(sub); continue }
+    subs.push(sub)
   }
+  const noRecText = noRec.map(s => {
+    const d = plainDesc(s.desc !== '' ? s.desc : it.description.shared ?? '')
+    return d === '' ? s.name : s.name + '：' + d
+  })
   // 接口测试固定口径：说明异常场景下也能正确丢弃或处理（2026-12-25 用户口径；大纲/记录里已有异常子项时不重复）
   const ifaceNote = it.typeName === '接口测试' && !subs.some(s => ABNORMAL_NAME_RE.test(s.rawName))
   if (mode === 'lines') {
@@ -665,9 +693,11 @@ function proofText(it: TestItem, myRows: CaseRow[], key: string, f: RoundAgg, mo
       for (const [g, ex] of byGroup) lines[g] += (groups[g].claim === '' ? '：' : '，') + mergeByPrefix(ex).join('，')
     }
     const text = lines.join('\n')
-    return text === '' || !ifaceNote ? text : text + '\n' + IFACE_NOTE
+    const head = text === '' || !ifaceNote ? text : text + '\n' + IFACE_NOTE
+    return noRecText.length === 0 ? head : (head === '' ? '' : head + '\n') + noRecText.join('\n')
   }
-  return mergedText(subs, ifaceNote)
+  const head = mergedText(subs, ifaceNote)
+  return noRecText.length === 0 ? head : (head === '' ? '' : head + '；') + noRecText.join('；')
 }
 
 /** 结果谓词：分句里有这些词才算说了结果（没有而只有「查看/比对检查」的是操作过程，不是结果） */
@@ -978,6 +1008,56 @@ function briefTrim(text: string): string {
   return n >= 120 && body.length > n ? joined + '\n……（详见需求规格说明）' : joined
 }
 
+/** 未测试项诊断：逐个大纲用例找记录里同名 / 同基形的候选，说明差在哪（标识尾号、多一段、类型码、追踪项）以及候选是否已挂到别处 */
+function diagnoseUntested(it: TestItem, myRows: CaseRow[], records: RecordCase[], agg: RoundAgg): { cases: string[]; hints: string[] } {
+  const clean = (t: string): string => t.replace(/[\s\u200b-\u200d\u2060]/g, '')
+  /** 用例名是否同一个：归一后相等或互含（≥4 字）；一个带「异常」一个不带的不算 */
+  const sameName = (a: string, b: string): boolean => {
+    const x = clean(a)
+    const y = clean(b)
+    if (x === y) return true
+    if (x.length < 4 || y.length < 4) return false
+    if (x.includes('异常') !== y.includes('异常')) return false
+    return x.includes(y) || y.includes(x)
+  }
+  const norm = (id: string): string => clean(id).replace(/-/g, '_').toUpperCase()
+  const base = (id: string): string => norm(id).replace(/_\d{2,}$/, '')
+  const where = (i: number): string => {
+    const row = agg.rowOfRec.get(i)
+    return row === undefined ? '该记录未匹配' : '该记录已匹配到「' + row.mingcheng + '」（' + row.caseId + '）'
+  }
+  const hints: string[] = []
+  const add = (h: string): void => { if (hints.length < 8 && !hints.includes(h)) hints.push(h) }
+  if (myRows.length === 0) add('大纲里该测试项没有用例行')
+  for (const r of myRows) {
+    const all = records.map((rec, i) => ({ rec, i }))
+    const byName = all.filter(x => sameName(x.rec.caseName, r.mingcheng))
+    for (const { rec, i } of byName.slice(0, 2)) {
+      let diff: string
+      if (norm(rec.caseId) === norm(r.caseId)) diff = '标识相同'
+      else if (base(rec.caseId) === base(r.caseId)) diff = '标识尾号不同（记录 ' + rec.caseId + ' / 大纲 ' + r.caseId + '）'
+      else {
+        const extra = segDropVariants(base(rec.caseId)).find(v => v.variant === base(r.caseId))
+        diff = extra !== undefined
+          ? '记录标识比大纲多一段「' + extra.dropped + '」（记录 ' + rec.caseId + ' / 大纲 ' + r.caseId + '）'
+          : '标识不同（记录 ' + rec.caseId + ' / 大纲 ' + r.caseId + '）'
+      }
+      add('大纲用例「' + r.mingcheng + '」：记录里有同名用例，' + diff + '；记录追踪项「' + (rec.traceItemName || '空') + '」（' + (rec.traceItemId || '空') + '），' + where(i))
+    }
+    if (byName.length > 0) continue
+    const sameBase = all.filter(x => base(x.rec.caseId) === base(r.caseId) || segDropVariants(base(x.rec.caseId)).some(v => v.variant === base(r.caseId)))
+    for (const { rec, i } of sameBase.slice(0, 2)) {
+      add('大纲用例「' + r.mingcheng + '」（' + r.caseId + '）：记录里有同基形用例 ' + rec.caseId + '「' + rec.caseName + '」，但用例名不同，' + where(i))
+    }
+    if (sameBase.length === 0) add('大纲用例「' + r.mingcheng + '」（' + r.caseId + '）：记录里没有同名或同基形的用例')
+  }
+  const sameItem = records.filter(rec => rec.traceItemName !== '' && clean(rec.traceItemName) === clean(it.name) && norm(rec.traceItemId) !== norm(it.itemId))
+  if (sameItem.length > 0) {
+    add('记录里有测试项名相同的用例 ' + sameItem.length + ' 个（追踪项标识 ' + [...new Set(sameItem.map(rec => rec.traceItemId || '空'))].slice(0, 3).join('、') + '，大纲为 ' + it.itemId + '）')
+  }
+  return { cases: myRows.map(r => r.caseId + ' ' + r.mingcheng), hints }
+}
+
 /** 表34 的固定类型列（模板形状固定，其余类型只进总计并告警） */
 const T34_COLS = ['文档审查', '功能测试', '性能测试', '人机交互界面测试']
 
@@ -1110,6 +1190,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
   const regFailNames: string[] = []
   const untestedNames: string[] = []
   const untestedItems: typeof parsed.items = []
+  const untestedDiag: UntestedDiag[] = []
   const noRecord: string[] = []
   // 图片引用（表38 不含图）：需求描述带「如图/见图」等，文字会与图相关内容脱节
   const figReqNames: string[] = []
@@ -1151,10 +1232,12 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
         else { stats.regFail++; regFailNames.push(it.name) }
       }
     } else if (passed.size === 0) {
-      result = '未测试'
+      // 整项没匹配到记录：按大纲子项描述写出（2026-12-26 用户口径），末行仍标「未测试」
+      result = proof === '' ? '未测试' : proof + '\n未测试'
       stats.untested++
       untestedNames.push(it.name)
       untestedItems.push(it)
+      untestedDiag.push({ no: out.length + 1, name: it.name, ...diagnoseUntested(it, myRows, first, f) })
     } else {
       result = body + ending
       stats.firstPass++
@@ -1279,7 +1362,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     ...q34
   }
 
-  return { rows: out, t26Rows, vars, stats, issues: issues.issues }
+  return { rows: out, t26Rows, vars, stats, issues: issues.issues, untestedDiag }
 }
 
 /** 告警里的人名列表：全量太长，前 6 个 + 「等 N 项」 */
