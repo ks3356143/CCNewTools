@@ -49,7 +49,8 @@ export interface RegressDraft {
   stats: { recordCases: number; failed: number; matched: number }
 }
 
-const baseId = (id: string): string => id.replace(/_\d{2,}$/, '')
+/** 标识去尾号：末尾的「_数字」整段剥掉，不限位数（2026-12-26 内网：记录标识常带一位尾号，如 YL_AC_TXXY_XN001_1） */
+const baseId = (id: string): string => id.replace(/_\d+$/, '')
 /** 零宽字符（Word 粘贴常见 U+200B~U+200D/U+2060）不在 \s 与 trim 的空白集内——标识格里混一个就废掉整条精确匹配 */
 const ZW_RE = /[\u200b-\u200d\u2060]/g
 const normText = (s: string): string => s.replace(ZW_RE, '').replace(/\s+/g, '')
@@ -60,20 +61,28 @@ const normId = (s: string): string =>
     .replace(/[Ａ-Ｚａ-ｚ０-９＿]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
     .replace(/-/g, '_')
     .toUpperCase()
+/** 用例名宽松归一：去空白、零宽与标点（括号/顿号/逗号/句号/连接号…），名称比对统一走它 */
+const looseName = (s: string): string => normText(s).replace(/[()（）【】[\]、，,。.：:；;·\-—_'"“”‘’]/g, '')
+/** 核心名：宽松归一后剥尾部序号与「测试/功能/性能/验证」这类通用词（大纲写「…性能测试」、记录写「…测试」也能对上） */
+const coreName = (s: string): string => stripTailNum(looseName(s)).replace(/测试|功能|性能|验证/g, '')
+/** 标识去前缀：YL_/XQ_ 视作同一种（记录偶尔直接写需求标识） */
+const stripIdPrefix = (id: string): string => id.replace(/^(?:YL|XQ)_/, '')
 
 /** 匹配结果：kind 标命中路径（无尾号/单用例兜底是猜测性匹配，歧义时必须提示）；
  *  byName = 撞号消歧时用例名是否硬命中（false 且 baseCount>1 → 回退首个，调用方应告警请人工核对）；
  *  segOrdinal/segNote = 段级对齐按子项号序数落位时被删的段与序数（猜测性，调用方点名）；
- *  itemRoute/itemOrdinal = 测试项名称兜底的落位子路由与序数（ord 为猜测性，调用方点名） */
+ *  itemRoute/itemOrdinal = 测试项名称兜底的落位子路由与序数（ord 为猜测性，调用方点名）；
+ *  looseRoute = 兜底匹配的子路由（core 与 traceSub 的单用例落位是猜测性，调用方点名） */
 export interface MatchResult {
   row: CaseRow
   byName: boolean
-  kind: 'exact' | 'base' | 'segdrop' | 'single' | 'item'
+  kind: 'exact' | 'base' | 'segdrop' | 'single' | 'item' | 'loose'
   baseCount: number
   segOrdinal?: number
   segNote?: string
   itemRoute?: 'single' | 'name' | 'strip' | 'ord'
   itemOrdinal?: number
+  looseRoute?: 'idPrefix' | 'traceSub' | 'name' | 'core'
 }
 
 /** base 的段级变体（2026-11-27 同事揭晓的未匹配根因）：记录用例标识常比大纲多一段子项号
@@ -112,7 +121,7 @@ export function rowKeyOf(r: CaseRow): string {
 function pickByName(cands: CaseRow[], rec: RecordCase, cursor?: MatchCursor, key = ''): { row: CaseRow | null; byName: boolean } {
   if (cands.length === 1) return { row: cands[0], byName: false }
   if (rec.caseName.trim() !== '') {
-    const hit = cands.find(r => normText(r.mingcheng) === normText(rec.caseName))
+    const hit = cands.find(r => looseName(r.mingcheng) === looseName(rec.caseName))
     if (hit !== undefined) return { row: hit, byName: true }
   }
   if (cursor !== undefined) {
@@ -186,7 +195,7 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
         const p = pickByName(pool, rec, cursor, 's:' + b)
         if (p.row === null) return null
         if (p.byName || pool.length === 1) return { row: p.row, byName: p.byName, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
-        const st = pool.filter(r => normText(r.mingcheng) === stripTailNum(rec.caseName))
+        const st = pool.filter(r => looseName(r.mingcheng) === stripTailNum(looseName(rec.caseName)))
         if (st.length === 1) return { row: st[0], byName: true, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
         // 用例名对不上 → 子项号序数兜底：序数段须有尾号数字、候选全落同一测试项同章节，
         // 序数在范围内才认（猜测性落位，调用方点名告警）
@@ -199,20 +208,13 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
         return { row: p.row, byName: false, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
       }
   }
-    // 子项标识硬键（2026-12-26 内网形态）：记录标识 = YL_ + 大纲子项标识（去 XQ_）_一位数字；
-    // 上面的段级路线只覆盖两位以上尾号（baseId 只剥两位起），一位尾号在这里补上
-    if (/_\d$/.test(b)) {
-      const hardKey = b.slice(0, -2)
-      const hard = rows.filter(r => 'YL_' + normId(r.itemId).replace(/^XQ_/, '') === hardKey)
-      if (hard.length === 1) return { row: hard[0], byName: true, kind: 'segdrop', baseCount: 1, segNote: b.slice(-1) }
-    }
   }
   if (rec.traceItemId !== '') {
     const inItem = rows.filter(r => normId(r.itemItemId) === normId(rec.traceItemId))
     if (inItem.length === 1) return { row: inItem[0], byName: false, kind: 'single', baseCount: 1 }
     if (inItem.length > 1) {
       // 测试项标识写重（撞号）：先用用例名消歧，仍对不上按出现顺序配对，候选用完留空 + 告警
-      const byName = inItem.filter(r => normText(r.mingcheng) === normText(rec.caseName))
+      const byName = inItem.filter(r => looseName(r.mingcheng) === looseName(rec.caseName))
       if (byName.length === 1) return { row: byName[0], byName: true, kind: 'single', baseCount: inItem.length }
       if (cursor !== undefined) {
         const key = 'ti:' + normId(rec.traceItemId)
@@ -245,13 +247,52 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
       if (inName.length === 1) return { row: inName[0], byName: false, kind: 'item', baseCount: 1, itemRoute: 'single' }
       const p = pickByName(inName, rec)
       if (p.byName && p.row !== null) return { row: p.row, byName: true, kind: 'item', baseCount: inName.length, itemRoute: 'name' }
-      const st = inName.filter(r => normText(r.mingcheng) === stripTailNum(rec.caseName))
+      const st = inName.filter(r => looseName(r.mingcheng) === stripTailNum(looseName(rec.caseName)))
       if (st.length === 1) return { row: st[0], byName: true, kind: 'item', baseCount: inName.length, itemRoute: 'strip' }
       const subSeg = /([A-Za-z]+)(\d{1,3})$/.exec(b.split('_').slice(-1)[0] ?? '')
       const ordN = parseInt(subSeg?.[2] ?? '0', 10)
       if (ordN >= 1 && ordN <= inName.length) {
         return { row: inName[ordN - 1], byName: false, kind: 'item', baseCount: inName.length, itemRoute: 'ord', itemOrdinal: ordN }
       }
+    }
+  }
+  // —— 兜底匹配（2026-12-26 用户「各种写法都要保障」）：上面所有路线都落空才走这里，按证据强弱排，每条都要求唯一命中，歧义一律不猜 ——
+  const ln = looseName(rec.caseName)
+  // 1) 标识前缀写法不同：记录用 XQ_ 开头，去前缀后与子项标识或用例基形一致
+  const idKey = b !== '' ? stripIdPrefix(b) : ''
+  if (idKey !== '') {
+    const hard = rows.filter(r => r.itemId !== '' && stripIdPrefix(normId(r.itemId)) === idKey)
+    if (hard.length === 1) return { row: hard[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'idPrefix' }
+    const sameBase = rows.filter(r => stripIdPrefix(baseId(normId(r.caseId))) === idKey)
+    if (sameBase.length > 0) {
+      const byName = ln === '' ? [] : sameBase.filter(r => looseName(r.mingcheng) === ln)
+      if (byName.length === 1) return { row: byName[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'idPrefix' }
+      if (sameBase.length === 1) return { row: sameBase[0], byName: false, kind: 'loose', baseCount: 1, looseRoute: 'idPrefix' }
+    }
+  }
+  // 2) 追踪项标识是子项级：等于某个子项标识，或以本项标识 + '_' 开头
+  const tid = normId(rec.traceItemId)
+  if (tid !== '') {
+    const hard = rows.filter(r => r.itemId !== '' && normId(r.itemId) === tid)
+    if (hard.length === 1) return { row: hard[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'traceSub' }
+    const itemRows = rows.filter(r => tid.startsWith(normId(r.itemItemId) + '_'))
+    if (itemRows.length > 0 && new Set(itemRows.map(r => r.itemItemId + '\0' + r.chapter)).size === 1) {
+      const byName = ln === '' ? [] : itemRows.filter(r => looseName(r.mingcheng) === ln)
+      if (byName.length === 1) return { row: byName[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'traceSub' }
+      if (itemRows.length === 1) return { row: itemRows[0], byName: false, kind: 'loose', baseCount: 1, looseRoute: 'traceSub' }
+    }
+  }
+  // 3) 全大纲按用例名：宽松归一后相等且唯一；再退到核心名（剥通用词与尾部序号）相等或互含且唯一
+  if (ln.length >= 4) {
+    const eq = rows.filter(r => looseName(r.mingcheng) === ln)
+    if (eq.length === 1) return { row: eq[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'name' }
+    const cn = coreName(rec.caseName)
+    if (cn.length >= 4) {
+      const hit = rows.filter(r => {
+        const c = coreName(r.mingcheng)
+        return c.length >= 4 && (c === cn || c.includes(cn) || cn.includes(c))
+      })
+      if (hit.length === 1) return { row: hit[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'core' }
     }
   }
   return null
@@ -376,6 +417,9 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
       )
     } else if (m.kind !== 'exact' && m.kind !== 'segdrop' && m.kind !== 'item' && m.baseCount > 1) {
       issues.warning('REGRESS_ID_AMBIG', '记录标识 ' + rec.caseId + ' 无用例尾号，对应测试项下有 ' + m.baseCount + ' 个用例，已按出现顺序取到（' + row.caseId + '），请人工核对', rec.caseName)
+    }
+    if (m.kind === 'loose' && (m.looseRoute === 'core' || (m.looseRoute === 'traceSub' && !m.byName))) {
+      issues.warning('REGRESS_LOOSE_MATCH', '记录用例 ' + rec.caseId + '（' + rec.caseName + '）的标识与大纲对不上，已按' + (m.looseRoute === 'core' ? '用例名近似' : '追踪项标识') + '匹配到「' + row.mingcheng + '」（' + row.caseId + '），请人工核对', rec.caseName)
     }
     if (rec.traceItemId !== '' && row.itemItemId !== '' && m.kind !== 'item') {
       // 记录「测试需求标识」可写测试项级（XQ_SU_MCPM）也可写用例级（XQ_SU_MCPM_SU03，WQ 记录习惯）——

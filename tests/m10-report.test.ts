@@ -1177,4 +1177,50 @@ describe('M10 记录标识范围写法与一位尾号（2026-12-26 内网形态�
     expect(none.rows[0].result).toBe('指令：指令正常综述\n指令异常：指令异常综述\n未测试')
     expect(none.stats.untested).toBe(1)
   })
+
+  test('子项段 + 一位尾号（YL_AC_TXXY-XN001_1，大纲标题标识不同）：剥尾号后删段，按用例名落位', () => {
+    const outline = extractOutline(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '性能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: fullItemTable('RS422 通信响应时间性能测试', 'XQ_AC_TXXY', '《某需求规格说明》3.40 通信', '通信需求描述原文。',
+          '1.RS422 通信响应时间性能测试（XQ_AC_TXXY_001）\n通信响应时间综述。',
+          '1.RS422 通信响应时间性能测试（XQ_AC_TXXY_001）\n1）执行响应时间测试，查看结果是否正确；') }
+      ]
+    }), new IssueCollector())
+    const first = extractRecordCases(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试记录', heading: 1 } },
+        recordTable('YL_AC_TXXY-XN001_1', 'RS422 通信响应时间性能测试', 'XQ_AC_TXXY-XN001', ['通过'], '结果正确', '')
+      ]
+    }), new IssueCollector())
+    const data = buildConfData(outline, first, [], PARAMS)
+    expect(data.stats.untested).toBe(0)
+    expect(data.rows[0].result.endsWith('结果正确\n经过测试，符合需求')).toBe(true)
+    expect(data.issues.some(i => i.code === 'REPORT_SEG_MATCH')).toBe(false)
+  })
+
+  test('诊断：记录里挂在本项下的用例（标识写法不同、对不上）要点名', () => {
+    // 两个子项的测试项：追踪项标识是子项级但子项标识对不上、用例名也无关 → 不猜，仍「未测试」，诊断点名这条记录
+    const outline = extractOutline(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: fullItemTable('项乙', 'XQ_B', '《某需求规格说明》3.2 功能乙', '功能乙需求描述原文。',
+          '1.用例乙一（XQ_B001）\n乙一综述。\n2.用例乙二（XQ_B002）\n乙二综述。',
+          '1.用例乙一（XQ_B001）\n1）执行操作一；\n2.用例乙二（XQ_B002）\n1）执行操作二；') }
+      ]
+    }), new IssueCollector())
+    const first = extractRecordCases(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试记录', heading: 1 } },
+        recordTable('YL_ZZ_OTHER_1', '别的名字', 'XQ_B_SUB', ['通过'], '期望文字', '')
+      ]
+    }), new IssueCollector())
+    const data = buildConfData(outline, first, [], PARAMS)
+    expect(data.stats.untested).toBe(1)
+    const d = data.untestedDiag[0]
+    expect(d.name).toBe('项乙')
+    expect(d.hints.some(h => h.includes('记录里挂在本项下的用例 1 个') && h.includes('YL_ZZ_OTHER_1') && h.includes('别的名字'))).toBe(true)
+  })
 })

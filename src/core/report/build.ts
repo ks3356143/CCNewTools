@@ -233,6 +233,11 @@ function aggregate(
           rec.caseName)
       }
     }
+    if (m.kind === 'loose' && !relocated && (m.looseRoute === 'core' || (m.looseRoute === 'traceSub' && !m.byName))) {
+      issues.warning('REPORT_LOOSE_MATCH',
+        '记录表 ' + rec.caseId + '（' + rec.caseName + '）的标识与大纲对不上，已按' + (m.looseRoute === 'core' ? '用例名近似' : '追踪项标识') +
+        '匹配到「' + row.mingcheng + '」（' + row.caseId + '），请人工核对', rec.caseName)
+    }
     agg.matched++
     agg.rowOfRec.set(recIdx, row)
     const key = keyOf(row.itemItemId, row.chapter)
@@ -1021,13 +1026,13 @@ function diagnoseUntested(it: TestItem, myRows: CaseRow[], records: RecordCase[]
     return x.includes(y) || y.includes(x)
   }
   const norm = (id: string): string => clean(id).replace(/-/g, '_').toUpperCase()
-  const base = (id: string): string => norm(id).replace(/_\d{2,}$/, '')
+  const base = (id: string): string => norm(id).replace(/_\d+$/, '')
   const where = (i: number): string => {
     const row = agg.rowOfRec.get(i)
     return row === undefined ? '该记录未匹配' : '该记录已匹配到「' + row.mingcheng + '」（' + row.caseId + '）'
   }
   const hints: string[] = []
-  const add = (h: string): void => { if (hints.length < 8 && !hints.includes(h)) hints.push(h) }
+  const add = (h: string): void => { if (hints.length < 9 && !hints.includes(h)) hints.push(h) }
   if (myRows.length === 0) add('大纲里该测试项没有用例行')
   for (const r of myRows) {
     const all = records.map((rec, i) => ({ rec, i }))
@@ -1054,6 +1059,16 @@ function diagnoseUntested(it: TestItem, myRows: CaseRow[], records: RecordCase[]
   const sameItem = records.filter(rec => rec.traceItemName !== '' && clean(rec.traceItemName) === clean(it.name) && norm(rec.traceItemId) !== norm(it.itemId))
   if (sameItem.length > 0) {
     add('记录里有测试项名相同的用例 ' + sameItem.length + ' 个（追踪项标识 ' + [...new Set(sameItem.map(rec => rec.traceItemId || '空'))].slice(0, 3).join('、') + '，大纲为 ' + it.itemId + '）')
+  }
+  // 记录里挂在本测试项下的用例（标识或追踪项标识以本项标识开头）：区分「没记录」与「写法不同对不上」
+  const itemBase = 'YL_' + norm(it.itemId).replace(/^XQ_/, '')
+  const traceBase = norm(it.itemId)
+  const inItem = records.filter(rec => {
+    const rb = base(rec.caseId)
+    return rb === itemBase || rb.startsWith(itemBase + '_') || norm(rec.traceItemId) === traceBase || norm(rec.traceItemId).startsWith(traceBase + '_')
+  })
+  if (inItem.length > 0) {
+    add('记录里挂在本项下的用例 ' + inItem.length + ' 个：' + inItem.slice(0, 4).map(rec => rec.caseId + '「' + rec.caseName + '」').join('；') + (inItem.length > 4 ? ' …' : ''))
   }
   return { cases: myRows.map(r => r.caseId + ' ' + r.mingcheng), hints }
 }
