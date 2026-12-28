@@ -98,10 +98,7 @@ export function logUploadStart(req: Request, tag: string): void {
   if (cl > 0) appendLog(`上传开始：${(cl / 1048576).toFixed(1)}MB（${tag}）`)
 }
 
-/** 小工具产物交付阈值（2026-12-24：内网实测 >60MB 文档被旧 64MB 直出上限拒绝，改沿用大文档落盘交付规则 10 §5.3）：
- *  ≤10MB 直出 base64 供浏览器下载；>10MB 只给落盘路径（浏览器不扛大 base64 JSON）。五个工具同一阈值 */
-export const INLINE_MAX_MB = 10
-export const INLINE_MAX_BYTES = INLINE_MAX_MB * 1024 * 1024
+/** 所有产物不分大小一律附 base64 供浏览器直接下载（2026-12-28 用户拍板取消 10MB 阈值），数据目录落盘副本照常保留 */
 
 /** 异常 → 可读消息（各处理函数 catch 里统一用） */
 export function errMsg(e: unknown): string {
@@ -129,8 +126,7 @@ export function saveGenerated(dirName: string, name: string, buf: Buffer): { nam
   return { name, sizeKB: (buf.length / 1024).toFixed(1), path }
 }
 
-/** 落盘失败降级（2026-12-28）：≤10MB 有 base64 下载兜底时，文件被 Word 锁定不拦下载，返回提示文案；
- *  >10MB 无浏览器直下载通道时必须报错让用户处理占用。 */
+/** 落盘副本降级（2026-12-28）：所有产物都有 base64 浏览器下载兜底，落盘失败（如被 Word 锁定）不拦下载，只返回提示文案 */
 export function trySaveGenerated(
   dirName: string,
   name: string,
@@ -139,13 +135,10 @@ export function trySaveGenerated(
   try {
     return { info: saveGenerated(dirName, name, buf) }
   } catch (e) {
-    if (buf.length > INLINE_MAX_BYTES) {
-      throw new Error(`${name} 写入数据目录失败（可能正被 Word 打开，且文件超过 10MB 需落盘取用），请关闭占用后重试：` + errMsg(e))
-    }
     appendLog(`ERROR 产物落盘失败 ${name}：${errMsg(e)}`)
     return {
       info: { name, sizeKB: (buf.length / 1024).toFixed(1), path: '' },
-      note: `${name} 未能写入数据目录（可能正被 Word 打开），产物已生成，请点「下载」保存或关闭占用后重新生成`
+      note: `${name} 未能保存到数据目录（可能正被 Word 打开），产物已生成可直接下载，如需数据目录副本请关闭占用后重新生成`
     }
   }
 }

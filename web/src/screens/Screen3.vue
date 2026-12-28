@@ -37,7 +37,7 @@ function restart(): void {
 }
 function dl(which: 'spec' | 'rec'): void {
   const r = store.genResult!
-  // v1.3.0 双轨：≤10MB 响应带 base64 可下载；大文档无 base64，按落盘路径取用；记录被跳过时只有说明可下载
+  // 浏览器下载：所有大小响应均带 base64；记录被跳过时只有说明可下载
   const base64 = which === 'spec' ? r.spec : r.rec
   if (!base64) return
   downloadBase64(base64, which === 'spec' ? r.specName : r.recName)
@@ -119,8 +119,8 @@ const recKB = computed(() => (store.genResult?.rec ? base64KB(store.genResult.re
             </div>
           </div>
         </div>
-        <div v-if="!specKB || (!recKB && !store.genResult?.recSkipped)" class="saved-hint">
-          大文档不再经浏览器下载，请打开上方目录取用文件
+        <div v-if="!store.genResult?.spec || (!store.genResult?.rec && !store.genResult?.recSkipped)" class="saved-hint">
+          部分产物已直接写入数据目录，请打开上方目录取用文件
         </div>
 
         <div class="logtoggle">

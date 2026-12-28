@@ -177,9 +177,9 @@ async function generate(): Promise<void> {
   }
 }
 
-function download(f: { name: string; doc?: string }): void {
+function download(f: { name: string; doc?: string; path?: string }): void {
   if (f.doc) downloadBase64(f.doc, f.name)
-  else showToast('产物超过 10MB，未附下载，请到生成目录取文件')
+  else showToast('未收到浏览器下载数据，请到数据目录生成文件夹查找或重试')
 }
 
 
@@ -395,7 +395,7 @@ onMounted(() => {
           <v-icon size="20" color="primary">mdi-file-word</v-icon>
           <div class="f-main">
             <div class="f-name">{{ f.name }}</div>
-            <div class="f-meta">{{ f.sizeKB }} KB · 已写入 数据/生成/ 目录</div>
+            <div class="f-meta">{{ f.sizeKB }} KB · {{ f.path ? '已同步副本到 数据/生成/ 目录' : '可直接下载' }}</div>
           </div>
           <v-btn size="small" color="primary" variant="tonal" @click="download(f)">
             <v-icon size="15" class="mr-1">mdi-download</v-icon>下载

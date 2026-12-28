@@ -12,7 +12,7 @@ import { IssueCollector, DEFAULT_PARAMS } from '../../core/domain.ts'
 import { sha132 } from '../../core/persistence.ts'
 import { recordParse, recordGenerated, projectId, readProjectSource } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, logUploadStart, INLINE_MAX_BYTES, errMsg, readUpload, trySaveGenerated } from './shared.ts'
+import { templateFile, logUploadStart, errMsg, readUpload, trySaveGenerated } from './shared.ts'
 import { resolveOutlineForRegress } from './regress.ts'
 
 /** 工具四生成（14）：大纲 + 首轮记录（项目库或现场上传）+ 回归记录（可选上传）→ 表38 需求符合性对照。
@@ -81,7 +81,7 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
       t26Rows: data.t26Rows,
       ...data.vars
     }))
-    // 落盘交付沿用工具三规则：数据/生成/<大纲项目id12>/，≤10MB 附 base64 下载
+    // 落盘副本 + 浏览器下载（2026-12-28 取消 10MB 阈值）：一律附 base64
     const sr = trySaveGenerated(projectId(outline.info.hash), '软件测评报告-生成.docx', docBuf)
     const saved = sr.info
     if (freshUpload) {
@@ -99,7 +99,7 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
       ...(sr.note ? { saveNote: sr.note } : {}),
       files: [{
         ...saved,
-        ...(docBuf.length <= INLINE_MAX_BYTES ? { doc: docBuf.toString('base64') } : {})
+        doc: docBuf.toString('base64')
       }],
       stats: data.stats,
       issues: [...issues.issues, ...data.issues],

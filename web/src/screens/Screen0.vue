@@ -184,7 +184,8 @@ function trackGlow(e: MouseEvent): void {
 .group { width: 100%; max-width: 1240px; margin: 34px auto 0; }
 .group + .group { margin-top: 30px; }
 .group-head {
-  display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px;
+  /* 居中而非基线对齐：group-title 是 inline-flex 且首子项是 5px 色块，基线会锚在色块上把文字压低 */
+  display: flex; align-items: center; gap: 12px; margin-bottom: 14px;
   animation: rise var(--cn-dur-5) var(--cn-ease-out) both;
   animation-delay: 130ms;
 }

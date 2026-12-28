@@ -12,7 +12,7 @@ import { renderTemplate } from '../../core/render/docx.ts'
 import { sha132 } from '../../core/persistence.ts'
 import { recordParse, recordGenerated, projectId, readProjectSource, loadProject, sourceTypeOf } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, fixFileName, logUploadStart, INLINE_MAX_BYTES, errMsg, readUpload, trySaveGenerated } from './shared.ts'
+import { templateFile, fixFileName, logUploadStart, errMsg, readUpload, trySaveGenerated } from './shared.ts'
 
 /**
  * 回归测试说明工具（工具三）：配对大纲（项目库或上传）→ 全量解析大纲测试项
@@ -180,8 +180,7 @@ export async function apiRegressGenerate(req: Request): Promise<Response> {
       if (sr.note) saveNotes.push(sr.note)
       return {
         ...sr.info,
-        // ≤10MB 附 base64 供浏览器直接下载；超大产物走 path 提示
-        ...(o.buf.length <= INLINE_MAX_BYTES ? { doc: o.buf.toString('base64') } : {})
+        doc: o.buf.toString('base64')
       }
     })
     appendLog(

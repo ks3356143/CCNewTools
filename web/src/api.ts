@@ -63,19 +63,19 @@ export async function generate(outline: { name: string; hash: string }, cases: C
   return post<GenerateResponse>('/api/generate', { outline: outline, cases: cases, params: params })
 }
 
-/** 追踪文档生成响应（12-追踪文档工具）：单文档，≤10MB 附 base64 双轨下载 */
+/** 追踪文档生成响应（12-追踪文档工具）：单文档，附 base64 下载 */
 export interface TraceGenerateResponse {
   ok: boolean
   error?: string
   name: string
   sizeKB: string
   files?: GeneratedFile[]
-  /** ≤10MB 时携带 base64；大文档只有落盘路径 */
+  /** base64 内容（所有大小均附） */
   doc?: string
   saveNote?: string
 }
 
-/** 回归生成响应（2026-11-22 双产物）：回归测试说明 + 回归测试记录两份文件，≤10MB 各附 base64 */
+/** 回归生成响应：回归测试说明 + 回归测试记录两份文件，各附 base64 */
 export interface RegressGenerateResponse {
   ok: boolean
   error?: string
@@ -137,14 +137,21 @@ export async function traceOpen(id: string, mode?: string): Promise<TraceParseRe
 
 /** base64 → 浏览器下载 */
 export function downloadBase64(base64: string, filename: string): void {
-  const bytes = Uint8Array.from(atob(base64), ch => ch.charCodeAt(0))
+  // 大产物（几十~上百MB）也能顺畅下载：分块写入预分配数组避免高阶函数逐字符回调开销；URL 延迟 60s 回收防大文件未写完被释放
+  const bin = atob(base64)
+  const bytes = new Uint8Array(bin.length)
+  const CHUNK = 65536
+  for (let i = 0; i < bin.length; i += CHUNK) {
+    const end = Math.min(i + CHUNK, bin.length)
+    for (let j = i; j < end; j++) bytes[j] = bin.charCodeAt(j)
+  }
   const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
   a.download = filename
   a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 5000)
+  setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 
 export function base64KB(base64: string): string {
@@ -176,7 +183,7 @@ export async function regressParse(
   return (await res.json()) as RegressParseResponse
 }
 
-/** 回归生成：勾选的大纲 caseId + 全局参数 → 回归测试说明 docx（≤10MB 附 base64） */
+/** 回归生成：勾选的大纲 caseId + 全局参数 → 回归测试说明与回归记录 docx */
 export async function regressGenerate(
   outline: { name: string; hash: string },
   record: { name: string; hash: string },
@@ -232,12 +239,13 @@ export async function reportGenerate(
 
 /* ---------------- 小工具集合（15-小工具集合） ---------------- */
 
-/** 说明→记录 / 记录→说明 转换响应：≤10MB 直出 base64（doc）；>10MB 落盘交付（path + sizeKB，无 doc） */
+/** 说明→记录 / 记录→说明 转换响应：一律带 base64（doc）供浏览器下载；path 为数据目录副本路径（可选） */
 export interface ToolsConvertResponse {
   ok: boolean
   error?: string
   doc?: string
   path?: string
+  saveNote?: string
   sizeKB?: string
   name?: string
   stats?: { cases: number; steps: number; tables?: number }
@@ -256,12 +264,13 @@ export async function toolsConvert(
   return (await res.json()) as ToolsConvertResponse
 }
 
-/** 单元格填充 / 清空 / 提取响应（>10MB 产物落盘交付：path + sizeKB，无 doc） */
+/** 单元格填充 / 清空 响应：一律带 base64（doc）供浏览器下载 */
 export interface ToolsCellsResponse {
   ok: boolean
   error?: string
   doc?: string
   path?: string
+  saveNote?: string
   sizeKB?: string
   hit?: number
   filled?: number
@@ -337,7 +346,7 @@ export interface ToolsCleanupResponse {
   issues?: Issue[]
 }
 
-/** 外发清理：三项可多选；≤10MB 直出 base64，>10MB 落盘交付（path + sizeKB，无 doc） */
+/** 外发清理：三项可多选；一律带 base64 供浏览器下载 */
 export async function toolsCleanup(file: File, options: ToolsCleanupOptions): Promise<ToolsCleanupResponse> {
   const form = new FormData()
   form.append('file', file)

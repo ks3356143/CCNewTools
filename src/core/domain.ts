@@ -52,7 +52,7 @@ export const DEFAULT_PARAMS: GlobalParams = {
   configName: '',
   init: '外接设备或软件运行正常',
   constraint: '软件正常工作，环境连接正常',
-  designer: '陈俊亦',
+  designer: 'XX',
   testTime: new Date().toISOString().slice(0, 10),
   tester: '',
   monitor: ''

@@ -57,14 +57,14 @@ export interface GeneratedFile {
 export interface GenerateResponse {
   ok: boolean
   error?: string
-  /** 产物落盘信息（v1.3.0 起恒有：数据/生成/<项目>/ 下生成的文档） */
+  /** 产物落盘信息（尽力落盘数据目录副本） */
   files?: GeneratedFile[]
   /** 测试记录超 Word 可用边界被跳过时为 true（v1.3.0），recNote 给说明 */
   recSkipped?: boolean
   recNote?: string
   /** 落盘失败但已返回 base64 时的降级提示（2026-12-28） */
   saveNote?: string
-  /** base64 下载双轨：≤10MB 时携带，大文档不传（免浏览器大内存） */
+  /** base64 下载内容（所有大小均附） */
   spec?: string
   rec?: string
   specName: string

@@ -5,7 +5,7 @@ import { DEFAULT_PARAMS, type GlobalParams } from '../../core/domain.ts'
 import type { CaseRow } from '../../core/convert/rows.ts'
 import { projectId, recordGenerated, isProjectId } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, INLINE_MAX_BYTES, renderDoc, trySaveGenerated, specAuxRows } from './shared.ts'
+import { templateFile, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, renderDoc, trySaveGenerated, specAuxRows } from './shared.ts'
 
 export async function apiGenerate(req: Request): Promise<Response> {
   const body = (await req.json()) as { outline: { name: string; hash?: string }; cases: CaseRow[]; params: GlobalParams }
@@ -71,9 +71,9 @@ export async function apiGenerate(req: Request): Promise<Response> {
     recNote: recSkipped
       ? `用例数 ${cases.length} 超出测试记录文档的 Word 可用范围（上限 ${RECORD_CASE_LIMIT} 例），本批仅生成测试说明。如需完整测试记录，请把大纲按测试类型拆分成几个分册分别导入生成`
       : undefined,
-    // ≤10MB 保留下载双轨（习惯延续）；大文档只给落盘路径，免浏览器大内存；记录被跳过时说明照常可下载
-    ...(specBuf.length <= INLINE_MAX_BYTES ? { spec: specBuf.toString('base64') } : {}),
-    ...(recBuf !== null && recBuf.length <= INLINE_MAX_BYTES ? { rec: recBuf.toString('base64') } : {}),
+    // 所有产物一律浏览器可下载（2026-12-28 取消 10MB 阈值）；记录被跳过时说明照常可下载
+    spec: specBuf.toString('base64'),
+    ...(recBuf !== null ? { rec: recBuf.toString('base64') } : {}),
     // 固定文件名（2026-10-01 用户定稿）：与模板名区分的短名，不带大纲名前缀
     specName: '测试说明-生成.docx',
     recName: '测试记录-生成.docx'

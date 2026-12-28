@@ -232,6 +232,7 @@ async function convert(): Promise<void> {
       error.value = r.error ?? '转换失败'
       return
     }
+    if ('saveNote' in r && typeof r.saveNote === 'string' && r.saveNote !== '') showToast(r.saveNote)
     result.value = {
       name: r.name ?? '转换结果.docx',
       doc: r.doc,
@@ -262,6 +263,7 @@ async function fill(): Promise<void> {
       error.value = r.error ?? '填充失败'
       return
     }
+    if ('saveNote' in r && typeof r.saveNote === 'string' && r.saveNote !== '') showToast(r.saveNote)
     result.value = {
       name: '已填充-' + fileName.value,
       doc: r.doc,
@@ -287,6 +289,7 @@ async function clear(): Promise<void> {
       error.value = r.error ?? '清空失败'
       return
     }
+    if ('saveNote' in r && typeof r.saveNote === 'string' && r.saveNote !== '') showToast(r.saveNote)
     result.value = {
       name: '已清空-' + fileName.value,
       doc: r.doc,
@@ -365,6 +368,7 @@ async function cleanup(): Promise<void> {
       error.value = r.error ?? '清理失败'
       return
     }
+    if ('saveNote' in r && typeof r.saveNote === 'string' && r.saveNote !== '') showToast(r.saveNote)
     result.value = {
       name: r.name ?? '已清理.docx',
       doc: r.doc,
@@ -628,14 +632,14 @@ function setRound(r: StatsRound): void {
           <div class="res-info">
             <div class="res-name">{{ result.name }}</div>
             <div class="res-meta">
-              {{ result.sizeKB }} KB<span v-if="result.path !== undefined"> · 已保存到数据目录</span><span v-if="stats !== null"> · {{ stats.cases }} 例 / {{ stats.steps }} 步</span><span v-if="stats !== null && stats.tables !== undefined"> · 换表 {{ stats.tables }} 张</span><span v-if="cellsNote !== ''"> · {{ cellsNote }}</span><span v-if="cleanupNote !== ''"> · {{ cleanupNote }}</span>
+              {{ result.sizeKB }} KB<span v-if="result.path !== undefined"> · 已同步副本到数据目录</span><span v-if="stats !== null"> · {{ stats.cases }} 例 / {{ stats.steps }} 步</span><span v-if="stats !== null && stats.tables !== undefined"> · 换表 {{ stats.tables }} 张</span><span v-if="cellsNote !== ''"> · {{ cellsNote }}</span><span v-if="cleanupNote !== ''"> · {{ cleanupNote }}</span>
             </div>
             <div v-if="result.path !== undefined" class="res-path u-mono">{{ result.path }}</div>
           </div>
         </div>
         <v-btn v-if="result.doc !== undefined" color="primary" variant="tonal" size="small" @click="download">下载</v-btn>
       </div>
-      <div v-if="result.path !== undefined" class="res-hint">大文档不再经浏览器下载，请打开上方目录取用文件</div>
+      <div v-if="result.doc === undefined && result.path !== undefined" class="res-hint">未附浏览器下载数据，请打开上方目录取用文件</div>
     </div>
 
     <div v-if="issues.length > 0" class="issues">

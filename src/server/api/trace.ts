@@ -15,7 +15,7 @@ import { sha132 } from '../../core/persistence.ts'
 import { loadSettings } from '../store.ts'
 import { loadProject, recordParse, recordGenerated, projectId, sourceFileOf, sourceTypeOf, isProjectId } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, readTemplateGrid, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, TRACE_LOOPS, TRACE_MODES, INLINE_MAX_BYTES, errMsg, readUpload, renderDoc, trySaveGenerated, type TraceMode } from './shared.ts'
+import { templateFile, readTemplateGrid, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, TRACE_LOOPS, TRACE_MODES, errMsg, readUpload, renderDoc, trySaveGenerated, type TraceMode } from './shared.ts'
 import { parseOutlineCases } from './parse.ts'
 
 /**
@@ -400,7 +400,7 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
   const buf = applyVmergeToDocx(buf0, rows, 2)
   const elapsed = Date.now() - t0
 
-  // 落盘交付（10-大文档处理 5.3 规则沿用）：写 数据/生成/<项目id12>/，≤10MB 附 base64 下载
+  // 落盘副本 + 浏览器下载双通道（2026-12-28 取消 10MB 阈值）：一律附 base64 供浏览器直接下载
   const name = '追踪文档-生成.docx'
   const saved = id12 !== null ? trySaveGenerated(id12, name, buf) : null
   const files = saved !== null ? [saved.info] : []
@@ -413,7 +413,7 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
     sizeKB: (buf.length / 1024).toFixed(1),
     files: files,
     ...(saved?.note ? { saveNote: saved.note } : {}),
-    // ≤10MB 保留下载双轨（习惯延续）；大文档只给落盘路径，免浏览器大内存
-    ...(buf.length <= INLINE_MAX_BYTES ? { doc: buf.toString('base64') } : {})
+    // 浏览器下载（所有大小均附）
+    doc: buf.toString('base64')
   })
 }

@@ -68,7 +68,7 @@ describe('M4 /api/parse', () => {
     expect(data.stats).toEqual({ items: 1, cases: 2, steps: 2 })
     expect(data.cases.map((c: any) => c.caseId)).toEqual(['YL_A_B_001', 'YL_A_B_002'])
     expect(data.cases[0].summary).toBe('用例一综述。')
-    expect(data.params.designer).toBe('陈俊亦')
+    expect(data.params.designer).toBe('XX')
     expect(data.theme).toBe('light')
   })
 

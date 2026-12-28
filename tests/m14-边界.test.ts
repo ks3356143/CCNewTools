@@ -7,7 +7,7 @@ import { handle } from '../src/server/app.ts'
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../src/core/domain.ts'
 import { checkRecord } from '../src/core/tools/checkup.ts'
 
-/** M14 大文档与上限边界（发版后补验）：2000 例拒绝 / 大产物落盘交付（>10MB 不直出 base64，>64MB 照常成功）/ >20MB 分块路径体检 */
+/** M14 大文档与上限边界（发版后补验）：2000 例拒绝 / 大产物一律浏览器下载（取消 10MB 阈值，副本尽力落盘）/ >20MB 分块路径体检 */
 
 beforeAll(() => {
   process.env.CC_DATA_DIR = mkdtempSync(join(tmpdir(), 'cc-m14-'))
@@ -124,50 +124,51 @@ describe('用例数上限', () => {
   }, 120000)
 })
 
-describe('大产物落盘交付（≤10MB 直出 base64，>10MB 落盘 数据/生成/小工具-<hash>/）', () => {
-  test('说明→记录 产物超 64MB 照常成功：不返回 base64，落盘返回 path 且文件完整', async () => {
-    // 88MB 伪随机文本 → 产物 zip ≈ 66MB（62 字符表约 5.95 bit/字符，压完仍超 64MB）
+describe('大产物浏览器下载交付（2026-12-28 取消 10MB 阈值：一律返回 base64 doc，数据目录副本尽力保留）', () => {
+  test('说明→记录 产物超 64MB 照常返回 base64 可下载，同时保留落盘副本', async () => {
     const r = await postSpec2rec(specDoc(2, 88 * 1024 * 1024))
     expect(r.status).toBe(200)
     expect(r.body.ok).toBe(true)
-    expect(r.body.doc).toBeUndefined()
+    expect(typeof r.body.doc).toBe('string')
     expect(r.body.name).toBe('测试记录-转换.docx')
+    const buf = Buffer.from(r.body.doc ?? '', 'base64')
+    expect(buf[0]).toBe(0x50)
+    expect(buf[1]).toBe(0x4b)
+    expect(buf.length).toBeGreaterThan(64 * 1024 * 1024)
+    // 数据目录副本同时存在
     expect(r.body.path).toContain(join('生成', '小工具-'))
-    expect(r.body.path?.endsWith('测试记录-转换.docx')).toBe(true)
     expect(existsSync(r.body.path ?? '')).toBe(true)
-    expect(statSync(r.body.path ?? '').size).toBeGreaterThan(64 * 1024 * 1024)
-    expect(r.body.sizeKB).toBeDefined()
+    expect(statSync(r.body.path ?? '').size).toBe(buf.length)
     expect(r.body.stats?.cases).toBe(2)
   }, 600000)
 
-  test('记录→说明 产物超 10MB：落盘返回 path，不再走 base64', async () => {
-    // 16MB 伪随机文本 → 产物 zip ≈ 12MB（>10MB 阈值、<64MB 旧上限）
+  test('记录→说明 产物超 10MB 也返回 base64 doc（不再只给落盘路径）', async () => {
     const r = await postRec2spec(recDocLarge(2, 16 * 1024 * 1024))
     expect(r.status).toBe(200)
     expect(r.body.ok).toBe(true)
-    expect(r.body.doc).toBeUndefined()
+    expect(typeof r.body.doc).toBe('string')
     expect(r.body.name).toBe('测试说明-转换.docx')
+    const buf = Buffer.from(r.body.doc ?? '', 'base64')
+    expect(buf.length).toBeGreaterThan(10 * 1024 * 1024)
+    expect(buf[0]).toBe(0x50)
     expect(r.body.path).toContain(join('生成', '小工具-'))
-    expect(r.body.path?.endsWith('测试说明-转换.docx')).toBe(true)
     expect(existsSync(r.body.path ?? '')).toBe(true)
-    expect(statSync(r.body.path ?? '').size).toBeGreaterThan(10 * 1024 * 1024)
     expect(r.body.stats?.cases).toBe(2)
   }, 300000)
 
-  test('产物 ≤10MB（12MB 填充 → 约 9MB）仍直出 base64，不落盘', async () => {
+  test('产物 ≤10MB 同样直出 base64，且落盘副本路径有效', async () => {
     const r = await postSpec2rec(specDoc(2, 12 * 1024 * 1024))
     expect(r.status).toBe(200)
     expect(r.body.ok).toBe(true)
     expect(typeof r.body.doc).toBe('string')
-    expect(r.body.path).toBeUndefined()
     const buf = Buffer.from(r.body.doc ?? '', 'base64')
     expect(buf.length).toBeLessThanOrEqual(10 * 1024 * 1024)
-    // zip 文件头
     expect(buf[0]).toBe(0x50)
     expect(buf[1]).toBe(0x4b)
+    expect(existsSync(r.body.path ?? '')).toBe(true)
   }, 300000)
 
-  test('外发清理 产物超 10MB → 落盘；文件名带路径分隔符只取基名（不穿越目录）', async () => {
+  test('外发清理 产物超 10MB 返回 doc；落盘副本文件名带路径分隔符只取基名（不穿越目录）', async () => {
     const form = new FormData()
     form.append('file', new File([new Uint8Array(recDocLarge(2, 16 * 1024 * 1024))], '../../逃逸.docx'))
     form.append('options', JSON.stringify({ acceptRevisions: true, clearComments: true, clearProps: true }))
@@ -175,16 +176,16 @@ describe('大产物落盘交付（≤10MB 直出 base64，>10MB 落盘 数据/�
     const body = await res.json() as { ok: boolean; doc?: string; path?: string; name?: string; sizeKB?: string }
     expect(res.status).toBe(200)
     expect(body.ok).toBe(true)
-    expect(body.doc).toBeUndefined()
+    expect(typeof body.doc).toBe('string')
+    expect(Buffer.from(body.doc ?? '', 'base64').length).toBeGreaterThan(10 * 1024 * 1024)
     expect(body.path).not.toContain('..')
     expect(body.path?.endsWith('已清理-逃逸.docx')).toBe(true)
     expect(body.path).toContain(join('生成', '小工具-'))
     expect(existsSync(body.path ?? '')).toBe(true)
-    expect(statSync(body.path ?? '').size).toBeGreaterThan(10 * 1024 * 1024)
     expect(body.sizeKB).toBeDefined()
   }, 300000)
 
-  test('单元格填充 产物超 10MB → 落盘返回 path', async () => {
+  test('单元格填充 产物超 10MB 返回 doc 与副本路径', async () => {
     const form = new FormData()
     form.append('file', new File([new Uint8Array(recDocLarge(2, 16 * 1024 * 1024))], '大记录.docx'))
     form.append('label', '实测结果')
@@ -193,16 +194,14 @@ describe('大产物落盘交付（≤10MB 直出 base64，>10MB 落盘 数据/�
     const body = await res.json() as { ok: boolean; doc?: string; path?: string; sizeKB?: string; hit?: number; filled?: number }
     expect(res.status).toBe(200)
     expect(body.ok).toBe(true)
-    expect(body.doc).toBeUndefined()
+    expect(typeof body.doc).toBe('string')
     expect(body.path?.endsWith('已填充-大记录.docx')).toBe(true)
-    expect(body.path).toContain(join('生成', '小工具-'))
     expect(existsSync(body.path ?? '')).toBe(true)
-    expect(statSync(body.path ?? '').size).toBeGreaterThan(10 * 1024 * 1024)
     expect(body.sizeKB).toBeDefined()
     expect(typeof body.hit).toBe('number')
   }, 300000)
 
-  test('数据目录不可写 → 400 明确报错（不静默不产出半成品）', async () => {
+  test('数据目录不可写 → 降级仍 200 返回浏览器可下载 doc + saveNote 提示', async () => {
     const original = process.env.CC_DATA_DIR
     const blocker = join(mkdtempSync(join(tmpdir(), 'cc-m14-file-')), 'not-a-dir')
     writeFileSync(blocker, 'x')
@@ -212,11 +211,13 @@ describe('大产物落盘交付（≤10MB 直出 base64，>10MB 落盘 数据/�
       form.append('file', new File([new Uint8Array(recDocLarge(2, 16 * 1024 * 1024))], '大记录.docx'))
       form.append('options', JSON.stringify({ acceptRevisions: true, clearComments: true, clearProps: true }))
       const res = await fetch(base + '/api/tools/cleanup', { method: 'POST', body: form })
-      const body = await res.json() as { ok: boolean; error?: string; doc?: string }
-      expect(res.status).toBe(400)
-      expect(body.ok).toBe(false)
-      expect(body.doc).toBeUndefined()
-      expect(body.error).toContain('写入数据目录失败')
+      const body = await res.json() as { ok: boolean; saveNote?: string; doc?: string; path?: string }
+      expect(res.status).toBe(200)
+      expect(body.ok).toBe(true)
+      expect(typeof body.doc).toBe('string')
+      expect(Buffer.from(body.doc ?? '', 'base64').length).toBeGreaterThan(10 * 1024 * 1024)
+      expect(body.path).toBeUndefined()
+      expect(body.saveNote).toContain('下载')
     } finally {
       if (original === undefined) delete process.env.CC_DATA_DIR
       else process.env.CC_DATA_DIR = original

@@ -1,5 +1,5 @@
 /**
- * 小工具集合（工具五，15）：无状态，不进项目库；产物 ≤10MB 直出 base64，大产物落盘 数据/生成/小工具-<hash>/。
+ * 小工具集合（工具五，15）：无状态，不进项目库；产物一律浏览器下载，同时尽力落盘副本到 数据/生成/小工具-<hash>/。
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -14,10 +14,10 @@ import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../../core/do
 import { sha132 } from '../../core/persistence.ts'
 import { appendLog } from '../log.ts'
 import { dataRoot } from '../store.ts'
-import { templateFile, logUploadStart, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, INLINE_MAX_BYTES, errMsg, readUpload, renderDoc, specAuxRows } from './shared.ts'
+import { templateFile, logUploadStart, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, errMsg, readUpload, renderDoc, specAuxRows } from './shared.ts'
 
 /* ------------------------------------------------------------------ *
- * 小工具集合（工具五，15-小工具集合）：无状态，不进项目库；≤10MB 直出 base64，>10MB 落盘 数据/生成/小工具-<hash>/
+ * 小工具集合（工具五，15-小工具集合）：无状态，不进项目库；产物一律浏览器下载，同时尽力落盘副本到 数据/生成/小工具-<hash>/
  * ------------------------------------------------------------------ */
 
 /** 落盘文件名兜底：剥离路径、替换非法字符，防构造文件名把产物写出 数据/生成/小工具-<hash>/ */
@@ -27,24 +27,31 @@ function safeBaseName(name: string): string {
 }
 
 /**
- * 小工具产物交付（2026-12-24 大文档落盘交付，15 §18）：≤10MB 直出 base64 供浏览器下载；
- * >10MB 写 数据/生成/小工具-<源文档哈希12>/ 只回路径；写盘失败给明确报错（不静默、不返回半成品）
+ * 小工具产物交付（2026-12-28 用户拍板取消 10MB 阈值）：所有大小一律返回 base64 供浏览器直接下载；
+ * 同时尽力落盘副本到 数据/生成/小工具-<源文档哈希12>/，落盘失败只给 saveNote 提示、绝不阻断浏览器下载。
  */
-function deliverToolDoc(srcBuf: Buffer, outBuf: Buffer, outName: string): { delivery: { doc: string } | { path: string }; sizeKB: string; savedTo: string } {
+function deliverToolDoc(
+  srcBuf: Buffer,
+  outBuf: Buffer,
+  outName: string
+): { delivery: { doc: string; path?: string; saveNote?: string }; sizeKB: string; savedTo: string } {
   const sizeKB = (outBuf.length / 1024).toFixed(1)
-  if (outBuf.length <= INLINE_MAX_BYTES) {
-    return { delivery: { doc: outBuf.toString('base64') }, sizeKB, savedTo: '' }
-  }
   const id12 = sha132(srcBuf).slice(0, 12)
   const dir = join(dataRoot(), '生成', '小工具-' + id12)
   const outPath = join(dir, outName)
   try {
     mkdirSync(dir, { recursive: true })
     writeFileSync(outPath, outBuf)
+    return { delivery: { doc: outBuf.toString('base64'), path: outPath }, sizeKB, savedTo: '，已同步副本到 数据/生成/小工具-' + id12 }
   } catch (e) {
-    throw new Error(`产物 ${sizeKB}KB 写入数据目录失败（请确认数据目录可写、磁盘空间充足）：` + (e instanceof Error ? e.message : String(e)))
+    const msg = e instanceof Error ? e.message : String(e)
+    appendLog(`ERROR 小工具产物落盘失败 ${outName}：${msg}`)
+    return {
+      delivery: { doc: outBuf.toString('base64'), saveNote: `数据目录副本写入失败（${outName} 可能正被 Word 打开），可直接点「下载」保存到浏览器下载目录` },
+      sizeKB,
+      savedTo: ''
+    }
   }
-  return { delivery: { path: outPath }, sizeKB, savedTo: '，已落盘 数据/生成/小工具-' + id12 }
 }
 
 /** 说明→记录 / 记录→说明：解析文档用例表 → 模板数据行 → 现有渲染管线 */

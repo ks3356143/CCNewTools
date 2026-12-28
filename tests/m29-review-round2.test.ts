@@ -163,7 +163,7 @@ describe('M29 ④ 工具二范围标识优先按起头对齐', () => {
 })
 
 describe('M29 ⑤ 产物落盘原子写与 Word 占用降级', () => {
-  test('saveGenerated 原子写不留 .tmp；trySaveGenerated 小文件被占给 note、大文件抛错', () => {
+  test('saveGenerated 原子写不留 .tmp；trySaveGenerated 大小文件被占都只给 note 降级（都有 base64 兜底）', () => {
     const sub = 'm29-atomic-' + Date.now()
     const dir = join(dataDir, '生成', sub)
     const ok = trySaveGenerated(sub, '正常.docx', Buffer.from('hello'))
@@ -176,7 +176,9 @@ describe('M29 ⑤ 产物落盘原子写与 Word 占用降级', () => {
     const degraded = trySaveGenerated(sub, '占用.docx', Buffer.from('small body'))
     expect(degraded.info.path).toBe('')
     expect(degraded.note).toContain('下载')
-    expect(() => trySaveGenerated(sub, '占用.docx', Buffer.alloc(11 * 1024 * 1024))).toThrow()
+    const bigDegraded = trySaveGenerated(sub, '占用.docx', Buffer.alloc(11 * 1024 * 1024))
+    expect(bigDegraded.note).toContain('下载')
+    expect(bigDegraded.info.path).toBe('')
     void saveGenerated
   })
 

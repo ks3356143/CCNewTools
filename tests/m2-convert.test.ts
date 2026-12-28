@@ -123,7 +123,7 @@ describe('M2 模板数据组装（03 字段映射）', () => {
     expect(rows[0].steps.length).toBe(1)
     expect(rows[0].steps[0].expect).toBe('查询结果正确显示')
     expect(rows[0].init).toBe('外接设备或软件运行正常')
-    expect(rows[0].designer).toBe('陈俊亦')
+    expect(rows[0].designer).toBe('XX')
 
     // 静态三类型按老项目模板
     expect(rows[2].expectSource).toBe('静态模板')
