@@ -502,16 +502,16 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     expect(data.vars.p244TypeCount).toBe(2)
     // 文档审查（静态，转换层固定 2 步）：设计 2、执行 1、不通过 0
     expect([data.vars.p221Designed, data.vars.p221Exec, data.vars.p221Failed]).toEqual([2, 1, 0])
-    // 全量类型清单含静态；用例数（步骤行）6 = 静态 2+2 + 动态 1+1
+    // 全量类型清单含静态；用例数（步骤行）6 = 静态 2+2 + 动态 1+1；「测试项」按真实测试项个数（2026-12-28 拍板修正）：全量 4 项、动态 2 项、动态用例步骤 2
     expect(data.vars.p173Types).toBe('文档审查、功能测试、静态分析、性能测试')
     expect(data.vars.p173TypeCount).toBe(4)
-    expect([data.vars.p173Items, data.vars.p174Cases, data.vars.p23bItems, data.vars.p23cCases]).toEqual([6, 6, 6, 6])
+    expect([data.vars.p173Items, data.vars.p174Cases, data.vars.p23bItems, data.vars.p23cCases]).toEqual([4, 6, 2, 2])
     // 2.1 / 2.3d 问题数 = 首轮不通过步骤行 2；等级/类型默认归类
     expect([data.vars.p21Total, data.vars.p21General, data.vars.p21Other, data.vars.p23dProblems]).toEqual([2, 2, 2, 2])
     // 表33/34：一般×其他 = 2；归零 1 / 遗留 1
     expect([data.vars.q33GeneralOther, data.vars.q33GeneralZero, data.vars.q33GeneralLeft, data.vars.q33SumOther]).toEqual([2, 1, 1, 2])
     expect([data.vars.q34GeneralFunc, data.vars.q34SumFunc, data.vars.q34GeneralZero, data.vars.q34GeneralLeft]).toEqual([1, 1, 1, 1])
-    // 表34 固定四列：静态分析的不通过只进总计 → 有告警
+    // 表34 固定四列：静态分析的不通过计入右侧归零/遗留列并告警
     expect(data.issues.some(i => i.code === 'REPORT_T34_UNMATCHED' && i.message.includes('静态分析'))).toBe(true)
     // 表26 导语：有未执行 → 不写「无未执行」
     expect(data.vars.p26NoUnexecText).toBe('另有 1 个用例未执行，见上表未执行列。')
@@ -1007,9 +1007,11 @@ describe.skipIf(!HAS_REPORT_TPL)('M10 /api/report 端到端', () => {
     const text = xml.replace(/<[^>]+>/g, '')
     // 无未解析占位符
     expect(/\{[#/a-zA-Z]/.test(text)).toBe(false)
-    // 段落统计：用例=步骤行（6，静态固定 2 步），问题=首轮不通过（2），类型清单动态两态
-    expect(text).toContain('共分析6个测试项')
+    // 段落统计：测试项=真实测试项个数（4 全量 / 2 动态），用例=步骤行（6 全量 / 2 动态），问题=首轮不通过（2）
+    expect(text).toContain('共分析4个测试项')
     expect(text).toContain('共设计用例6个')
+    expect(text).toContain('整理分析出2个测试项')
+    expect(text).toContain('共设计测试用例2个，包含功能测试、性能测试等共2种测试类型')
     expect(text).toContain('共发现2个问题')
     expect(text).toContain('一般问题2个')
     expect(text).toContain('其他问题2个')

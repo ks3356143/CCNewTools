@@ -11,7 +11,7 @@ import { IssueCollector, STATIC_TYPES } from '../domain.ts'
 import { convertToTemplateData } from '../convert/index.ts'
 import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
-import { FAIL_RE, matchRow, newMatchCursor, rowKeyOf, segDropVariants, nameHit } from '../regress/build.ts'
+import { FAIL_RE, matchRow, newMatchCursor, rowKeyOf, segDropVariants, nameHit, normId, expandRangeIds } from '../regress/build.ts'
 import { metricOf, stripEnumMarks, type DescMode } from './trim.ts'
 import { proofText, shortSubName, type ProofMode } from './proof.ts'
 
@@ -126,12 +126,30 @@ function aggregate(
   }
   const cursor = newMatchCursor()
   let recIdx = -1
+  /** 主匹配已证明的「项键\u0001caseId」集合：范围补充不得覆盖或抢走精确匹配 */
+  const primaryProven = new Set<string>()
+  /** 有效判定且可展开出多个标识的范围记录，留待主循环结束后补充覆盖范围内未单独出表的子项 */
+  const rangeRecs: Array<{ rec: RecordCase; ids: string[]; startCaseId: string }> = []
   /** 按用例名重定位的记录表：同一「原行 → 目标行」合并成一条提示（2026-12-26 内网实测：同一现象逐表刷屏） */
   const relocByCase = new Map<string, { from: CaseRow; to: CaseRow; ids: string[] }>()
   for (const rec of records) {
     recIdx++
     const overflowBefore = cursor.overflow.length
-    const m = matchRow(rows, rec, cursor)
+    let m = matchRow(rows, rec, cursor)
+    const rangeIds = expandRangeIds(rec.caseId)
+    // 范围写法起头落空时，依次用展开出的其余标识重试主匹配（尽量识别，不猜模糊规则）
+    if (m === null && rangeIds !== null) {
+      for (const altId of rangeIds.slice(1)) {
+        const ovAlt = cursor.overflow.length
+        const mAlt = matchRow(rows, { ...rec, caseId: altId }, cursor)
+        if (mAlt !== null) {
+          m = mAlt
+          issues.info('REPORT_RANGE_MATCH', '记录表范围标识「' + rec.caseId + '」起头未命中，已按范围内标识「' + altId + '」匹配到子项「' + mAlt.row.mingcheng + '」（' + mAlt.row.caseId + '），请人工核对', rec.caseName)
+          break
+        }
+        if (cursor.overflow.length > ovAlt) break
+      }
+    }
     if (m === null) {
       if (cursor.overflow.length > overflowBefore) {
         issues.warning('REPORT_ALIGN_DUP_OVERFLOW', '记录表 ' + rec.caseId + '（' + rec.caseName + '）的标识在大纲中重复且候选已用完，未匹配，对应测试项将显示「未测试」，请人工补齐', rec.caseName)
@@ -224,6 +242,8 @@ function aggregate(
     const bucket = failed ? agg.failedCases : agg.passedCases
     if (!bucket.has(key)) bucket.set(key, new Set())
     bucket.get(key)!.add(row.caseId)
+    primaryProven.add(key + '\u0001' + row.caseId)
+    if (rangeIds !== null) rangeRecs.push({ rec, ids: rangeIds, startCaseId: row.caseId })
     // 步骤行口径：非空判定 = 执行；未通过判定 = 不通过用例
     const exec = rec.stepResults.filter(s => s.trim() !== '').length
     const fail = rec.stepResults.filter(s => FAIL_RE.test(s)).length
@@ -244,6 +264,52 @@ function aggregate(
         prev.fail += fail
         for (const e of expects) if (!prev.expects.includes(e)) prev.expects.push(e)
       }
+    }
+  }
+  // —— 范围记录补充识别（2026-12-28 用户「范围标识目标就是尽量能识别」）：记录标识写 A_001～A_016 时，
+  //  除主匹配落点外，范围内展开后精确等于大纲 caseId 且尚无专属记录证明的子项，共享该记录的判定与列4 证明素材。
+  //  只补大纲侧覆盖与证据，不重复累加执行/不通过步骤行（一张范围表不能算成 16 张表的执行量），也不抢精确匹配。
+  if (rangeRecs.length > 0) {
+    const byNormId = new Map<string, CaseRow[]>()
+    for (const r of rows) {
+      const k = normId(r.caseId)
+      const list = byNormId.get(k) ?? []
+      list.push(r)
+      byNormId.set(k, list)
+    }
+    const extraProven = new Set<string>()
+    const examples: string[] = []
+    let covered = 0
+    for (const { rec, ids } of rangeRecs) {
+      const failed = rec.stepResults.some(s => FAIL_RE.test(s))
+      const exec = rec.stepResults.filter(s => s.trim() !== '').length
+      const expects = rec.stepExpects.map(s => s.trim()).filter(s => s !== '')
+      for (const id of ids) {
+        const hit = byNormId.get(id)
+        if (hit === undefined || hit.length !== 1) continue
+        const er = hit[0]
+        const k = keyOf(er.itemItemId, er.chapter)
+        const ck = k + '\u0001' + er.caseId
+        if (primaryProven.has(ck) || extraProven.has(ck)) continue
+        extraProven.add(ck)
+        const bucket = failed ? agg.failedCases : agg.passedCases
+        if (!bucket.has(k)) bucket.set(k, new Set())
+        bucket.get(k)!.add(er.caseId)
+        if (exec > 0) {
+          const prev = agg.caseRecs.get(ck)
+          if (prev === undefined) agg.caseRecs.set(ck, { exec, fail: rec.stepResults.filter(s => FAIL_RE.test(s)).length, expects: [...expects] })
+          else {
+            for (const e of expects) if (!prev.expects.includes(e)) prev.expects.push(e)
+          }
+        }
+        covered++
+        if (examples.length < 5) examples.push(rec.caseId + '→' + er.caseId)
+      }
+    }
+    if (covered > 0) {
+      issues.info('REPORT_RANGE_COVER',
+        '范围写法标识的记录额外覆盖到 ' + covered + ' 个未单独出表的大纲子项（如 ' + examples.join('；') + (covered > examples.length ? ' 等' : '') +
+        '），其列4 证明与判定已关联该记录（执行步骤统计仍按记录表实表计算未重复累加），请人工核对范围对应关系')
     }
   }
   for (const g of relocByCase.values()) {
@@ -324,7 +390,7 @@ function diagnoseUntested(it: TestItem, myRows: CaseRow[], records: RecordCase[]
   return { cases: myRows.map(r => r.caseId + ' ' + r.mingcheng), hints }
 }
 
-/** 表34 的固定类型列（模板形状固定，其余类型只进总计并告警） */
+/** 表34 的左侧固定类型列（模板底部为各列合计行、无总计列；其余类型计入右侧归零/遗留列并告警） */
 const T34_COLS = ['文档审查', '功能测试', '性能测试', '人机交互界面测试']
 
 export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: RecordCase[], params: GlobalParams, descMode: DescMode = 'brief', proofMode: ProofMode = 'lines'): ConfData {
@@ -605,10 +671,10 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
   const docExec = f.execStepsByType.get('文档审查') ?? 0
   const docFail = f.failStepsByType.get('文档审查') ?? 0
   const vars: Record<string, string | number> = {
-    // 1.7.3：全量类型清单 + 类型数 + 测试项数（步骤行口径）
+    // 1.7.3：全量类型清单 + 类型数 + 测试项个数（字面「测试项」按真实测试项数，2026-12-28 用户拍板修正；1.7.4 用例数保持步骤行口径）
     p173Types: allTypesText,
     p173TypeCount: typeOrder.length,
-    p173Items: outlineSteps,
+    p173Items: parsed.items.length,
     // 1.7.4：设计用例数（步骤行）
     p174Cases: outlineSteps,
     // 2.1 综述：问题按首轮不通过统计，等级/类型默认归类
@@ -621,12 +687,11 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     p244ExecPhrase: t26NetUnexec === 0 ? '全部执行完成' : '执行' + (t26S.total - t26NetUnexec) + '个、未执行' + t26NetUnexec + '个',
     p244Types: dynamicTypesText,
     p244TypeCount: dynamicTypes.length,
-    // 2.3 b/c：需求分析/设计阶段（动态类型清单 + 步骤行数）
+    // 2.3 b/c：需求分析/设计阶段——b 填动态测试项个数（与动态类型清单一致），c 填动态用例步骤行数（与 2.2.4.4.1/表26 小计一致）
     p23bTypes: dynamicTypesText,
     p23bTypeCount: dynamicTypes.length,
-    // 步骤行口径含静态四类（与 1.7.4 outlineSteps 同源，SRS 14 既定口径）
-    p23bItems: outlineSteps,
-    p23cCases: outlineSteps,
+    p23bItems: parsed.items.filter(it => !STATIC_TYPES.has(it.typeName)).length,
+    p23cCases: t26S.total,
     p23cTypes: dynamicTypesText,
     p23cTypeCount: dynamicTypes.length,
     // 2.3 d：问题数（首轮不通过步骤行）

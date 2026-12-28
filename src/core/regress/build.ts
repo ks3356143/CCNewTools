@@ -152,6 +152,43 @@ export const stripTailNum = (n: string): string => {
   return m !== null ? m[1] : s
 }
 
+/**
+ * 展开「起~止」范围用例标识（支持半角 ~、全角 ～、〜，以及「YL_XXX_001～005」「YL_XXX_001～YL_XXX_005」两种止头写法）。
+ * 只有起止基形相同、起序号 ≤ 止序号且跨度 ≤200 才返回完整有序标识列表；否则返回 null（调用方退回起头匹配）。
+ * 纯函数不触碰匹配游标，供工具二/工具四做范围补充识别。
+ */
+export function expandRangeIds(rawCaseId: string): string[] | null {
+  const parts = String(rawCaseId ?? '').split(/[~～〜]/)
+  if (parts.length !== 2) return null
+  const start = normId(parts[0])
+  const rightRaw = parts[1].trim()
+  if (start === '' || rightRaw === '') return null
+  let end = ''
+  if (/^\d+$/.test(rightRaw.replace(/\s+/g, ''))) {
+    // 止头只有数字：替换起头最后一段 _数字（保留起头数字补零宽度）
+    const bare = rightRaw.replace(/\s+/g, '')
+    const m = /^(.*_)(\d+)$/.exec(start)
+    if (m !== null) {
+      const width = m[2].length
+      end = m[1] + bare.padStart(width, '0')
+    } else {
+      end = start + '_' + bare
+    }
+  } else {
+    end = normId(rightRaw)
+  }
+  const ms = /^(.*_)(\d+)$/.exec(start)
+  const me = /^(.*_)(\d+)$/.exec(end)
+  if (ms === null || me === null || ms[1] !== me[1]) return null
+  const n1 = parseInt(ms[2], 10)
+  const n2 = parseInt(me[2], 10)
+  if (!Number.isFinite(n1) || !Number.isFinite(n2) || n1 > n2 || n2 - n1 + 1 > 200) return null
+  const width = ms[2].length
+  const out: string[] = []
+  for (let i = n1; i <= n2; i++) out.push(ms[1] + String(i).padStart(width, '0'))
+  return out.length >= 2 ? out : null
+}
+
 /** 记录用例 → 大纲转换行：精确 → 去尾号前缀 → 记录追踪行标识定位单用例测试项兜底。
  *  精确命中多个（同标识跨项重名）按用例名消歧；名称对不上时按出现顺序配对（传了 cursor），
  *  候选用完返回 null，由调用方留空 + 告警。

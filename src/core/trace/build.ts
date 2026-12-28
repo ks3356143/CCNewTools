@@ -9,7 +9,7 @@ import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
 import type { ReturnSpecData } from '../parse/returnspec.ts'
 import { applyVmerge, type TraceTable, type TraceRowVM, type TraceHeadGroup } from './table.ts'
-import { FAIL_RE, segDropVariants, looseName, coreName, stripIdPrefix, normId, baseId, stripTailNum, nameHit } from '../regress/build.ts'
+import { FAIL_RE, segDropVariants, looseName, coreName, stripIdPrefix, normId, baseId, stripTailNum, nameHit, expandRangeIds } from '../regress/build.ts'
 import type { IssueCollector } from '../domain.ts'
 
 export interface TraceBuildInput {
@@ -368,10 +368,19 @@ function alignGetEx(idx: AlignIdx, rec: { caseId: string; caseName: string; trac
   const start = normId(rec.caseId.split(/[~～〜]/)[0])
   const isRange = start !== full
   if (isRange) {
-    // 范围写法「起~止」优先用起头标识对齐，不把末段序号当子项号序数猜
+    // 范围写法「起~止」优先用起头标识对齐，不把末段序号当子项号序数猜；起头落空再试范围内其余展开标识
     const ov0 = idx.overflow.length
     const s = alignById(idx, rec, start)
     if (s !== undefined || idx.overflow.length > ov0) return s
+    const expanded = expandRangeIds(rec.caseId)
+    if (expanded !== null) {
+      for (const altId of expanded.slice(1)) {
+        const ovAlt = idx.overflow.length
+        const mAlt = alignById(idx, { ...rec, caseId: altId }, altId)
+        if (mAlt !== undefined && mAlt.via !== 'segOrd') return mAlt
+        if (idx.overflow.length > ovAlt) break
+      }
+    }
   }
   const overflowBefore = idx.overflow.length
   const first = alignById(idx, rec, full)

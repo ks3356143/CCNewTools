@@ -10,6 +10,7 @@ import { extractRecordCases } from '../src/core/parse/record.ts'
 import { convertToTemplateData } from '../src/core/convert/index.ts'
 import { stripEnumMarks, metricOf } from '../src/core/report/trim.ts'
 import { buildConfData } from '../src/core/report/build.ts'
+import { expandRangeIds } from '../src/core/regress/build.ts'
 import { buildTraceTable } from '../src/core/trace/build.ts'
 import { sha132 } from '../src/core/persistence.ts'
 import { saveGenerated, trySaveGenerated } from '../src/server/api/shared.ts'
@@ -256,5 +257,107 @@ describe('M29 ⑥ 项目类型提示、日志插值与跨站 Origin 防护', () 
     expect(noOrigin.status).toBe(200)
     const settings = await (await handle(new Request('http://127.0.0.1/api/settings'))).json() as any
     expect(settings.theme).not.toBe('dark') // 恶意写入未生效
+  })
+})
+
+describe('M29 范围标识「尽量识别」与统计口径修正', () => {
+  const fourCaseOutline = () => extractOutline(buildDocx({
+    content: [
+      { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+      { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+      { kind: 'tbl', rows: itemTable('范围项', 'XQ_R', [
+        [DESC, '1.子项一（XQ_R001）\n一综述。\n2.子项二（XQ_R002）\n二综述。\n3.子项三（XQ_R003）\n三综述。\n4.子项四（XQ_R004）\n四综述。'],
+        [METHOD, '1.子项一（XQ_R001）\n1）操作；\n2.子项二（XQ_R002）\n1）操作；\n3.子项三（XQ_R003）\n1）操作；\n4.子项四（XQ_R004）\n1）操作；']
+      ]) }
+    ]
+  }), new IssueCollector())
+
+  test('expandRangeIds 支持长短止头与波浪变体，拒绝跨基形/倒置/超大跨度', () => {
+    expect(expandRangeIds('YL_R_001～005')).toEqual(['YL_R_001', 'YL_R_002', 'YL_R_003', 'YL_R_004', 'YL_R_005'])
+    expect(expandRangeIds('YL_R_1 ~ YL_R_4')).toEqual(['YL_R_1', 'YL_R_2', 'YL_R_3', 'YL_R_4'])
+    expect(expandRangeIds('YL_R_001～YL_R_003')).toEqual(['YL_R_001', 'YL_R_002', 'YL_R_003'])
+    expect(expandRangeIds('YL_A_001～YL_B_005')).toBeNull()
+    expect(expandRangeIds('YL_R_005～001')).toBeNull()
+    expect(expandRangeIds('YL_R_001～9999')).toBeNull()
+    expect(expandRangeIds('YL_R_001')).toBeNull()
+  })
+
+  test('范围一张表覆盖范围内子项（不重复累加执行步骤），且不抢精确匹配的记录', () => {
+    const outline = fourCaseOutline()
+    // 范围只写 001~003，第 4 个子项没记录 → 第 4 子项仍按描述写出（证明范围没扩大乱猜）
+    const first = recsOf([
+      recordTable({ caseId: 'YL_R_001～003', caseName: '范围合并执行', traceItemId: 'XQ_R', results: ['通过'], expects: '范围功能指标正常' }),
+      recordTable({ caseId: 'YL_R_002', caseName: '子项二', traceItemId: 'XQ_R', results: ['不通过'], problemId: 'BUG-1' })
+    ])
+    const data = buildConfData(outline, first, [], DEFAULT_PARAMS)
+    expect(data.stats.untested).toBe(0)
+    // 记录侧步骤行口径按实表算：范围表 1 步 + 精确表 1 步 = 2 执行步（范围表不能变成 3 步执行）
+    expect(Number(data.vars.t26STotal)).toBe(4)
+    expect(Number(data.vars.t26SExec)).toBe(2)
+    expect(data.t26Rows[0].t26Exec).toBe(2)
+    // 子项二有专属精确不通过记录 → 不能被范围「通过」抢掉
+    expect(data.stats.firstFail).toBe(1)
+    // 子项三没有精确记录但落在范围内 → 补充关联到范围记录（不输出成子项描述原文「三综述」）
+    expect(data.rows[0].result).not.toContain('三综述')
+    // 范围覆盖提示有信息输出（非警告）
+    expect(data.issues.some(i => i.code === 'REPORT_RANGE_COVER')).toBe(true)
+  })
+
+  test('段落统计文数相符：1.7.3/2.3b 填测试项个数，2.3c 填动态用例步骤行并与表26 小计一致', () => {
+    const outline = extractOutline(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: itemTable('功能甲', 'XQ_F1', [ [DESC, '1.用例甲（XQ_F1001）\n述。'], [METHOD, '1.用例甲（XQ_F1001）\n1）操作；'] ]) },
+        { kind: 'tbl', rows: itemTable('功能乙', 'XQ_F2', [ [DESC, '1.用例乙（XQ_F2001）\n述。'], [METHOD, '1.用例乙（XQ_F2001）\n1）操作；'] ]) },
+        { kind: 'p', para: { text: '文档审查', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: itemTable('审查项', 'XQ_D', [ [DESC, '1.审查（XQ_D001）\n述。'], [METHOD, '1.审查（XQ_D001）\n1）人工审查；'] ]) }
+      ]
+    }), new IssueCollector())
+    const data = buildConfData(outline, [], [], DEFAULT_PARAMS)
+    // 共 3 个测试项（2 动态 + 1 静态）；动态用例步骤 2 行，全量步骤 4 行（文档审查转换固定 2 步）
+    expect(data.vars.p173Items).toBe(3)
+    expect(data.vars.p23bItems).toBe(2)
+    expect(Number(data.vars.p23cCases)).toBe(Number(data.vars.t26STotal))
+    expect(Number(data.vars.t26STotal)).toBe(2)
+  })
+})
+
+describe('M29 工具四 HTTP 端到端：范围识别与落盘被占降级', () => {
+  test('首轮记录写范围标识、旧报告文件被占用 → 仍返回 base64 与 saveNote 且不误算步骤', async () => {
+    const outlineBuf = buildDocxBuffer({
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: itemTable('范围项', 'XQ_R', [
+          [DESC, '1.子项一（XQ_R001）\n一综述。\n2.子项二（XQ_R002）\n二综述。'],
+          [METHOD, '1.子项一（XQ_R001）\n1）操作；\n2.子项二（XQ_R002）\n1）操作；']
+        ]) }
+      ]
+    })
+    const recBuf = buildDocxBuffer({
+      content: [
+        { kind: 'p', para: { text: '测试记录', heading: 1 } },
+        recordTable({ caseId: 'YL_R_001～002', caseName: '合并执行', traceItemId: 'XQ_R', results: ['通过'], expects: '范围指标正确' })
+      ]
+    })
+    const oh = sha132(outlineBuf)
+    const genDir = join(dataDir, '生成', oh.slice(0, 12))
+    mkdirSync(join(genDir, '软件测评报告-生成.docx'), { recursive: true })
+    writeFileSync(join(genDir, '软件测评报告-生成.docx', 'lock.txt'), 'x')
+
+    const fd = new FormData()
+    fd.append('outlineFile', new File([new Uint8Array(outlineBuf)], '大纲.docx'))
+    fd.append('recordFile', new File([new Uint8Array(recBuf)], '记录.docx'))
+    const res = await handle(new Request('http://127.0.0.1/api/report/generate', { method: 'POST', body: fd }))
+    expect(res.status).toBe(200)
+    const j = await res.json() as any
+    expect(j.ok).toBe(true)
+    expect(j.files[0].doc).toBeTruthy()
+    expect(typeof j.saveNote).toBe('string')
+    expect(j.stats.untested).toBe(0)
+    expect(j.stats.outlineSteps).toBe(2)
+    // 范围覆盖到了未单独出表的子项二
+    expect((j.issues as any[]).some(i => i.code === 'REPORT_RANGE_COVER')).toBe(true)
   })
 })
