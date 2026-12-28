@@ -442,7 +442,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     q34.q34SumZero = regZero
     q34.q34SumLeft = regLeft
     if (unmatched34.length > 0) {
-      issues.info('REPORT_T34_UNMATCHED', '表34 类型列为固定四种，以下测试类型的未通过用例只计入总计行：' + unmatched34.join('、'))
+      issues.warning('REPORT_T34_UNMATCHED', '表34 左侧类型列固定为文档审查/功能测试/性能测试/人机交互界面测试四种，以下测试类型的未通过步骤未单列到类型列（已计入右侧归零/遗留问题数列）：' + unmatched34.join('、'))
     }
   }
   if (N > 0) {
@@ -450,6 +450,8 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
       '共 ' + N + ' 个问题按首轮不通过统计（用例=步骤行）。记录问题单未提供等级与类型字段，已按「一般问题 / 其他问题」默认归类（样例报告惯例），请按实际分布人工核对 2.1 综述与表33/表34')
   }
 
+  // 动态导语未执行数按净差额算：超执行时各行未执行钳到 0 但小计 exec 更大，避免导语出现 3+1>2
+  const t26NetUnexec = Math.max(0, t26S.total - t26S.exec)
   // —— 表38：静态四类不进表；列4 = 逐子项证明行 + 「经过测试，符合需求」；无记录「未测试」——
   const out: ConfRow[] = []
   const stats: ConfStats = {
@@ -616,12 +618,13 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     p221Designed: docDesigned, p221Exec: docExec, p221Failed: docFail,
     // 2.2.4.4.1 动态测试（不含静态四类）
     p244Cases: t26S.total,
-    p244ExecPhrase: t26S.unexec === 0 ? '全部执行完成' : '执行' + t26S.exec + '个、未执行' + t26S.unexec + '个',
+    p244ExecPhrase: t26NetUnexec === 0 ? '全部执行完成' : '执行' + (t26S.total - t26NetUnexec) + '个、未执行' + t26NetUnexec + '个',
     p244Types: dynamicTypesText,
     p244TypeCount: dynamicTypes.length,
     // 2.3 b/c：需求分析/设计阶段（动态类型清单 + 步骤行数）
     p23bTypes: dynamicTypesText,
     p23bTypeCount: dynamicTypes.length,
+    // 步骤行口径含静态四类（与 1.7.4 outlineSteps 同源，SRS 14 既定口径）
     p23bItems: outlineSteps,
     p23cCases: outlineSteps,
     p23cTypes: dynamicTypesText,

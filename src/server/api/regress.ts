@@ -10,9 +10,9 @@ import { selectRegressCases, buildRegressData } from '../../core/regress/build.t
 import { regressPost } from '../../core/regress/post.ts'
 import { renderTemplate } from '../../core/render/docx.ts'
 import { sha132 } from '../../core/persistence.ts'
-import { recordParse, recordGenerated, projectId, readProjectSource } from '../projects.ts'
+import { recordParse, recordGenerated, projectId, readProjectSource, loadProject, sourceTypeOf } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, fixFileName, logUploadStart, INLINE_MAX_BYTES, errMsg, readUpload, saveGenerated } from './shared.ts'
+import { templateFile, fixFileName, logUploadStart, INLINE_MAX_BYTES, errMsg, readUpload, trySaveGenerated } from './shared.ts'
 
 /**
  * 回归测试说明工具（工具三）：配对大纲（项目库或上传）→ 全量解析大纲测试项
@@ -24,7 +24,13 @@ export async function resolveOutlineForRegress(
 ): Promise<{ parsed: ParsedOutline; info: { name: string; hash: string } } | { err: string }> {
   if (hash !== '') {
     const src = readProjectSource(hash, 'outline')
-    if (src === null) return { err: '所选大纲项目无效或没有源文件副本，请重新选择或上传' }
+    if (src === null) {
+      const p = loadProject(projectId(hash))
+      if (p !== null && sourceTypeOf(p.meta) !== 'outline') {
+        return { err: '所选配对项目不是测试大纲（当前是' + (sourceTypeOf(p.meta) === 'record' ? '测试记录' : sourceTypeOf(p.meta) === 'spec' ? '测试说明' : '回归说明') + '项目），请换选大纲项目或上传大纲文件' }
+      }
+      return { err: '所选大纲项目无效或没有源文件副本，请重新选择或上传' }
+    }
     const iss = new IssueCollector()
     return { parsed: extractOutline(readDocx(src.bytes), iss), info: { name: src.meta.name, hash: src.meta.hash } }
   }
@@ -165,14 +171,19 @@ export async function apiRegressGenerate(req: Request): Promise<Response> {
     const elapsed = Date.now() - t0
     // 落盘交付（10-大文档处理 5.3 规则沿用）：写 数据/生成/<大纲项目id12>/，≤10MB 附 base64 下载
     const id12 = projectId(body.outline.hash)
+    const saveNotes: string[] = []
     const files = [
       { name: '回归测试说明-生成.docx', buf: specDocBuf },
       { name: '回归测试记录-生成.docx', buf: recDocBuf }
-    ].map(o => ({
-      ...saveGenerated(id12, o.name, o.buf),
-      // ≤10MB 附 base64 供浏览器直接下载；超大产物走 path 提示
-      ...(o.buf.length <= INLINE_MAX_BYTES ? { doc: o.buf.toString('base64') } : {})
-    }))
+    ].map(o => {
+      const sr = trySaveGenerated(id12, o.name, o.buf)
+      if (sr.note) saveNotes.push(sr.note)
+      return {
+        ...sr.info,
+        // ≤10MB 附 base64 供浏览器直接下载；超大产物走 path 提示
+        ...(o.buf.length <= INLINE_MAX_BYTES ? { doc: o.buf.toString('base64') } : {})
+      }
+    })
     appendLog(
       `生成回归测试文档：${body.outline.name} + ${body.record.name}，${data.stats.cases} 例 / ${data.stats.items} 项需求，${elapsed}ms，双产物已落盘 数据/生成/${id12}`
     )
@@ -181,6 +192,7 @@ export async function apiRegressGenerate(req: Request): Promise<Response> {
     return Response.json({
       ok: true,
       files,
+      ...(saveNotes.length > 0 ? { saveNote: saveNotes.join('\n') } : {}),
       stats: data.stats,
       issues: data.issues
     })

@@ -12,7 +12,7 @@ import { IssueCollector, DEFAULT_PARAMS } from '../../core/domain.ts'
 import { sha132 } from '../../core/persistence.ts'
 import { recordParse, recordGenerated, projectId, readProjectSource } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, logUploadStart, INLINE_MAX_BYTES, errMsg, readUpload, saveGenerated } from './shared.ts'
+import { templateFile, logUploadStart, INLINE_MAX_BYTES, errMsg, readUpload, trySaveGenerated } from './shared.ts'
 import { resolveOutlineForRegress } from './regress.ts'
 
 /** 工具四生成（14）：大纲 + 首轮记录（项目库或现场上传）+ 回归记录（可选上传）→ 表38 需求符合性对照。
@@ -21,7 +21,12 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
   logUploadStart(req, '报告')
   const form = await req.formData()
   const outlineFile = form.get('outlineFile')
-  const outline = await resolveOutlineForRegress(String(form.get('outlineHash') ?? ''), outlineFile instanceof File ? outlineFile : null)
+  let outline: Awaited<ReturnType<typeof resolveOutlineForRegress>>
+  try {
+    outline = await resolveOutlineForRegress(String(form.get('outlineHash') ?? ''), outlineFile instanceof File ? outlineFile : null)
+  } catch (e) {
+    return Response.json({ ok: false, error: '配对大纲解析失败：' + errMsg(e) }, { status: 400 })
+  }
   if ('err' in outline) return Response.json({ ok: false, error: outline.err }, { status: 400 })
 
   // 首轮记录：项目库 hash 或现场上传（现场上传自动建档，之后可从项目库直开）
@@ -77,7 +82,8 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
       ...data.vars
     }))
     // 落盘交付沿用工具三规则：数据/生成/<大纲项目id12>/，≤10MB 附 base64 下载
-    const saved = saveGenerated(projectId(outline.info.hash), '软件测评报告-生成.docx', docBuf)
+    const sr = trySaveGenerated(projectId(outline.info.hash), '软件测评报告-生成.docx', docBuf)
+    const saved = sr.info
     if (freshUpload) {
       const rstats = { items: outline.parsed.stats.items, cases: records.length, steps: records.reduce((a, r) => a + r.stepCount, 0) }
       recordParse(rname, rhash, rb, rstats, 'record', outline.info.hash)
@@ -90,6 +96,7 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
     if (!freshUpload && recordHash !== '') recordGenerated(rhash)
     return Response.json({
       ok: true,
+      ...(sr.note ? { saveNote: sr.note } : {}),
       files: [{
         ...saved,
         ...(docBuf.length <= INLINE_MAX_BYTES ? { doc: docBuf.toString('base64') } : {})

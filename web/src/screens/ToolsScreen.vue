@@ -652,7 +652,8 @@ function setRound(r: StatsRound): void {
 
 <style scoped>
 .wrap {
-  max-width: 960px; margin: 0 auto; padding: 40px 32px 48px;
+  /* 1240px 与追踪/回归/报告第一屏一致：960px 下 7 个页签总宽超出会被右缘裁掉 */
+  max-width: 1240px; margin: 0 auto; padding: 40px 32px 48px;
   display: flex; flex-direction: column; gap: 14px;
 }
 .head { margin-bottom: 4px; }
@@ -686,7 +687,9 @@ function setRound(r: StatsRound): void {
 }
 .tab {
   position: relative; z-index: 1;
-  flex: 0 0 auto;
+  /* 等分撑满轨道；min-width 锁最小内容宽，窄到放不下时自然触发轨道横向滚动 */
+  flex: 1 1 0; min-width: max-content;
+  justify-content: center;
   display: inline-flex; align-items: center; gap: 6px;
   padding: 8px 10px; cursor: pointer; white-space: nowrap;
   border: none; background: transparent; color: var(--cn-fg-soft);

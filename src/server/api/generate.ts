@@ -5,7 +5,7 @@ import { DEFAULT_PARAMS, type GlobalParams } from '../../core/domain.ts'
 import type { CaseRow } from '../../core/convert/rows.ts'
 import { projectId, recordGenerated, isProjectId } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, INLINE_MAX_BYTES, renderDoc, saveGenerated, specAuxRows } from './shared.ts'
+import { templateFile, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, INLINE_MAX_BYTES, renderDoc, trySaveGenerated, specAuxRows } from './shared.ts'
 
 export async function apiGenerate(req: Request): Promise<Response> {
   const body = (await req.json()) as { outline: { name: string; hash?: string }; cases: CaseRow[]; params: GlobalParams }
@@ -48,9 +48,16 @@ export async function apiGenerate(req: Request): Promise<Response> {
 
   // 落盘交付（10-大文档处理 5.3）：产物写 数据/生成/<项目id12>/，浏览器不再承载大文件
   const files: Array<{ name: string; sizeKB: string; path: string }> = []
+  const saveNotes: string[] = []
   if (id12 !== null) {
-    files.push(saveGenerated(id12, '测试说明-生成.docx', specBuf))
-    if (recBuf !== null) files.push(saveGenerated(id12, '测试记录-生成.docx', recBuf))
+    const sSpec = trySaveGenerated(id12, '测试说明-生成.docx', specBuf)
+    files.push(sSpec.info)
+    if (sSpec.note) saveNotes.push(sSpec.note)
+    if (recBuf !== null) {
+      const sRec = trySaveGenerated(id12, '测试记录-生成.docx', recBuf)
+      files.push(sRec.info)
+      if (sRec.note) saveNotes.push(sRec.note)
+    }
   }
   const mode = batched ? `分批渲染（${Math.ceil(cases.length / 300)} 批用例详情）` : '整体渲染'
   appendLog(`生成文档：${body.outline.name}，${cases.length} 例，${mode} ${elapsed}ms${recSkipped ? '，测试记录超 ' + RECORD_CASE_LIMIT + ' 例未生成' : ''}${id12 ? '，已落盘 数据/生成/' + id12 : ''}`)
@@ -59,6 +66,7 @@ export async function apiGenerate(req: Request): Promise<Response> {
   return Response.json({
     ok: true,
     files: files,
+    ...(saveNotes.length > 0 ? { saveNote: saveNotes.join('\n') } : {}),
     recSkipped: recSkipped,
     recNote: recSkipped
       ? `用例数 ${cases.length} 超出测试记录文档的 Word 可用范围（上限 ${RECORD_CASE_LIMIT} 例），本批仅生成测试说明。如需完整测试记录，请把大纲按测试类型拆分成几个分册分别导入生成`

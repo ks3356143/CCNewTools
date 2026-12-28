@@ -276,7 +276,7 @@ export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: Proof
   if (myRows.length === 0) return ''
   const passed = f.passedCases.get(key) ?? new Set<string>()
   const failed = f.failedCases.get(key) ?? new Set<string>()
-  const descById = new Map(it.description.entries.map(e => [e.itemId, e.summary]))
+  const descById = new Map(it.description.entries.map(e => [e.itemId.toUpperCase(), e.summary]))
   const subs: ProofSub[] = []
   const noRec: ProofSub[] = []
   for (const r of myRows) {
@@ -285,7 +285,7 @@ export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: Proof
       // 用例标题缺失（方法格没有标题行、整格按单个用例处理）时用测试项名顶上，避免出现「：要点」这种缺主语的行
       name: shortSubName(r.mingcheng) || shortSubName(it.name) || it.name,
       rawName: r.mingcheng,
-      desc: descById.get(r.itemId) ?? '',
+      desc: descById.get(r.itemId.toUpperCase()) || r.summary || '',
       expects: [rec?.expects ?? [], r.steps.map(st => st.expect)]
     }
     if (!passed.has(r.caseId) && !failed.has(r.caseId)) { noRec.push(sub); continue }

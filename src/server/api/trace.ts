@@ -15,7 +15,7 @@ import { sha132 } from '../../core/persistence.ts'
 import { loadSettings } from '../store.ts'
 import { loadProject, recordParse, recordGenerated, projectId, sourceFileOf, sourceTypeOf, isProjectId } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, readTemplateGrid, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, TRACE_LOOPS, TRACE_MODES, INLINE_MAX_BYTES, errMsg, readUpload, renderDoc, saveGenerated, type TraceMode } from './shared.ts'
+import { templateFile, readTemplateGrid, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, TRACE_LOOPS, TRACE_MODES, INLINE_MAX_BYTES, errMsg, readUpload, renderDoc, trySaveGenerated, type TraceMode } from './shared.ts'
 import { parseOutlineCases } from './parse.ts'
 
 /**
@@ -402,7 +402,8 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
 
   // 落盘交付（10-大文档处理 5.3 规则沿用）：写 数据/生成/<项目id12>/，≤10MB 附 base64 下载
   const name = '追踪文档-生成.docx'
-  const files = id12 !== null ? [saveGenerated(id12, name, buf)] : []
+  const saved = id12 !== null ? trySaveGenerated(id12, name, buf) : null
+  const files = saved !== null ? [saved.info] : []
   const mode = batched ? `分批渲染（${Math.ceil(rows.length / 1000)} 批追踪行）` : '整体渲染'
   appendLog(`生成追踪文档[${body.traceType}]：${body.primary.name}，${rows.length} 行，${mode} ${elapsed}ms${id12 !== null ? '，已落盘 数据/生成/' + id12 : ''}`)
   if (body.primary.hash) recordGenerated(body.primary.hash)
@@ -411,6 +412,7 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
     name: name,
     sizeKB: (buf.length / 1024).toFixed(1),
     files: files,
+    ...(saved?.note ? { saveNote: saved.note } : {}),
     // ≤10MB 保留下载双轨（习惯延续）；大文档只给落盘路径，免浏览器大内存
     ...(buf.length <= INLINE_MAX_BYTES ? { doc: buf.toString('base64') } : {})
   })

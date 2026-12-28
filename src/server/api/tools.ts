@@ -52,7 +52,7 @@ export async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec
   const tag = mode === 'spec2rec' ? '小工具·说明→记录' : '小工具·记录→说明'
   logUploadStart(req, tag)
   const form = await req.formData()
-  const up = await readUpload(form, 'file', '${tag}')
+  const up = await readUpload(form, 'file', `${tag}`)
   if (up === null) {
     return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
   }
@@ -131,7 +131,7 @@ export async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec
 export async function apiToolsCells(req: Request, op: 'fill' | 'clear' | 'extract'): Promise<Response> {
   logUploadStart(req, '小工具·单元格')
   const form = await req.formData()
-  const up = await readUpload(form, 'file', '小工具·单元格 ${op}')
+  const up = await readUpload(form, 'file', `小工具·单元格 ${op}`)
   if (up === null) {
     return Response.json({ ok: false, error: '缺少上传文件' }, { status: 400 })
   }

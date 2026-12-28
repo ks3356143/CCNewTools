@@ -72,6 +72,7 @@ export interface TraceGenerateResponse {
   files?: GeneratedFile[]
   /** ≤10MB 时携带 base64；大文档只有落盘路径 */
   doc?: string
+  saveNote?: string
 }
 
 /** 回归生成响应（2026-11-22 双产物）：回归测试说明 + 回归测试记录两份文件，≤10MB 各附 base64 */
@@ -81,6 +82,7 @@ export interface RegressGenerateResponse {
   files: Array<{ name: string; sizeKB: string; path: string; doc?: string }>
   stats?: { items: number; cases: number; steps: number }
   issues?: Issue[]
+  saveNote?: string
 }
 
 /** 追踪解析响应（12-追踪文档工具 v2）：统一 TraceTable + 问题清单 + 配对文档信息 */
@@ -188,6 +190,7 @@ export async function regressGenerate(
 export interface ReportGenerateResponse {
   ok: boolean
   error?: string
+  saveNote?: string
   files: Array<{ name: string; sizeKB: string; path?: string; doc?: string }>
   /** 未测试项逐项诊断（为什么没匹配上记录） */
   untestedDiag?: Array<{ no: number; name: string; cases: string[]; hints: string[] }>

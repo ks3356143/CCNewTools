@@ -2,7 +2,7 @@
  * API 共享工具与常量（api/ 下各工具处理函数与路由 api.ts 共用）。
  * 只依赖 core 与同级服务模块，绝不反向引用 api.ts，避免循环 import。
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import PizZip from 'pizzip'
 import type { CaseRow } from '../../core/convert/rows.ts'
@@ -118,13 +118,36 @@ export async function readUpload(form: FormData, field: string, tag: string): Pr
   return { name, bytes }
 }
 
-/** 产物落盘交付（10-大文档处理 5.3）：写 数据/生成/<dirName>/<name>，返回文件信息 */
+/** 产物落盘交付（10-大文档处理 5.3）：原子写 数据/生成/<dirName>/<name>（先写 .tmp 再改名，不留半截文件） */
 export function saveGenerated(dirName: string, name: string, buf: Buffer): { name: string; sizeKB: string; path: string } {
   const dir = join(dataRoot(), '生成', dirName)
   mkdirSync(dir, { recursive: true })
   const path = join(dir, name)
-  writeFileSync(path, buf)
+  const tmp = path + '.tmp'
+  writeFileSync(tmp, buf)
+  renameSync(tmp, path)
   return { name, sizeKB: (buf.length / 1024).toFixed(1), path }
+}
+
+/** 落盘失败降级（2026-12-28）：≤10MB 有 base64 下载兜底时，文件被 Word 锁定不拦下载，返回提示文案；
+ *  >10MB 无浏览器直下载通道时必须报错让用户处理占用。 */
+export function trySaveGenerated(
+  dirName: string,
+  name: string,
+  buf: Buffer
+): { info: { name: string; sizeKB: string; path: string }; note?: string } {
+  try {
+    return { info: saveGenerated(dirName, name, buf) }
+  } catch (e) {
+    if (buf.length > INLINE_MAX_BYTES) {
+      throw new Error(`${name} 写入数据目录失败（可能正被 Word 打开，且文件超过 10MB 需落盘取用），请关闭占用后重试：` + errMsg(e))
+    }
+    appendLog(`ERROR 产物落盘失败 ${name}：${errMsg(e)}`)
+    return {
+      info: { name, sizeKB: (buf.length / 1024).toFixed(1), path: '' },
+      note: `${name} 未能写入数据目录（可能正被 Word 打开），产物已生成，请点「下载」保存或关闭占用后重新生成`
+    }
+  }
 }
 
 /** 渲染一份 docx：分批（大数据量，内存与总数脱钩）或整体（成熟路径） */

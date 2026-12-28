@@ -364,13 +364,19 @@ function alignById(idx: AlignIdx, rec: { caseId: string; caseName: string; trace
  *  ① 标识是「起~止」范围写法时，用起头的标识再走一遍既有路线；② 仍落空则走兜底匹配（alignLoose）。
  *  候选用完（标识重复）时保持原样不重试。 */
 function alignGetEx(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }): { entry: AlignEntry; via: AlignRoute } | undefined {
-  const overflowBefore = idx.overflow.length
-  const first = alignById(idx, rec, normId(rec.caseId))
-  if (first !== undefined || idx.overflow.length > overflowBefore) return first
+  const full = normId(rec.caseId)
   const start = normId(rec.caseId.split(/[~～〜]/)[0])
-  if (start !== normId(rec.caseId)) {
-    const second = alignById(idx, rec, start)
-    if (second !== undefined || idx.overflow.length > overflowBefore) return second
+  const isRange = start !== full
+  if (isRange) {
+    // 范围写法「起~止」优先用起头标识对齐，不把末段序号当子项号序数猜
+    const ov0 = idx.overflow.length
+    const s = alignById(idx, rec, start)
+    if (s !== undefined || idx.overflow.length > ov0) return s
+  }
+  const overflowBefore = idx.overflow.length
+  const first = alignById(idx, rec, full)
+  if (first !== undefined || idx.overflow.length > overflowBefore) {
+    if (!(isRange && first?.via === 'segOrd')) return first
   }
   return alignLoose(idx, rec, baseId(start))
 }

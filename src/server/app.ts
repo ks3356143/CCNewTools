@@ -21,7 +21,22 @@ const MIME: Record<string, string> = {
 
 export async function handle(req: Request): Promise<Response> {
   const url = new URL(req.url)
-  if (url.pathname.startsWith('/api/')) return handleApi(req, url)
+  if (url.pathname.startsWith('/api/')) {
+    // 跨站请求防护：服务只监听 127.0.0.1，但恶意网页可在用户浏览器里跨站 POST 本机端口；
+    // 浏览器跨站写请求必带 Origin 且 host 与请求 Host 不同源 → 拒绝；curl/脚本无 Origin 放行。
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const origin = req.headers.get('origin')
+      const host = req.headers.get('host') ?? ''
+      if (origin !== null) {
+        let originHost = ''
+        try { originHost = new URL(origin).host } catch { originHost = '' }
+        if (originHost === '' || originHost !== host) {
+          return Response.json({ ok: false, error: '拒绝跨站请求' }, { status: 403 })
+        }
+      }
+    }
+    return handleApi(req, url)
+  }
   return serveStatic(url)
 }
 

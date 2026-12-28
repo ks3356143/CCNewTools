@@ -166,6 +166,7 @@ async function generate(): Promise<void> {
       showToast(r.error ?? '生成失败')
       return
     }
+    if (r.saveNote) showToast(r.saveNote)
     result.value = r
     await loadProjects()
     requestAnimationFrame(() => resultBox.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))

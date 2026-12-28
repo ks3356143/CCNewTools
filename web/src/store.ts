@@ -456,6 +456,7 @@ export async function doTraceGenerate(): Promise<boolean> {
       showToast(r.error ?? '生成失败')
       return false
     }
+    if (r.saveNote) showToast(r.saveNote)
     store.traceResult = { name: r.name, sizeKB: r.sizeKB, doc: r.doc, path: r.files?.[0]?.path }
     return true
   } catch (e) {
@@ -518,6 +519,7 @@ export async function doRegressGenerate(selected: string[]): Promise<boolean> {
       showToast(r.error ?? '生成失败')
       return false
     }
+    if (r.saveNote) showToast(r.saveNote)
     store.regressResult = r.files.map(f => ({ name: f.name, sizeKB: f.sizeKB, path: f.path, doc: f.doc }))
     return true
   } catch (e) {
@@ -678,6 +680,7 @@ export async function doGenerate(onLog: (lines: GenLogLine[], pct: number) => vo
   for (const w of store.genWarnings) {
     onLog([{ text: w, done: false, warn: true }], 100)
   }
+  if (genRes.saveNote) showToast(genRes.saveNote)
   store.genResult = {
     spec: genRes.spec,
     rec: genRes.rec,
