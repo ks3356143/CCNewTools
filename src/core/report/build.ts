@@ -227,13 +227,16 @@ function aggregate(
     }
     agg.matched++
     agg.rowOfRec.set(recIdx, row)
+    if (m.near) {
+      issues.info('REPORT_ID_NEAR', '记录表 ' + rec.caseId + '（' + rec.caseName + '）的标识与大纲「' + (m.nearOf ?? row.caseId) + '」只差子项号段的字母（记录少写），已按近似匹配，请人工核对', rec.caseName)
+    }
     // 异常处理（2026-12-26 复查）：整表没有判定、或执行状态不是「已执行」的记录不能算通过——
     // 以前会静默计入通过，报告里凭空多出「符合需求」。这类表只登记已匹配，不计入判定，并点名请人工核对
     const noResult = rec.stepResults.every(s => s.trim() === '')
     const notExecuted = rec.executed.trim() !== '' && !rec.executed.includes('已执行')
     if (noResult || notExecuted) {
       issues.warning('REPORT_REC_NO_RESULT',
-        '记录表 ' + rec.caseId + '（' + rec.caseName + '）' + (noResult ? '未识别到「通过与否」判定' : '执行状态为「' + rec.executed + '」') +
+        '记录表 ' + rec.caseId + '（' + rec.caseName + '）' + (noResult ? '未识别到「通过与否」判定' + (rec.resultNote ? '：' + rec.resultNote : '') : '执行状态为「' + rec.executed + '」') +
         '，不计入通过/不通过，请人工核对', rec.caseName)
       continue
     }
@@ -390,8 +393,9 @@ function diagnoseUntested(it: TestItem, myRows: CaseRow[], records: RecordCase[]
   return { cases: myRows.map(r => r.caseId + ' ' + r.mingcheng), hints }
 }
 
-/** 表34 的左侧固定类型列（模板底部为各列合计行、无总计列；其余类型计入右侧归零/遗留列并告警） */
-const T34_COLS = ['文档审查', '功能测试', '性能测试', '人机交互界面测试']
+/** 表34 的左侧固定类型列（2026-12-29 用户口径：文档审查/静态分析/代码审查/动态测试，动态测试列汇总全部动态类型；
+ *  模板底部为各列合计行、无总计列；没有对应列的类型（代码走查）计入右侧归零/遗留列并告警） */
+const T34_COLS = ['文档审查', '静态分析', '代码审查', '动态测试']
 
 export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: RecordCase[], params: GlobalParams, descMode: DescMode = 'brief', proofMode: ProofMode = 'lines'): ConfData {
   const issues = new IssueCollector()
@@ -433,9 +437,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     const total = designedStepsByType.get(t) ?? 0
     const exec = f.execStepsByType.get(t) ?? 0
     const fail = f.failStepsByType.get(t) ?? 0
-    if (exec > total) {
-      issues.info('REPORT_T26_OVEREXEC', '「' + t + '」记录的执行步骤行数（' + exec + '）超过大纲设计步骤行数（' + total + '），表26「未执行」按 0 计，请核对记录与大纲的步骤是否一致')
-    }
+    // 记录步骤多于大纲是常态（大纲是指导，2026-12-29 用户口径）：未执行钳到 0，不提示
     return { t26Type: t, t26Total: total, t26Exec: exec, t26Unexec: Math.max(0, total - exec), t26Pass: (f.passStepsByType.get(t) ?? 0), t26Fail: fail }
   })
   const t26S = t26Rows.reduce((a, r) => ({
@@ -498,8 +500,8 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     const unmatched34: string[] = []
     for (const [type, n] of f.failStepsByType) {
       if (n === 0) continue
-      const idx = T34_COLS.indexOf(type)
-      if (idx >= 0) q34['q34General' + T34_KEYS[idx]] = n
+      const idx = STATIC_TYPES.has(type) ? T34_COLS.indexOf(type) : T34_COLS.indexOf('动态测试')
+      if (idx >= 0) q34['q34General' + T34_KEYS[idx]] += n
       else unmatched34.push(type + ' ' + n + ' 个')
     }
     q34.q34GeneralZero = regZero
@@ -508,7 +510,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     q34.q34SumZero = regZero
     q34.q34SumLeft = regLeft
     if (unmatched34.length > 0) {
-      issues.warning('REPORT_T34_UNMATCHED', '表34 左侧类型列固定为文档审查/功能测试/性能测试/人机交互界面测试四种，以下测试类型的未通过步骤未单列到类型列（已计入右侧归零/遗留问题数列）：' + unmatched34.join('、'))
+      issues.warning('REPORT_T34_UNMATCHED', '表34 左侧类型列固定为文档审查/静态分析/代码审查/动态测试四种，以下测试类型的未通过步骤未单列到类型列（已计入右侧归零/遗留问题数列）：' + unmatched34.join('、'))
     }
   }
   if (N > 0) {

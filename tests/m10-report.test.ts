@@ -510,9 +510,9 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     expect([data.vars.p21Total, data.vars.p21General, data.vars.p21Other, data.vars.p23dProblems]).toEqual([2, 2, 2, 2])
     // 表33/34：一般×其他 = 2；归零 1 / 遗留 1
     expect([data.vars.q33GeneralOther, data.vars.q33GeneralZero, data.vars.q33GeneralLeft, data.vars.q33SumOther]).toEqual([2, 1, 1, 2])
-    expect([data.vars.q34GeneralFunc, data.vars.q34SumFunc, data.vars.q34GeneralZero, data.vars.q34GeneralLeft]).toEqual([1, 1, 1, 1])
-    // 表34 固定四列：静态分析的不通过计入右侧归零/遗留列并告警
-    expect(data.issues.some(i => i.code === 'REPORT_T34_UNMATCHED' && i.message.includes('静态分析'))).toBe(true)
+    // 表34（2026-12-29 口径）：静态分析列 1、动态测试列 1（功能测试归入动态测试）；归零 1 / 遗留 1
+    expect([data.vars.q34GeneralFunc, data.vars.q34SumFunc, data.vars.q34GeneralHmi, data.vars.q34SumHmi, data.vars.q34GeneralZero, data.vars.q34GeneralLeft]).toEqual([1, 1, 1, 1, 1, 1])
+    expect(data.issues.some(i => i.code === 'REPORT_T34_UNMATCHED')).toBe(false)
     // 表26 导语：有未执行 → 不写「无未执行」
     expect(data.vars.p26NoUnexecText).toBe('另有 1 个用例未执行，见上表未执行列。')
   })

@@ -83,6 +83,9 @@ export interface MatchResult {
   itemRoute?: 'single' | 'name' | 'strip' | 'ord'
   itemOrdinal?: number
   looseRoute?: 'idPrefix' | 'traceSub' | 'name' | 'core'
+  /** 近似匹配（记录子项号段少写末尾字母）；nearOf = 近似到的大纲侧标识，调用方点名请人工核对 */
+  near?: boolean
+  nearOf?: string
 }
 
 /** base 的段级变体（2026-11-27 同事揭晓的未匹配根因）：记录用例标识常比大纲多一段子项号
@@ -94,6 +97,20 @@ export function segDropVariants(base: string): Array<{ variant: string; dropped:
   const out: Array<{ variant: string; dropped: string }> = []
   for (let i = 0; i < segs.length; i++) out.push({ variant: segs.filter((_, k) => k !== i).join('_'), dropped: segs[i] })
   return out
+}
+
+/** 段内字母缩写容错（2026-12-29 用户内网实测：记录子项号段比大纲少写末尾字母，GUI01 → GU01）：
+ *  段数相同、逐段相等，或「字母部分记录是大纲的真前缀且 ≥2 位、数字部分相同」才算近似；歧义由调用方按唯一命中处理 */
+export function idNear(rec: string, row: string): boolean {
+  const a = rec.split('_')
+  const b = row.split('_')
+  if (a.length !== b.length) return false
+  return a.every((s, i) => {
+    if (s === b[i]) return true
+    const m = /^([A-Z]+)(\d*)$/.exec(s)
+    const n = /^([A-Z]+)(\d*)$/.exec(b[i])
+    return m !== null && n !== null && m[2] === n[2] && m[1].length >= 2 && n[1].startsWith(m[1])
+  })
 }
 
 /** 撞号按序配对游标（工具三/工具四共用，2026-12-17）：
@@ -201,6 +218,13 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
     const p = pickByName(exact, rec, cursor, 'e:' + recId)
     return p.row === null ? null : { row: p.row, byName: p.byName, kind: 'exact', baseCount: exact.length }
   }
+  // 近似：记录子项号段少写末尾字母（GUI01 → GU01）；唯一命中或用例名能消歧才认，歧义不猜
+  const near = rows.filter(r => idNear(recId, normId(r.caseId)))
+  if (near.length === 1) return { row: near[0], byName: false, kind: 'exact', baseCount: 1, near: true, nearOf: normId(near[0].caseId) }
+  if (near.length > 1 && rec.caseName.trim() !== '') {
+    const hit = near.find(r => looseName(r.mingcheng) === looseName(rec.caseName))
+    if (hit !== undefined) return { row: hit, byName: true, kind: 'exact', baseCount: near.length, near: true, nearOf: normId(hit.caseId) }
+  }
   const b = baseId(recId)
   if (b !== '') {
     const same = rows.filter(r => baseId(normId(r.caseId)) === b)
@@ -234,8 +258,11 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
         }
       }
       if (pool.length > 0) {
-        const hard = pool.filter(r => 'YL_' + normId(r.itemId).replace(/^XQ_/, '') === b)
+        const hardKey = (r: CaseRow): string => 'YL_' + normId(r.itemId).replace(/^XQ_/, '')
+        const hard = pool.filter(r => hardKey(r) === b)
         if (hard.length === 1) return { row: hard[0], byName: true, kind: 'segdrop', baseCount: 1, segNote: droppedSeg }
+        const hardNear = pool.filter(r => idNear(b, hardKey(r)))
+        if (hardNear.length === 1) return { row: hardNear[0], byName: true, kind: 'segdrop', baseCount: 1, segNote: droppedSeg, near: true, nearOf: hardKey(hardNear[0]) }
         const p = pickByName(pool, rec, cursor, 's:' + b)
         if (p.row === null) return null
         if (p.byName || pool.length === 1) return { row: p.row, byName: p.byName, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
@@ -433,6 +460,9 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
     usedRows.add(row)
     hitItemKeys.add(row.itemItemId + '\0' + row.chapter)
     draft.stats.matched++
+    if (m.near) {
+      issues.info('REGRESS_ID_NEAR', '记录用例 ' + rec.caseId + '（' + rec.caseName + '）的标识与大纲「' + (m.nearOf ?? row.caseId) + '」只差子项号段的字母（记录少写），已按近似匹配，请人工核对', rec.caseName)
+    }
     // —— 配套性比对（每命中一条不通过用例做五项核对）——
     if (m.kind === 'exact' && m.baseCount > 1) {
       issues.warning('REGRESS_DUP_CASEID', '大纲中 ' + m.baseCount + ' 个用例共用标识 ' + rec.caseId + '（跨测试项重名），已按' + (m.byName ? '用例名称' : '出现顺序') + '配对，请人工核对章节归属', rec.caseName)

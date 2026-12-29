@@ -116,26 +116,34 @@ describe('M29 ③ 表26 导语自洽与表34 落点提示', () => {
     }
   })
 
-  test('表34 非固定四类型的告警指向真实的归零/遗留列且计数落在遗留列', () => {
-    const outline = extractOutline(buildDocx({
-      content: [
-        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
-        { kind: 'p', para: { text: '安全测试', heading: 4, numId: 1, ilvl: 3 } },
-        { kind: 'tbl', rows: itemTable('安全项', 'XQ_AQ', [
-          [DESC, '1.安全一（XQ_AQ001）\n综述。'], [METHOD, '1.安全一（XQ_AQ001）\n1）安全操作；']
-        ]) }
-      ]
-    }), new IssueCollector())
-    const first = recsOf([
-      recordTable({ caseId: 'YL_AQ_001', caseName: '安全一', traceItemId: 'XQ_AQ', results: ['不通过'] })
-    ])
-    const data = buildConfData(outline, first, [], DEFAULT_PARAMS)
-    const iss = data.issues.find(i => i.code === 'REPORT_T34_UNMATCHED')
+  test('表34 动态类型归入动态测试列；无对应列的代码走查计入右侧归零/遗留列并告警', () => {
+    const run = (type: string) => {
+      const outline = extractOutline(buildDocx({
+        content: [
+          { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+          { kind: 'p', para: { text: type, heading: 4, numId: 1, ilvl: 3 } },
+          { kind: 'tbl', rows: itemTable('某项', 'XQ_AQ', [
+            [DESC, '1.用例一（XQ_AQ001）\n综述。'], [METHOD, '1.用例一（XQ_AQ001）\n1）操作；']
+          ]) }
+        ]
+      }), new IssueCollector())
+      const first = recsOf([
+        recordTable({ caseId: 'YL_AQ_001', caseName: '用例一', traceItemId: 'XQ_AQ', results: ['不通过'] })
+      ])
+      return buildConfData(outline, first, [], DEFAULT_PARAMS)
+    }
+    // 动态类型（安全测试）全部进「动态测试」列，不再点名
+    const dyn = run('安全测试')
+    expect([dyn.vars.q34GeneralHmi, dyn.vars.q34SumHmi, dyn.vars.q34GeneralLeft]).toEqual([1, 1, 1])
+    expect(dyn.issues.some(i => i.code === 'REPORT_T34_UNMATCHED')).toBe(false)
+    // 代码走查没有对应列：数值落在右侧遗留列，告警指向真实落点
+    const walk = run('代码走查')
+    const iss = walk.issues.find(i => i.code === 'REPORT_T34_UNMATCHED')
     expect(iss).toBeDefined()
     expect(iss!.level).toBe('warning')
     expect(iss!.message).toContain('归零/遗留问题数列')
-    expect(iss!.message).not.toContain('只计入总计行')
-    expect(data.vars.q34GeneralLeft).toBe(1)
+    expect(iss!.message).toContain('代码走查')
+    expect([walk.vars.q34GeneralHmi, walk.vars.q34GeneralLeft]).toEqual([0, 1])
   })
 })
 

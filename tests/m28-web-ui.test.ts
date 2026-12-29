@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test'
-import { stripDocx, fmtTime, pickedFile, droppedFile } from '../web/src/ui.ts'
+import { stripDocx, fmtTime, pickedFile, droppedFile, checkDocx } from '../web/src/ui.ts'
 import { remapDismissed } from '../web/src/suspect.ts'
 
 /** M28 前端共用小工具（2026-12-26 全项目整理抽出的纯函数） */
@@ -31,6 +31,26 @@ describe('M28 上传取值', () => {
     expect(pickedFile({ target: { files: [], value: '' } } as unknown as Event)).toBeNull()
     expect(droppedFile({ dataTransfer: { files: [] } } as unknown as DragEvent)).toBeNull()
     expect(droppedFile({} as DragEvent)).toBeNull()
+  })
+})
+
+describe('M28 上传前校验', () => {
+  const fake = (name: string, head: number[], size = 4): File => ({
+    name, size,
+    slice: () => ({ arrayBuffer: async () => new Uint8Array(head).buffer })
+  } as unknown as File)
+
+  test('合规的 .docx（zip 文件头）放行', async () => {
+    expect(await checkDocx(fake('大纲.docx', [0x50, 0x4b, 3, 4]))).toBeNull()
+  })
+
+  test('旧版 .doc、其它扩展名、改扩展名、空文件、超限都拦下并点名', async () => {
+    expect(await checkDocx(fake('大纲.doc', [0xd0, 0xcf, 0x11, 0xe0]))).toContain('另存为 .docx')
+    expect(await checkDocx(fake('纪要.txt', [0x50, 0x4b, 3, 4]))).toContain('只支持 .docx')
+    expect(await checkDocx(fake('大纲.docx', [0xd0, 0xcf, 0x11, 0xe0]))).toContain('只是改了扩展名')
+    expect(await checkDocx(fake('大纲.docx', [0x50, 0x4b, 3, 4], 0))).toContain('空文件')
+    expect(await checkDocx(fake('大纲.docx', [0x50, 0x4b, 3, 4], 901 * 1024 * 1024))).toContain('超过 1GB')
+    expect(await checkDocx(fake('大纲.docx', [1, 2, 3, 4]))).toContain('不是有效的 .docx')
   })
 })
 

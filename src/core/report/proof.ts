@@ -16,6 +16,33 @@ export interface ProofEvidence {
  *  行内无句读的步骤期望补「；」分隔（金标准分号枚举句式），句读结尾的原样 */
 const CLAIM_LEAD_RE = /^(?:查看|检查|确认|观察)/
 
+/** 结论里不留条目/步骤编号（2026-12-28 用户口径：列4 是结论，不该出现「a）」「步骤一：」这类字眼）。
+ *  句首或标点后的编号直接删；前面是空白（同一格里并排写 a）… b）…）的换成顿号并列 */
+const STEP_NO = '(?:[0-9０-９]{1,3}|[一二三四五六七八九十]{1,3})'
+const CLAIM_MARK_RE = new RegExp(
+  '(^|[\\s，,。；;！？!?：:、])' +
+  '(?:' +
+    '(?:第[ \\t]*' + STEP_NO + '[ \\t]*步|步骤)[ \\t]*(?:[（(][ \\t]*' + STEP_NO + '[ \\t]*[）)]|' + STEP_NO + ')?[ \\t]*(?:[：:、.．)）]|(?=\\s))' +
+    '|[（(][ \\t]*(?:[a-zA-Z]{1,3}|[0-9０-９]{1,2})[ \\t]*[）)](?!、)' +
+    '|[a-zA-Z]{1,3}[ \\t]*(?:[）)]|[.．](?![0-9])|、(?=[一-龥]))' +
+    '|[0-9０-９]{1,2}[ \\t]*[）)]|[0-9０-９]{1,2}[ \\t]*、(?=[一-龥])' +
+    '|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]' +
+    '|[一二三四五六七八九十]{1,3}、' +
+  ')[ \\t　]*', 'g')
+/** 括号编号连排（（1）、（2）/（a）（b））：只去括号，编号作为并列项保留（「1、2 均正确」不能只剩「均正确」） */
+const PAREN_ONE_RE = /[（(][ \t]*([a-zA-Z]{1,3}|[0-9０-９]{1,2})[ \t]*[）)]/g
+const PAREN_RUN_RE = /(?:[（(][ \t]*(?:[a-zA-Z]{1,3}|[0-9０-９]{1,2})[ \t]*[）)][ \t]*[、,，]?[ \t]*){2,}/g
+
+export function stripClaimMarks(t: string): string {
+  return t.replace(PAREN_RUN_RE, m => [...m.matchAll(PAREN_ONE_RE)].map(x => x[1]).join('、'))
+    .replace(CLAIM_MARK_RE, (_m: string, b: string) => b === '' || /[，,。；;！？!?：:、]/.test(b) ? b : '、')
+    .replace(/、{2,}/g, '、')
+    .replace(/、(?=[，,。；;：:！？!?])/g, '')
+    .replace(/([一-龥])[ \t　]+(?=[一-龥])/g, '$1')
+    .replace(/^[、\s]+/, '')
+    .replace(/、+$/, '')
+}
+
 /** 子项名精简：剥掉「正常功能/功能测试/测试/功能」后缀（「异常功能」保留「异常」） */
 export function shortSubName(name: string): string {
   const t = name.replace(/\s+/g, '')
@@ -26,7 +53,7 @@ export function shortSubName(name: string): string {
 /** 子项描述 → 结果要点：剥「通过人工」「验证…正确性」外壳，取「查看/检查…是否X」起的从句并去掉查看/是否/能否；
  *  描述里没有这类验证从句（整段共用、清单式）时返回空串，交给记录期望 */
 function claimOf(summary: string): string {
-  const s = summary.replace(/\s+/g, ' ').trim()
+  const s = stripClaimMarks(summary).replace(/\s+/g, ' ').trim()
     .replace(/^通过人工/, '').replace(/^通过/, '')
     .replace(/[，,。；;]\s*验证[^，,。；]*?正确性[。.；;]*/g, '')
     .replace(/[。.；;]+$/, '')
@@ -46,7 +73,7 @@ function claimFromExpects(expects: string[]): string {
   const out: string[] = []
   const keyOf = (t: string): string => t.replace(/^软件/, '').replace(/[，,。.；;、\s]+$/, '')
   for (const e of expects) {
-    for (const c of e.split(/[。；;\n]/).map(s => s.trim()).filter(s => keyOf(s) !== '')) {
+    for (const c of e.split(/[。；;\n]/).map(s => stripClaimMarks(s).trim()).filter(s => keyOf(s) !== '')) {
       const k = keyOf(c)
       const at = out.findIndex(o => { const ok = keyOf(o); return ok === k || ok.includes(k) || k.includes(ok) })
       if (at < 0) {
@@ -266,7 +293,7 @@ function mergeLines(lines: ProofLine[]): ProofLine[] {
 interface ProofSub { name: string; rawName: string; desc: string; expects: string[][] }
 
 /** 大纲子项描述原文（没匹配到记录的子项按它写出）：去换行与句末标点 */
-const plainDesc = (t: string): string => t.replace(/\s+/g, ' ').replace(/[。.；;，,]+$/, '').trim()
+const plainDesc = (t: string): string => stripClaimMarks(t).replace(/\s+/g, ' ').replace(/[。.；;，,]+$/, '').trim()
 
 /** 列4 证明正文（2026-12-25 韩总口径：语义重点=测试项描述的子项描述）：
  *  lines=逐子项一行「子项名：结果要点」；merged=合并成段（见 mergedText）。
@@ -364,7 +391,7 @@ function expectPoints(expects: string[]): string[] {
   const seen: string[] = []
   const out: string[] = []
   for (const e of expects) {
-    for (const c of e.split(/[。；;\n]/).map(s => s.trim()).filter(s => keyOf(s) !== '')) {
+    for (const c of e.split(/[。；;\n]/).map(s => stripClaimMarks(s).trim()).filter(s => keyOf(s) !== '')) {
       const k = keyOf(c)
       if (seen.some(o => { const ok = keyOf(o); return ok === k || ok.includes(k) || k.includes(ok) })) continue
       seen.push(c)

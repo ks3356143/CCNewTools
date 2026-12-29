@@ -27,6 +27,8 @@ export interface RecordCase {
   stepExpects: string[]
   /** 各步骤「实测结果」列文字 */
   stepActuals: string[]
+  /** 一格判定都没读到时的原因（报告告警点名用） */
+  resultNote?: string
   /** 「执行状态」格值（已执行/未执行…） */
   executed: string
   /** 「问题单标识」格值（"/"或空 = 无问题单） */
@@ -42,10 +44,13 @@ const LABELS = new Set([
   '测试项名称', '测试项标识', '优先级', '测试项描述'
 ])
 
-/** 格文本归一：去全部空白后精确比对 */
+/** 格文本归一：去全部空白与零宽字符后精确比对（"标   识"、"通过⏎与否" → "标识"、"通过与否"） */
 function normLabel(s: string): string {
-  return s.replace(/\s+/g, '')
+  return s.replace(/[\s\u200b-\u200f\u2060]/g, '')
 }
+
+/** 步骤序号：半角/全角数字，允许尾随 、.．)）（与说明文档解析同一口径） */
+const STEP_NO_RE = /^[0-9０-９]+\s*[、.．)）]?$/
 
 /**
  * 行内的标签→值对提取。标签格的值 = 其后第一个非空且非标签的格
@@ -96,6 +101,8 @@ export interface CaseRecordTable {
   stepExpects: string[]
   /** 各步骤「实测结果」列文字（同上，通常空或为截图说明文字） */
   stepActuals: string[]
+  /** 一格判定都没读到时的原因（空串 = 读到了或无需说明） */
+  resultNote: string
 }
 
 /**
@@ -127,22 +134,33 @@ export function parseCaseRecordTable(tbl: Element): CaseRecordTable | null {
   }
   if ((labels.get('测试用例名称') ?? '') === '') return null
 
-  // 步骤行：表头行含「输入及操作」格，其后首格为纯数字的行，直到标签行（执行状态）为止
-  const headIdx = labelRows.findIndex(cells => cells.some(c => normLabel(textOf(c).trim()) === '输入及操作'))
+  // 步骤行：表头行 = 首格「序号」或含「输入及操作 / 操作步骤」；其后首格为序号的行，直到标签行（执行状态）为止
+  const headIdx = labelRows.findIndex(cells => {
+    const labs = cells.map(c => normLabel(textOf(c).trim()))
+    return labs[0] === '序号' || labs.some(l => l === '输入及操作' || l === '操作步骤')
+  })
   const stepResults: string[] = []
   const stepExpects: string[] = []
   const stepActuals: string[] = []
+  /** 一格判定都没读到时的原因（报告告警点名用，避免只说「未识别到」让人无从查起） */
+  let resultNote = ''
   if (headIdx >= 0) {
+    const headCells = labelRows[headIdx]
     // 「通过与否」列 = 表头行中该标签格的下标（步骤行 tc 布局与表头一致）；
     // 期望/实测列同法定位（工具四表38 列4 的用例文字来源）
-    const pIdx = labelRows[headIdx].findIndex(c => normLabel(textOf(c).trim()) === '通过与否')
-    const eIdx = labelRows[headIdx].findIndex(c => normLabel(textOf(c).trim()) === '期望结果与评估标准')
-    const aIdx = labelRows[headIdx].findIndex(c => normLabel(textOf(c).trim()) === '实测结果')
+    const pIdx = headCells.findIndex(c => normLabel(textOf(c).trim()) === '通过与否')
+    const eIdx = headCells.findIndex(c => normLabel(textOf(c).trim()) === '期望结果与评估标准')
+    const aIdx = headCells.findIndex(c => normLabel(textOf(c).trim()) === '实测结果')
     for (let r = headIdx + 1; r < labelRows.length; r++) {
       const cells = labelRows[r]
       if (cells.length === 0) continue
       const first = textOf(cells[0]).trim()
-      if (!/^\d+$/.test(first)) break
+      const filled = cells.some((c, i) => i > 0 && normLabel(textOf(c)) !== '')
+      if (first === '' && !filled && cells.length === headCells.length) continue // 全空行
+      // 序号格为空 = Word 自动编号（2026-12-17 真实说明文档实测）：格数与表头一致、其余格有内容且不含标签格才算步骤行
+      const isStep = STEP_NO_RE.test(first) ||
+        (first === '' && filled && cells.length === headCells.length && !cells.some(c => LABELS.has(normLabel(textOf(c).trim()))))
+      if (!isStep) break
       let res = ''
       if (pIdx >= 0 && pIdx < cells.length) res = textOf(cells[pIdx]).trim()
       let exp = ''
@@ -153,6 +171,17 @@ export function parseCaseRecordTable(tbl: Element): CaseRecordTable | null {
       stepExpects.push(exp)
       stepActuals.push(act)
     }
+    if (stepResults.every(s => s.trim() === '')) {
+      const headNames = headCells.map(c => normLabel(textOf(c)).slice(0, 14)).filter(t => t !== '').join(' | ').slice(0, 160)
+      const next = labelRows[headIdx + 1]
+      const nextFirst = next === undefined ? '' : normLabel(textOf(next[0])).slice(0, 14)
+      if (pIdx < 0) resultNote = '步骤表表头行没有「通过与否」列（该行实际列名：' + headNames + '）'
+      else if (stepResults.length === 0) resultNote = '表头「通过与否」在第 ' + (pIdx + 1) + ' 列，但后面没有步骤行（' + (nextFirst === '' ? '后面没有数据行' : '下一行第一格是「' + nextFirst + '」') + '）'
+      else resultNote = '表头「通过与否」在第 ' + (pIdx + 1) + ' 列，但 ' + stepResults.length + ' 个步骤行的这一格都是空的' +
+        ((labelRows[headIdx + 1]?.length ?? 0) <= pIdx ? '（步骤行只有 ' + (labelRows[headIdx + 1]?.length ?? 0) + ' 格）' : '')
+    }
+  } else {
+    resultNote = '没有找到步骤表表头行（需要首格为「序号」或含「输入及操作」的行）'
   }
   return {
     labels: labels,
@@ -161,6 +190,7 @@ export function parseCaseRecordTable(tbl: Element): CaseRecordTable | null {
     stepResults: stepResults,
     stepExpects: stepExpects,
     stepActuals: stepActuals,
+    resultNote: resultNote,
   }
 }
 
@@ -213,6 +243,7 @@ export function extractRecordCases(office: OfficeFile, issues: IssueCollector): 
         stepResults: rec.stepResults,
         stepExpects: rec.stepExpects,
         stepActuals: rec.stepActuals,
+        resultNote: rec.resultNote,
         executed: rec.labels.get('执行状态') ?? '',
         problemId: rec.labels.get('问题单标识') ?? '',
         typeName: stackTypeName(stack),

@@ -9,7 +9,7 @@ import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
 import type { ReturnSpecData } from '../parse/returnspec.ts'
 import { applyVmerge, type TraceTable, type TraceRowVM, type TraceHeadGroup } from './table.ts'
-import { FAIL_RE, segDropVariants, looseName, coreName, stripIdPrefix, normId, baseId, stripTailNum, nameHit, expandRangeIds } from '../regress/build.ts'
+import { FAIL_RE, segDropVariants, looseName, coreName, stripIdPrefix, normId, baseId, stripTailNum, nameHit, expandRangeIds, idNear } from '../regress/build.ts'
 import type { IssueCollector } from '../domain.ts'
 
 export interface TraceBuildInput {
@@ -343,8 +343,12 @@ function alignById(idx: AlignIdx, rec: { caseId: string; caseName: string; trace
     }
     if (!segAbort) {
       if (pool.length === 1) return { entry: pool[0], via: 'seg' }
-      const hard = pool.filter(e => 'YL_' + normId(e.itemId).replace(/^XQ_/, '') === b)
+      const hardKey = (e: AlignEntry): string => 'YL_' + normId(e.itemId).replace(/^XQ_/, '')
+      const hard = pool.filter(e => hardKey(e) === b)
       if (hard.length === 1) return { entry: hard[0], via: 'seg' }
+      // 记录子项号段少写末尾字母（GUI01 → GU01，2026-12-29 用户内网实测）：唯一近似才认
+      const hardNear = pool.filter(e => idNear(b, hardKey(e)))
+      if (hardNear.length === 1) return { entry: hardNear[0], via: 'seg' }
       const byName = pool.filter(e => e.caseName.replace(/\s+/g, '') === rec.caseName.replace(/\s+/g, ''))
       if (byName.length === 1) return { entry: byName[0], via: 'seg' }
       const st = pool.filter(e => e.caseName.replace(/\s+/g, '') === stripTailNum(rec.caseName))

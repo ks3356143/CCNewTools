@@ -207,19 +207,16 @@ export function requiredParamsMissing(): boolean {
   return !store.params.tester?.trim() || !store.params.monitor?.trim()
 }
 
-export async function doParse(file: File): Promise<boolean> {
+/** 解析上传的大纲；返回 null = 成功，否则返回给用户看的错误文案（调用方常驻显示，不再只弹 toast） */
+export async function doParse(file: File): Promise<string | null> {
   store.parsing = true
   try {
     const res = await parseOutline(file)
-    if (!res.ok) {
-      showToast(res.error ?? '解析失败')
-      return false
-    }
+    if (!res.ok) return res.error ?? '解析失败'
     applyParseResult(res)
-    return true
+    return null
   } catch (e) {
-    showToast(netErr(e))
-    return false
+    return netErr(e)
   } finally {
     store.parsing = false
   }
@@ -469,26 +466,24 @@ export async function doTraceGenerate(): Promise<boolean> {
 
 // —— 工具三：回归测试说明（F11/13-回归测试说明工具） ——
 
-/** 回归解析：记录（上传或项目库 hash）+ 配对大纲 → 不通过用例草稿；失败 toast 统一在此处理 */
-export async function doRegressParse(record: { file?: File; hash?: string }, outline?: { hash?: string; file?: File }): Promise<boolean> {
+/** 回归解析：记录（上传或项目库 hash）+ 配对大纲 → 不通过用例草稿；返回 null = 成功，否则返回错误文案 */
+export async function doRegressParse(record: { file?: File; hash?: string }, outline?: { hash?: string; file?: File }): Promise<string | null> {
   store.regressParsing = true
   try {
     const res = await runWithProgress(() => regressParse(record, outline), { text: '正在解析测试记录…' })
     if (!res.ok) {
       clearRegressDraft() // 失败 = 没有草稿：上一次成功的草稿不能冒充本次结果
-      showToast(res.error ?? '解析失败')
-      return false
+      return res.error ?? '解析失败'
     }
     store.regressDraft = res.draft
     store.regressOutline = res.outline
     store.regressPrimary = res.primary
     store.regressResult = null
     void loadProjects()
-    return true
+    return null
   } catch (e) {
     clearRegressDraft()
-    showToast(netErr(e))
-    return false
+    return netErr(e)
   } finally {
     store.regressParsing = false
   }

@@ -1,46 +1,36 @@
 <script setup lang="ts">
-import { ref, computed, useTemplateRef, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { store, doParse, loadProjects, openProjectById, showToast, forgetProjectIfCurrent } from '../store.ts'
 import { activeSuspects } from '../suspect.ts'
 import { deleteProject } from '../api.ts'
 import type { Issue, ProjectMeta } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile, droppedFile, useConfirmTimer } from '../ui.ts'
+import { stripDocx, fmtTime, useConfirmTimer } from '../ui.ts'
+import UploadZone from '../components/UploadZone.vue'
 
-const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
-const dragging = ref(false)
 const phase = ref<'idle' | 'parsing' | 'done'>('idle')
 const fileName = ref('')
 const progress = ref(0)
 /** 大文件提示（10-大文档处理 P1：>20MB 正文走分块解析，耗时明显变长，先给出预期） */
 const bigFile = ref(false)
+/** 解析失败原因常驻显示在上传区下方（toast 一闪而过看不清，2026-12-29 用户反馈） */
+const parseError = ref('')
 
 /** 工具一最近项目只列测试大纲（sourceType=outline）；工具三会把记录项目存进同一项目库，
  *  裸列 store.projects 会把记录项目混进大纲列表——点「打开」按大纲源名找文件直接 ENOENT（2026-11-22 全流程检查抓到） */
 const outlineProjects = computed(() => store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline'))
 
-function pick(): void {
-  if (phase.value === 'idle') fileInput.value?.click()
-}
-function onFile(e: Event): void {
-  const f = pickedFile(e)
-  if (f) void startParse(f)
-}
-function onDrop(e: DragEvent): void {
-  dragging.value = false
-  if (phase.value !== 'idle') return
-  const f = droppedFile(e)
-  if (f) void startParse(f)
-}
 async function startParse(f: File): Promise<void> {
   fileName.value = f.name
   bigFile.value = f.size > 20 * 1024 * 1024
   progress.value = 0
+  parseError.value = ''
   phase.value = 'parsing'
   requestAnimationFrame(() => (progress.value = 70))
-  const ok = await doParse(f)
+  const err = await doParse(f)
   progress.value = 100
+  parseError.value = err ?? ''
   // 以本次解析结果为准：旧大纲仍打开时上传新文件失败，不能把旧统计当本次结果停在“解析完成”
-  phase.value = ok ? 'done' : 'idle'
+  phase.value = err === null ? 'done' : 'idle'
 }
 
 // 当前项目被删除（本屏删除的是正在打开的项目 / 外部删除被守卫清空）时，
@@ -52,6 +42,7 @@ watch(
       phase.value = 'idle'
       fileName.value = ''
       progress.value = 0
+      parseError.value = ''
     }
   }
 )
@@ -158,45 +149,18 @@ function jumpTo(issue: Issue): void {
 
       <div class="upload-layout">
         <div class="upload-main">
-          <div
-            class="drop"
-            :class="{ over: dragging, parsing: phase === 'parsing' }"
-            role="button" tabindex="0" :aria-busy="phase === 'parsing'"
-            @click="pick" @keydown.enter="pick"
-            @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop"
-          >
-            <template v-if="phase === 'idle'">
-              <div class="drop-row">
-                <div class="upload-icon"><v-icon size="24">mdi-cloud-upload</v-icon></div>
-                <div class="drop-copy">
-                  <h3>拖入文件，或点击选择</h3>
-                  <p>支持 .docx 格式 · 文件仅在本机解析，不上传网络</p>
-                </div>
-                <div class="drop-action">
-                  <span class="file-type">.DOCX</span>
-                  <span class="link-hint">选择文件</span>
-                </div>
-              </div>
-            </template>
-            <template v-else-if="phase === 'parsing'">
-              <div class="drop-copy">
-                <h3>正在解析大纲…</h3>
-                <p>文件：<b>{{ fileName }}</b></p>
-              </div>
-              <div class="bar"><i :style="{ width: progress + '%' }" /></div>
-              <div v-if="bigFile" class="dn big">文件较大（正文超 20MB 走分块解析），预计需要 1~2 分钟，请耐心等待</div>
-            </template>
-            <template v-else>
-              <div class="drop-row">
-                <div class="upload-icon ok"><v-icon size="24">mdi-check</v-icon></div>
-                <div class="drop-copy">
-                  <h3>解析完成</h3>
-                  <p>文件：<b>{{ fileName }}</b></p>
-                </div>
-              </div>
-            </template>
-          </div>
-          <input ref="fileInput" type="file" accept=".docx" hidden @change="onFile" />
+          <UploadZone
+            layout="row"
+            :state="phase"
+            title="拖入文件，或点击选择"
+            hint="支持 .docx 格式 · 文件仅在本机解析，不上传网络"
+            :file-name="fileName"
+            :progress="progress"
+            :note="bigFile ? '文件较大（正文超 20MB 走分块解析），预计需要 1~2 分钟，请耐心等待' : ''"
+            busy-title="正在解析大纲…"
+            :error="parseError"
+            @select="startParse"
+          />
 
           <template v-if="phase === 'done'">
             <v-alert type="success" variant="tonal" density="compact" class="ok-alert">
@@ -334,42 +298,6 @@ function jumpTo(issue: Issue): void {
 .upload-aside { animation: rise var(--cn-dur-4) var(--cn-ease-out) both; animation-delay: 120ms; }
 @media (max-width: 1000px) { .upload-layout { grid-template-columns: 1fr; } }
 
-/* ---- 拖放区 ---- */
-.drop {
-  min-height: 300px; padding: 28px;
-  display: flex; flex-direction: column; justify-content: center; gap: 14px;
-  border: 1px dashed var(--cn-accent-line);
-  border-radius: var(--cn-r-3);
-  background: rgba(255, 255, 255, 0.62);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
-  cursor: pointer;
-  transition: transform var(--cn-dur-2) var(--cn-ease-out), border-color var(--cn-dur-2) var(--cn-ease-out), background var(--cn-dur-2) var(--cn-ease-out);
-}
-.v-theme--dark .drop { background: rgba(14, 29, 47, 0.55); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03); }
-.drop:hover, .drop.over { border-color: var(--cn-accent); background: var(--cn-accent-soft); }
-.drop.parsing { cursor: default; transform: none; }
-.drop.parsing:hover { border-color: var(--cn-accent-line); background: rgba(255, 255, 255, 0.62); }
-.v-theme--dark .drop.parsing:hover { background: rgba(14, 29, 47, 0.55); }
-.drop-row { display: flex; align-items: center; gap: 16px; }
-.upload-icon {
-  position: relative; width: 54px; height: 54px; flex: none;
-  border: 1px solid var(--cn-accent-line); border-radius: 10px;
-  display: grid; place-items: center;
-  color: var(--cn-accent); background: var(--cn-accent-soft);
-}
-.upload-icon.ok { color: var(--cn-success); background: var(--cn-success-soft); border-color: #a6d7bf; }
-.drop-copy { flex: 1; min-width: 0; }
-.drop-copy h3 { margin: 0 0 5px; font-size: 16px; font-weight: 650; color: var(--cn-fg); }
-.drop-copy p { margin: 0; color: var(--cn-muted); font-size: 12.5px; line-height: 1.6; }
-.drop-copy p b { color: var(--cn-fg-soft); font-weight: 600; }
-.drop-action { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
-.file-type { color: var(--cn-subtle); font-family: var(--cn-font-mono); font-size: 10px; letter-spacing: 0.08em; }
-.link-hint { color: var(--cn-accent); font-size: 12px; font-weight: 650; }
-.bar { height: 5px; border-radius: 3px; background: var(--cn-border); overflow: hidden; }
-.bar i { display: block; height: 100%; width: 0; background: var(--cn-accent); border-radius: inherit; transition: width 0.9s var(--cn-ease-standard); }
-.dn { font-size: 12px; color: var(--cn-muted); }
-.dn.big { color: var(--cn-warning-text); font-weight: 550; }
-
 /* ---- 结果区 ---- */
 .ok-alert { font-size: 13px; text-align: left; }
 .row-alert { cursor: pointer; font-size: 13px; transition: box-shadow var(--cn-dur-1) var(--cn-ease-out), background var(--cn-dur-1) var(--cn-ease-out); }
@@ -440,6 +368,5 @@ function jumpTo(issue: Issue): void {
 }
 @media (prefers-reduced-motion: reduce) {
   .page-head, .upload-main, .upload-aside { animation: none; }
-  .drop, .bar i { transition: none; }
 }
 </style>

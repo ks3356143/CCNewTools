@@ -58,7 +58,7 @@ describe('M27 归零/遗留按步骤行口径', () => {
 })
 
 describe('M27 表26 未执行不为负', () => {
-  test('记录步骤行多于大纲设计步骤行 → 未执行记 0 并点名', () => {
+  test('记录步骤行多于大纲设计步骤行 → 未执行记 0，不提示', () => {
     const outline = twoCaseOutline()
     const first = recOf([
       recordTable({ caseId: 'YL_B_001', caseName: '用例甲', traceItemId: 'XQ_B', results: ['通过', '通过', '通过'], traceName: '项乙' })
@@ -68,7 +68,7 @@ describe('M27 表26 未执行不为负', () => {
     expect(row.t26Total).toBe(2)
     expect(row.t26Exec).toBe(3)
     expect(row.t26Unexec).toBe(0)
-    expect(data.issues.some(i => i.code === 'REPORT_T26_OVEREXEC')).toBe(true)
+    expect(data.issues.some(i => i.code === 'REPORT_T26_OVEREXEC')).toBe(false)
   })
 })
 

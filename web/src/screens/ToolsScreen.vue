@@ -5,7 +5,8 @@ import { store, showToast, scheduleSettingsSave, type ToolsTabKey } from '../sto
 import { toolsConvert, toolsCells, toolsCheckup, toolsCleanup, toolsStats, downloadBase64, base64KB, type CheckupKind, type CheckupReport, type DocStats, type StatsCountBlock, type StatsRound } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
 import type { Issue } from '../types.ts'
-import { pickedFile, droppedFile, copyFlatTable } from '../ui.ts'
+import { copyFlatTable } from '../ui.ts'
+import UploadZone from '../components/UploadZone.vue'
 
 /** 小工具集合（15-小工具集合）：七个一次性工具，单屏七 tab，无状态 */
 type TabKey = ToolsTabKey
@@ -87,10 +88,8 @@ onBeforeUnmount(() => {
 })
 watch(tab, () => { void nextTick(() => { measure(); reveal() }) })
 
-const fileInput = ref<HTMLInputElement | null>(null)
 const file = ref<File | null>(null)
 const fileName = ref('')
-const dragging = ref(false)
 const busy = ref(false)
 const elapsed = ref(0)
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
@@ -153,22 +152,8 @@ function switchTab(k: TabKey): void {
   resetOutput()
 }
 
-function pick(): void {
-  fileInput.value?.click()
-}
-
-function onFile(e: Event): void {
-  const f = pickedFile(e)
-  if (f === null) return
-  file.value = f
-  fileName.value = f.name
-  resetOutput()
-}
-
-function onDrop(e: DragEvent): void {
-  dragging.value = false
-  const f = droppedFile(e)
-  if (f === null) return
+/** 上传区校验通过后回调（类型 / 大小 / 文件头不合规的文件由上传区直接拦下并显示原因） */
+function onPickFile(f: File): void {
   file.value = f
   fileName.value = f.name
   resetOutput()
@@ -441,24 +426,15 @@ function setRound(r: StatsRound): void {
     </nav>
     <p class="hint">{{ curHint }}</p>
 
-    <div
-      class="drop" :class="{ over: dragging }"
-      role="button" tabindex="0"
-      @click="pick" @keydown.enter="pick"
-      @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop"
-    >
-      <div class="drop-row">
-        <div class="upload-icon" :class="{ ok: file !== null }">
-          <v-icon size="22">{{ file === null ? 'mdi-cloud-upload' : 'mdi-check' }}</v-icon>
-        </div>
-        <div class="drop-copy">
-          <h3>{{ file === null ? '拖入文件，或点击选择' : '已选择文件' }}</h3>
-          <p>{{ file === null ? '支持 .docx 格式 · 文件仅在本机处理，不上传网络' : fileName }}</p>
-        </div>
-        <span class="file-type">.DOCX</span>
-      </div>
-    </div>
-    <input ref="fileInput" type="file" accept=".docx" hidden @change="onFile" />
+    <UploadZone
+      layout="row"
+      :state="file === null ? 'idle' : 'done'"
+      title="拖入文件，或点击选择"
+      hint="支持 .docx 格式 · 文件仅在本机处理，不上传网络"
+      :file-name="fileName"
+      done-title="已选择文件"
+      @select="onPickFile"
+    />
 
     <!-- 说明 ↔ 记录 -->
     <Transition name="tabpanel" mode="out-in" :duration="{ enter: 220, leave: 140 }">
@@ -714,30 +690,6 @@ function setRound(r: StatsRound): void {
 .tabpanel-leave-active { transition: opacity 140ms var(--cn-ease-out), transform 140ms var(--cn-ease-out); }
 .tabpanel-enter-from { opacity: 0; transform: translateY(8px); }
 .tabpanel-leave-to { opacity: 0; transform: translateY(-6px); }
-
-.drop {
-  padding: 18px 20px; cursor: pointer;
-  border: 1px dashed var(--cn-border-strong); border-radius: var(--cn-r-3);
-  background: var(--cn-surface);
-  transition: border-color var(--cn-dur-2) var(--cn-ease-out), background var(--cn-dur-2) var(--cn-ease-out);
-}
-.drop:hover, .drop.over { border-color: var(--cn-accent); background: var(--cn-surface-soft); }
-.drop:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 2px; }
-.drop-row { display: flex; align-items: center; gap: 14px; }
-.upload-icon {
-  width: 40px; height: 40px; flex: none; display: grid; place-items: center;
-  color: var(--cn-accent); background: var(--cn-accent-soft);
-  border: 1px solid var(--cn-accent-line); border-radius: var(--cn-r-2);
-}
-.upload-icon.ok { color: var(--cn-success); background: var(--cn-success-soft); border-color: #a6d7bf; }
-.drop-copy { flex: 1; min-width: 0; }
-.drop-copy h3 { margin: 0; font-size: 13.5px; font-weight: 650; color: var(--cn-fg); }
-.drop-copy p { margin: 3px 0 0; color: var(--cn-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-type {
-  flex: none; padding: 2px 8px; color: var(--cn-subtle);
-  font-family: var(--cn-font-mono); font-size: 10px; letter-spacing: 0.08em;
-  border: 1px solid var(--cn-border); border-radius: var(--cn-r-1);
-}
 
 .panel {
   padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;

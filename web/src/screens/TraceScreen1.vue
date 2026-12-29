@@ -3,19 +3,29 @@ import { ref, computed, useTemplateRef, onMounted, watch, nextTick } from 'vue'
 import { store, TRACE_TABS, traceNeedsOutline, setTraceType, doTraceParse, loadProjects, openTraceProject, showToast } from '../store.ts'
 import { deleteProject } from '../api.ts'
 import { dedupeByName, type ProjectMeta, type TraceType } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile, droppedFile, useConfirmTimer } from '../ui.ts'
+import { stripDocx, fmtTime, pickedFile, checkDocx, useConfirmTimer } from '../ui.ts'
+import UploadZone from '../components/UploadZone.vue'
 
 // 四 tab 追踪（12-追踪文档工具 v2）：主文档上传 + report/returnSpec 的大纲配对 + 按类型过滤的最近项目
-const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 const outlineInput = useTemplateRef<HTMLInputElement>('outlineInput')
-const dragging = ref(false)
-const phase = ref<'idle' | 'parsing' | 'done'>('idle')
+/** staged = 记录已放好、还差配对大纲（大纲选好后自动解析，2026-12-29 两个文件谁先谁后都行） */
+const phase = ref<'idle' | 'parsing' | 'done' | 'staged'>('idle')
 const fileName = ref('')
 const progress = ref(0)
 const bigFile = ref(false)
 /** report/returnSpec 配对的大纲：项目库 hash 或新上传文件 */
 const alignProject = ref<ProjectMeta | null>(null)
 const alignFileName = ref('')
+const alignErr = ref('')
+/** 记录先到、大纲未选时：配对区红框脉冲两拍，把视线引到缺的那一项 */
+const alignPulse = ref(false)
+let pulseTimer: ReturnType<typeof setTimeout> | undefined
+function pulseAlign(): void {
+  alignPulse.value = false
+  clearTimeout(pulseTimer)
+  requestAnimationFrame(() => { alignPulse.value = true })
+  pulseTimer = setTimeout(() => { alignPulse.value = false }, 1800)
+}
 
 const tab = computed(() => TRACE_TABS.find(t => t.key === store.traceType)!)
 
@@ -38,39 +48,49 @@ const visibleProjects = computed(() => dedupeByName(store.projects.filter(p => (
 /** 大纲配对候选 = 全部大纲项目 */
 const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => { const st = p.sourceType ?? 'outline'; return st === 'outline' || st === 'spec' })))
 
-function pick(): void {
-  // done 态点击 = 重选文件（与「重新选择」按钮等价）；parsing 态不响应
-  if (phase.value === 'idle' || phase.value === 'done') fileInput.value?.click()
-}
-function onFile(e: Event): void {
-  const f = pickedFile(e)
-  if (f) void startParse(f)
-}
-function onDrop(e: DragEvent): void {
-  dragging.value = false
-  // idle=正常拖入；done=直接重传（done 态拖文件不该无反应）；parsing 拦（防并发解析）
-  if (phase.value === 'parsing') {
-    store.traceLastError = '正在解析中，请稍候'
-    showToast(store.traceLastError)
+/** 先放记录、后选大纲：记录留在这里（staged），大纲选好后自动解析 */
+let pendingFile: File | null = null
+function onRecord(f: File): void {
+  if (needAlign.value && !alignReady.value) {
+    pendingFile = f
+    fileName.value = f.name
+    phase.value = 'staged'
+    pulseAlign()
     return
   }
-  const f = droppedFile(e)
-  if (f) void startParse(f)
+  void startParse(f)
+}
+function tryPending(): void {
+  if (pendingFile !== null && alignReady.value) void startParse(pendingFile)
 }
 function pickOutline(): void {
   outlineInput.value?.click()
 }
-function onOutlineFile(e: Event): void {
+async function onOutlineFile(e: Event): Promise<void> {
   const f = pickedFile(e)
-  if (f) {
-    alignProject.value = null
-    alignFileName.value = f.name
-    outlineFileRef = f
+  if (f === null) return
+  const err = await checkDocx(f)
+  if (err !== null) {
+    alignErr.value = err
+    return
   }
+  alignErr.value = ''
+  alignProject.value = null
+  alignFileName.value = f.name
+  outlineFileRef = f
+  tryPending()
 }
 function chooseAlign(p: ProjectMeta): void {
+  alignErr.value = ''
   alignFileName.value = ''
+  outlineFileRef = null
   alignProject.value = p
+  tryPending()
+}
+function resetAlign(): void {
+  alignProject.value = null
+  alignFileName.value = ''
+  outlineFileRef = null
 }
 /** 配对候选列表的项目删除（两击确认；2026-11-29 用户反馈） */
 async function removeAlignOne(p: ProjectMeta): Promise<void> {
@@ -96,17 +116,7 @@ async function removeAlignOne(p: ProjectMeta): Promise<void> {
 }
 
 async function startParse(f: File): Promise<void> {
-  if (needAlign.value && !alignReady.value) {
-    store.traceLastError = '请先选择或上传配对的大纲（先选第 1 步的大纲，再上传记录）'
-    showToast(store.traceLastError) // 常驻显示（toast 2.6s 后仍在第一屏）
-    return
-  }
-  // 超限预拦（服务端 1GB 掐连接会表相为"无法连接"，措辞误导；前端直拦措辞准确）
-  if (f.size > 900 * 1024 * 1024) {
-    store.traceLastError = '文件超过 1GB 上限（' + (f.size / 1073741824).toFixed(2) + 'GB），请拆分后再试'
-    showToast(store.traceLastError)
-    return
-  }
+  pendingFile = null
   fileName.value = f.name
   bigFile.value = f.size > 20 * 1024 * 1024
   progress.value = 0
@@ -139,7 +149,9 @@ watch(() => store.traceType, () => {
   progress.value = 0
   alignProject.value = null
   alignFileName.value = ''
+  alignErr.value = ''
   outlineFileRef = null
+  pendingFile = null
 })
 
 const clearArmed = ref(false)
@@ -240,10 +252,10 @@ function issueCounts(): string {
         <p class="tab-hint">{{ tab.hint }}</p>
 
     <!-- 大纲配对（报告/回归说明 tab） -->
-    <div v-if="needAlign" class="align">
+    <div v-if="needAlign" class="align" :class="{ miss: alignPulse }">
       <div class="a-head">
         <v-icon size="16" color="primary">mdi-file-document-outline</v-icon>
-        <span>配对大纲<b class="req">*</b></span>
+        <span>第 1 步 · 配对大纲<b class="req">*</b></span>
         <span class="a-note">从项目库选大纲或说明，或上传新文档自动识别；说明作源时 SRS 列留空人工补</span>
       </div>
       <div class="a-body">
@@ -251,7 +263,7 @@ function issueCounts(): string {
           <template v-if="alignLabel">
             <v-icon size="15" color="success">mdi-check-circle</v-icon>
             <span class="a-name">{{ stripDocx(alignLabel) }}</span>
-            <v-btn size="x-small" variant="text" @click="alignProject = null; alignFileName = ''">重选</v-btn>
+            <v-btn size="x-small" variant="text" @click="resetAlign">重选</v-btn>
           </template>
           <template v-else>
             <span class="a-empty">未选择</span>
@@ -261,6 +273,8 @@ function issueCounts(): string {
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传新大纲
         </v-btn>
       </div>
+      <div v-if="alignErr !== ''" class="a-err">{{ alignErr }}</div>
+      <div v-if="phase === 'staged'" class="a-wait">记录「{{ fileName }}」已放好，还差这一步：选好配对大纲后自动开始解析</div>
       <div v-if="outlineProjects.length > 0" class="a-list">
         <div
           v-for="p in outlineProjects.slice(0, 4)" :key="p.id"
@@ -283,38 +297,23 @@ function issueCounts(): string {
     <input ref="outlineInput" id="trace-outline" type="file" accept=".docx" hidden @change="onOutlineFile" />
 
     <!-- 主文档上传 -->
-    <div
-      class="drop"
-      :class="{ over: dragging, parsing: phase === 'parsing' }"
-      role="button" tabindex="0" :aria-busy="phase === 'parsing'"
-      @click="pick" @keydown.enter="pick"
-      @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop"
-    >
-      <template v-if="phase === 'idle'">
-        <v-icon size="42" color="primary">mdi-cloud-upload</v-icon>
-        <div class="dt">拖入{{ tab.doc }}，或点击选择</div>
-        <div class="dc">支持 .docx 格式 · 离线运行，文档内容不出本机<template v-if="store.traceType === 'spec'">（大纲或说明均可，自动识别；说明作源时需求章节列留空人工补）</template></div>
-      </template>
-      <template v-else-if="phase === 'parsing'">
-        <div class="dt">正在解析…</div>
-        <div class="bar"><i :style="{ width: progress + '%' }" /></div>
-        <div class="dn">文件：<b>{{ fileName }}</b></div>
-        <div v-if="bigFile" class="dn big">文件较大（正文超 20MB 走分块解析），预计需要 1~2 分钟，请耐心等待</div>
-      </template>
-      <template v-else>
-        <v-icon size="40" color="success">mdi-check-circle</v-icon>
-        <div class="dt">解析完成</div>
-        <div class="dc">文件：<b>{{ fileName }}</b></div>
-        <button type="button" class="re-pick" @click.stop="phase = 'idle'">
-          <v-icon size="14">mdi-refresh</v-icon>重新选择
-        </button>
-      </template>
-    </div>
-    <input ref="fileInput" id="trace-record" type="file" accept=".docx" hidden @change="onFile" />
-    <!-- 解析失败原因常驻（toast 2.6s 后仍可见），下次上传或切 tab 自动清 -->
-    <v-alert v-if="store.traceLastError && phase === 'idle'" type="error" variant="tonal" density="compact" class="last-err">
-      <span>{{ store.traceLastError }}</span>
-    </v-alert>
+    <div v-if="needAlign" class="step-label">第 2 步 · 上传{{ tab.doc }}</div>
+    <UploadZone
+      class="uz-block"
+      input-id="trace-record"
+      layout="center"
+      :state="phase === 'staged' ? 'done' : phase"
+      :title="'拖入' + tab.doc + '，或点击选择'"
+      :hint="needAlign && !alignReady
+        ? '先在上方选好配对大纲再拖入；也可以先放记录，大纲选好后自动解析'
+        : '支持 .docx 格式 · 离线运行，文档内容不出本机' + (store.traceType === 'spec' ? '（大纲或说明均可，自动识别；说明作源时需求章节列留空人工补）' : '')"
+      :file-name="fileName"
+      :progress="progress"
+      :note="bigFile ? '文件较大（正文超 20MB 走分块解析），预计需要 1~2 分钟，请耐心等待' : ''"
+      :done-title="phase === 'staged' ? '已收到，等待配对大纲' : '解析完成'"
+      :error="store.traceLastError"
+      @select="onRecord"
+    />
 
     <!-- 最近项目（按 tab 类型过滤） -->
     <div v-if="visibleProjects.length > 0" class="projects">
@@ -459,31 +458,16 @@ function issueCounts(): string {
 .a-item-tag.isSpec { background: var(--cn-success-soft); color: var(--cn-success); }
 
 /* ---- 上传区 ---- */
-.drop {
-  min-height: 150px; margin-top: 12px; padding: 22px;
-  display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px;
-  text-align: center;
-  border: 1px dashed var(--cn-accent-line); border-radius: var(--cn-r-3);
-  background: rgba(255, 255, 255, 0.62);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
-  cursor: pointer;
-  transition: transform var(--cn-dur-2) var(--cn-ease-out), border-color var(--cn-dur-2) var(--cn-ease-out), background var(--cn-dur-2) var(--cn-ease-out);
+/* ---- 两个文件时的步骤标签、配对区提示 ---- */
+.step-label { margin-top: 14px; font-size: 12.5px; font-weight: 600; color: var(--cn-fg); }
+.uz-block { margin-top: 10px; }
+.align.miss { animation: align-pulse 0.85s var(--cn-ease-out) 2; }
+@keyframes align-pulse {
+  0%, 100% { border-color: var(--cn-accent-line); box-shadow: none; }
+  50% { border-color: var(--cn-danger); box-shadow: 0 0 0 3px var(--cn-danger-soft, rgba(214, 69, 69, 0.18)); }
 }
-.v-theme--dark .drop { background: rgba(14, 29, 47, 0.55); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03); }
-.drop:hover, .drop.over { border-color: var(--cn-accent); background: var(--cn-accent-soft); }
-.drop.parsing { cursor: default; transform: none; }
-.dt { margin-top: 4px; font-size: 14px; font-weight: 650; color: var(--cn-fg); }
-.dc { font-size: 11.5px; color: var(--cn-muted); line-height: 1.6; max-width: 620px; }
-.dn { font-size: 11.5px; color: var(--cn-muted); }
-.dn b { color: var(--cn-fg-soft); }
-.dn.big { color: var(--cn-warning); font-weight: 550; }
-.bar { width: min(420px, 100%); height: 5px; border-radius: 3px; background: var(--cn-border); overflow: hidden; margin-top: 6px; }
-.bar i { display: block; height: 100%; width: 0; background: var(--cn-accent); border-radius: inherit; transition: width 0.9s var(--cn-ease-standard); }
-.re-pick {
-  display: inline-flex; align-items: center; gap: 4px; margin-top: 4px;
-  border: 0; background: none; color: var(--cn-accent); font-size: 11.5px; cursor: pointer;
-}
-.re-pick:hover { text-decoration: underline; }
+.a-err { margin-top: 8px; font-size: 12px; color: var(--cn-danger); }
+.a-wait { margin-top: 8px; font-size: 12px; color: var(--cn-warning-text); font-weight: 550; }
 
 /* ---- 最近项目 ---- */
 .projects { margin-top: 16px; }
@@ -519,7 +503,6 @@ function issueCounts(): string {
 
 /* tab 内容切换过渡 */
 .tabbody-enter-active, .tabbody-leave-active { transition: opacity 0.2s var(--cn-ease-out), transform 0.2s var(--cn-ease-out); }
-.last-err { margin-top: 10px; font-size: 12px; }
 .tabbody-enter-from { opacity: 0; transform: translateY(8px); }
 .tabbody-leave-to { opacity: 0; transform: translateY(-4px); }
 
@@ -530,6 +513,6 @@ function issueCounts(): string {
 @media (prefers-reduced-motion: reduce) {
   .hero { animation: none; }
   .tabbody-enter-active, .tabbody-leave-active { transition: none; }
-  .drop, .bar i { transition: none; }
+  .align.miss { animation: none; border-color: var(--cn-danger); }
 }
 </style>

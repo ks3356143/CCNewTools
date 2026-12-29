@@ -4,7 +4,7 @@ import { ref, computed, useTemplateRef, onMounted } from 'vue'
 import { store, loadProjects, showToast } from '../store.ts'
 import { reportGenerate, downloadBase64, deleteProject, type ReportGenerateResponse } from '../api.ts'
 import { dedupeByName, type ProjectMeta } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile } from '../ui.ts'
+import { stripDocx, fmtTime, pickedFile, checkDocx } from '../ui.ts'
 
 /** 工具四（F14 报告统计与需求符合性）第一版：单屏选输入 → 生成表38 需求符合性对照。
  *  v1 范围（用户拍板"重点是需求符合性，先做一版"）：只生成表38，其余批注位置保留原文。 */
@@ -17,6 +17,10 @@ const alignProject = ref<ProjectMeta | null>(null)
 const alignFileName = ref('')
 /** 上传的大纲 File 暂存（不能进 reactive，File 代理会丢） */
 let outlineFileRef: File | null = null
+/** 三个输入各自的校验错误（常驻显示在对应区块里，2026-12-29） */
+const outlineErr = ref('')
+const recordErr = ref('')
+const regErr = ref('')
 const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
 const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
 const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline')))
@@ -95,48 +99,68 @@ function pickAlign(p: ProjectMeta): void {
   alignProject.value = p
   alignFileName.value = ''
   outlineFileRef = null
+  outlineErr.value = ''
 }
 function resetAlign(): void {
   alignProject.value = null
   alignFileName.value = ''
   outlineFileRef = null
+  outlineErr.value = ''
 }
-function onOutlineFile(e: Event): void {
+async function onOutlineFile(e: Event): Promise<void> {
   const f = pickedFile(e)
-  if (f) {
-    alignProject.value = null
-    alignFileName.value = f.name
-    outlineFileRef = f
+  if (f === null) return
+  const err = await checkDocx(f)
+  if (err !== null) {
+    outlineErr.value = err
+    return
   }
+  outlineErr.value = ''
+  alignProject.value = null
+  alignFileName.value = f.name
+  outlineFileRef = f
 }
 function pickRecord(p: ProjectMeta): void {
   recordPick.value = p
   recordFileName.value = ''
   recordFileRef = null
+  recordErr.value = ''
 }
 function resetRecord(): void {
   recordPick.value = null
   recordFileName.value = ''
   recordFileRef = null
+  recordErr.value = ''
 }
-function onRecordFile(e: Event): void {
+async function onRecordFile(e: Event): Promise<void> {
   const f = pickedFile(e)
-  if (f) {
-    recordPick.value = null
-    recordFileName.value = f.name
-    recordFileRef = f
+  if (f === null) return
+  const err = await checkDocx(f)
+  if (err !== null) {
+    recordErr.value = err
+    return
   }
+  recordErr.value = ''
+  recordPick.value = null
+  recordFileName.value = f.name
+  recordFileRef = f
 }
-function onRegFile(e: Event): void {
+async function onRegFile(e: Event): Promise<void> {
   const f = pickedFile(e)
-  if (f) {
-    regFileName.value = f.name
-    regFileRef = f
+  if (f === null) return
+  const err = await checkDocx(f)
+  if (err !== null) {
+    regErr.value = err
+    return
   }
+  regErr.value = ''
+  regFileName.value = f.name
+  regFileRef = f
 }
 function clearReg(): void {
   regFileName.value = ''
   regFileRef = null
+  regErr.value = ''
   if (regInput.value !== null) regInput.value.value = ''
 }
 
@@ -200,7 +224,7 @@ onMounted(() => {
     <div class="block req">
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-file-document-outline</v-icon>
-        <span>配对测试大纲<b class="req">*</b></span>
+        <span>第 1 步 · 配对测试大纲<b class="req">*</b></span>
         <span class="b-note">表38 的「功能性能指标来源/功能性能指标」逐字取自大纲的追踪关系与需求描述</span>
       </div>
       <div class="b-body">
@@ -234,6 +258,7 @@ onMounted(() => {
           </span>
         </button>
       </div>
+      <div v-if="outlineErr !== ''" class="b-err">{{ outlineErr }}</div>
     </div>
     <input ref="outlineInput" id="rep-outline" type="file" accept=".docx" hidden @change="onOutlineFile" />
 
@@ -241,7 +266,7 @@ onMounted(() => {
     <div class="block req">
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-file-table-outline</v-icon>
-        <span>首轮测试记录<b class="req">*</b></span>
+        <span>第 2 步 · 首轮测试记录<b class="req">*</b></span>
         <span class="b-note">判定首轮用例是否通过，只认步骤「通过与否」列</span>
       </div>
       <div class="b-body">
@@ -274,6 +299,7 @@ onMounted(() => {
           </div>
         </div>
       </div>
+      <div v-if="recordErr !== ''" class="b-err">{{ recordErr }}</div>
     </div>
     <input ref="recordInput" id="rep-record" type="file" accept=".docx" hidden @change="onRecordFile" />
 
@@ -281,7 +307,7 @@ onMounted(() => {
     <div class="block">
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-history</v-icon>
-        <span>回归测试记录</span>
+        <span>第 3 步 · 回归测试记录（可选）</span>
         <span class="b-note">可选。首轮有不通过时建议提供，用于核验问题是否归零（影响统计与告警；符合性结论已统一，不再取回归轮次措辞）</span>
       </div>
       <div class="b-body">
@@ -297,6 +323,7 @@ onMounted(() => {
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传回归记录
         </v-btn>
       </div>
+      <div v-if="regErr !== ''" class="b-err">{{ regErr }}</div>
     </div>
     <input ref="regInput" id="rep-reg" type="file" accept=".docx" hidden @change="onRegFile" />
 
@@ -434,6 +461,7 @@ onMounted(() => {
 .b-picked { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
 .b-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--cn-fg-soft); }
 .b-empty { font-size: 11.5px; color: var(--cn-subtle); }
+.b-err { margin-top: 8px; font-size: 12px; color: var(--cn-danger); }
 
 .b-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .chip {
