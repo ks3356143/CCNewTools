@@ -227,7 +227,7 @@ describe('M9 选择与数据组装', () => {
     expect(data.issues.some(i => i.code === 'REGRESS_EMPTY')).toBe(true)
   })
 
-  test('配套性纠错：标识/章节号/用例名/步骤数不一致、无尾号歧义、判定列缺失、未执行、字段空缺全部识别', () => {
+  test('配套性纠错：标识/章节号/用例名不一致、无尾号歧义、判定列缺失、未执行、字段空缺全部识别；步骤数不同不再提示', () => {
     const iss = new IssueCollector()
     const outline = extractOutline(buildDocx(outlineSpec()), iss)
     const anomalous: DocSpec = {
@@ -238,7 +238,7 @@ describe('M9 选择与数据组装', () => {
         recordTable('YL_A_B_002', '用例二改名', 'XQ_OTHER', ['未通过'], { chapter: '9.9.9.9' }),
         // 无尾号标识且测试项下有两个用例 → 歧义告警（YL_A_B_002 已被上一表占用，此表按基名取 YL_A_B_001）
         recordTable('YL_A_B', '用例一', 'XQ_A_B', ['未通过']),
-        // 步骤数不一致：记录 3 步 vs 大纲 1 步
+        // 步骤数不同（记录 3 步 vs 大纲 1 步）：大纲是指导，记录多写步骤是常态，不再提示（2026-12-29 用户口径）
         recordTable('YL_DC', '文档审查', 'XQ_DC', ['未通过', '通过', '通过']),
         // 判定列缺失（无法判定是否通过，且不进草稿）
         recordTable('YL_NORES', '无结果用例', 'XQ_A_B', ['']),
@@ -254,7 +254,7 @@ describe('M9 选择与数据组装', () => {
     expect(codes.has('REGRESS_CHAPTER_MISMATCH')).toBe(true)
     expect(codes.has('REGRESS_NAME_MISMATCH')).toBe(true)
     expect(codes.has('REGRESS_ID_AMBIG')).toBe(true)
-    expect(codes.has('REGRESS_STEP_MISMATCH')).toBe(true)
+    expect(codes.has('REGRESS_STEP_MISMATCH')).toBe(false)
     expect(codes.has('REGRESS_NO_RESULT')).toBe(true)
     expect(codes.has('REGRESS_NOT_EXECUTED')).toBe(true)
     // 大纲侧字段空缺：静态分析没写优先级（基线夹具即如此）

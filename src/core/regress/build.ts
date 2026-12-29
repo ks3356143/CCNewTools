@@ -512,9 +512,6 @@ export function selectRegressCases(parsed: ParsedOutline, records: RecordCase[],
         (m.kind === 'exact' || m.kind === 'base' || m.kind === 'single')) {
       issues.warning('REGRESS_NAME_MISMATCH', '用例名称不一致：记录「' + rec.caseName + '」 vs 大纲「' + row.mingcheng + '」，大纲可能改版', rec.caseName)
     }
-    if (rec.stepResults.length > 0 && row.steps.length > 0 && rec.stepResults.length !== row.steps.length) {
-      issues.warning('REGRESS_STEP_MISMATCH', '步骤数不一致：记录 ' + rec.stepResults.length + ' 步 vs 大纲 ' + row.steps.length + ' 步，请确认记录与该版大纲配套', rec.caseName)
-    }
     if (!typeIdx.has(row.typeName)) {
       typeIdx.set(row.typeName, typeOrder.length)
       typeOrder.push(row.typeName)
