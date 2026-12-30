@@ -9,6 +9,11 @@ async function post<T>(url: string, body: unknown): Promise<T> {
   return (await res.json()) as T
 }
 
+async function getJson<T>(url: string): Promise<T> {
+  const res = await fetch(url)
+  return (await res.json()) as T
+}
+
 /** DELETE 请求，返回 JSON（失败时服务端一般也返回 JSON，交由调用方判断 ok） */
 async function del<T>(url: string): Promise<T> {
   const res = await fetch(url, { method: 'DELETE' })
@@ -204,6 +209,10 @@ export interface ReportPreviewRow {
   rule4: string
   edited3: boolean
   edited4: boolean
+  /** 列4 是大模型初稿时为模型名（界面标注用） */
+  llm4?: string
+  /** 列3 是大模型摘录时为模型名（界面标注用） */
+  llm3?: string
 }
 
 /** 报告生成响应（工具四 14-报告统计与需求符合性）：表38 产物 + 统计数目 + 告警 */
@@ -320,6 +329,59 @@ export function reportClearEdits(editKey: string): Promise<{ ok: boolean; error?
 /** 按人工编辑重新出报告（覆盖上一份）；缓存未命中时 ok=false 且 miss=true */
 export async function reportExport(editKey: string, descMode: string, proofMode: string): Promise<ReportGenerateResponse> {
   return post<ReportGenerateResponse>('/api/report/export', { editKey, descMode, proofMode })
+}
+
+/* ---------------- 内网大模型（只服务需求符合性生成） ---------------- */
+
+/** 大模型配置（密钥只留在服务端，前端只拿到「是否已保存」） */
+export interface LlmConfigInfo {
+  ok: boolean
+  error?: string
+  baseUrl: string
+  model: string
+  hasKey: boolean
+}
+
+export async function llmGetConfig(): Promise<LlmConfigInfo> {
+  const res = await fetch('/api/llm/config')
+  return (await res.json()) as LlmConfigInfo
+}
+
+/** 保存配置；apiKey 留空表示沿用已保存的密钥 */
+export function llmSaveConfig(c: { baseUrl: string; apiKey: string; model: string }): Promise<LlmConfigInfo> {
+  return post<LlmConfigInfo>('/api/llm/config', c)
+}
+
+/** 获取模型列表（表单里的 Base URL / 密钥，留空用已保存的） */
+export function llmModels(baseUrl: string, apiKey: string): Promise<{ ok: boolean; error?: string; models?: string[] }> {
+  return post('/api/llm/models', { baseUrl, apiKey })
+}
+
+/** 大模型生成列3 / 列4：起后台任务，立即返回任务号与总行数（内网模型慢，前端轮询进度）。
+ *  only 传失败清单 [{ key, col }] 时只重试这些项，其余已成功的行不动 */
+export function reportLlmStart(editKey: string, parallel: number, only?: Array<{ key: string; col: number }>): Promise<{ ok: boolean; error?: string; miss?: boolean; jobId?: string; total?: number }> {
+  return post('/api/report/llm', only === undefined ? { editKey, parallel } : { editKey, parallel, only })
+}
+
+/** 任务进度与当前预览行（已完成的行已带大模型初稿；规则版原文仍在 rule3 / rule4，可逐格恢复） */
+export interface ReportLlmStatus {
+  ok: boolean
+  error?: string
+  miss?: boolean
+  finished?: boolean
+  cancelled?: boolean
+  total?: number
+  done?: number
+  failed?: Array<{ no: number; key: string; col: 3 | 4; error: string }>
+  rows?: ReportPreviewRow[]
+}
+export function reportLlmStatus(jobId: string): Promise<ReportLlmStatus> {
+  return getJson<ReportLlmStatus>('/api/report/llm/status?id=' + encodeURIComponent(jobId))
+}
+
+/** 停止生成（已完成的行保留） */
+export function reportLlmCancel(jobId: string): Promise<{ ok: boolean }> {
+  return post('/api/report/llm/cancel', { jobId })
 }
 
 /* ---------------- 小工具集合（15-小工具集合） ---------------- */

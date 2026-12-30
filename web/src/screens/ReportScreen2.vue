@@ -3,6 +3,7 @@ import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { store, showToast } from '../store.ts'
 import { reportSaveEdit, reportClearEdits, reportExport, reportEditsSettled, downloadBase64, type ReportPreviewRow } from '../api.ts'
 import { useConfirmTimer } from '../ui.ts'
+import LlmPanel from '../components/LlmPanel.vue'
 
 /** 工具四 第 2 页（V2）：表38 预览与人工编辑。列3 / 列4 可改，失焦自动保存；
  *  「按修改导出报告」按改后的文字重新出报告（覆盖上一份），报告里不留修改痕迹。 */
@@ -11,8 +12,10 @@ const rows = computed(() => result.value?.rows ?? [])
 const editedCount = computed(() => rows.value.filter(r => r.edited3 || r.edited4).length)
 const exporting = ref(false)
 const clearing = ref(false)
-/** 导出 / 全部恢复进行中：锁住输入，免得请求在途时又改出界面与报告不一致的内容 */
-const busy = computed(() => exporting.value || clearing.value)
+/** 大模型生成列4 进行中（结果回来会整表覆盖，期间同样锁住输入） */
+const llmRunning = ref(false)
+/** 导出 / 全部恢复 / 大模型生成进行中：锁住输入，免得请求在途时又改出界面与报告不一致的内容 */
+const busy = computed(() => exporting.value || clearing.value || llmRunning.value)
 const clearArmed = ref(false)
 const confirmClear = useConfirmTimer(() => { clearArmed.value = false })
 
@@ -58,6 +61,8 @@ const pending = new Map<HTMLTextAreaElement, { r: ReportPreviewRow; which: 3 | 4
 function onInput(r: ReportPreviewRow, e: Event, which: 3 | 4): void {
   const el = e.target as HTMLTextAreaElement
   fit(el)
+  r.llm3 = undefined // 人工动过这一行：不再算大模型初稿（服务端保存时也会清掉标记）
+  r.llm4 = undefined
   clearTimeout(pending.get(el)?.timer)
   pending.set(el, { r, which, timer: setTimeout(() => { pending.delete(el); void saveRow(r, el, which) }, 800) })
 }
@@ -251,11 +256,11 @@ async function exportReport(): Promise<void> {
             <span class="pv-src" data-label="功能性能指标来源">{{ r.source }}</span>
             <div class="pv-cell" :class="{ edited: r.edited3 }" data-label="功能性能指标（可改）">
               <textarea :value="r.col3" rows="1" spellcheck="false" :disabled="busy" :aria-label="'第 ' + r.no + ' 行 功能性能指标'" @input="onInput(r, $event, 3)" @change="onChange(r, $event, 3)"></textarea>
-              <div v-if="r.edited3" class="pv-tag">已人工修改<button type="button" @click="restoreCol(r, 3)">恢复规则版</button></div>
+              <div v-if="r.edited3" class="pv-tag">{{ r.llm3 === undefined ? '已人工修改' : '大模型初稿（' + r.llm3 + '）' }}<button type="button" @click="restoreCol(r, 3)">恢复规则版</button></div>
             </div>
             <div class="pv-cell" :class="{ edited: r.edited4 }" data-label="测评结果及符合情况（可改）">
               <textarea :value="r.col4" rows="1" spellcheck="false" :disabled="busy" :aria-label="'第 ' + r.no + ' 行 测评结果及符合情况'" @input="onInput(r, $event, 4)" @change="onChange(r, $event, 4)"></textarea>
-              <div v-if="r.edited4" class="pv-tag">已人工修改<button type="button" @click="restoreCol(r, 4)">恢复规则版</button></div>
+              <div v-if="r.edited4" class="pv-tag">{{ r.llm4 === undefined ? '已人工修改' : '大模型初稿（' + r.llm4 + '）' }}<button type="button" @click="restoreCol(r, 4)">恢复规则版</button></div>
             </div>
           </div>
         </div>
@@ -263,6 +268,7 @@ async function exportReport(): Promise<void> {
 
       <div class="foot">离线运行，文档内容不出本机。改动随大纲项目存在 数据/ 目录。</div>
     </div>
+    <LlmPanel v-if="rows.length > 0" v-model:running="llmRunning" @flush="flushPending" @done="sizeAll" />
   </div>
 </template>
 

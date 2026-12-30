@@ -17,7 +17,7 @@ const SEP = String.fromCharCode(1)
 /** 直接调 proofText：一条子项、记录期望与实测结果由参数给 */
 function proofOf(stepExpect: string, expects: string[], actuals: string[], mode: 'lines' | 'merged'): string {
   const it = {
-    name: '传输速率', itemId: 'XQ_E', chapter: '6.1', typeName: '性能测试',
+    name: '传输速率', itemId: 'XQ_E', chapter: '6.1', typeName: '功能测试',
     description: { shared: null, entries: [{ itemId: 'XQ_E', summary: REQ }] }
   } as unknown as TestItem
   const row = {
@@ -54,7 +54,7 @@ describe('M33 列4 偏薄行补实测数据', () => {
     const spec: DocSpec = {
       content: [
         { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
-        { kind: 'p', para: { text: '性能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
         {
           kind: 'tbl',
           rows: [

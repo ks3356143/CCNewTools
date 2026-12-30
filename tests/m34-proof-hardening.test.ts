@@ -54,6 +54,30 @@ describe('M34 列4 整表测试回归', () => {
     expect(stripClaimMarks('步骤一完成后软件正确显示')).toBe('步骤一完成后软件正确显示')
   })
 
+  test('数字步骤编号后直接跟文字也剥（分句开头 / 动词后）；夹在句中、步进电机、中文数字正常词不碰（2026-12-30）', () => {
+    expect(stripClaimMarks('第1步软件正确显示')).toBe('软件正确显示')
+    expect(stripClaimMarks('步骤1点击新增，提示成功')).toBe('点击新增，提示成功')
+    expect(stripClaimMarks('步骤 1 点击新增')).toBe('点击新增')
+    expect(stripClaimMarks('步骤1和步骤2均正确显示')).toBe('均正确显示')
+    expect(stripClaimMarks('步骤1、步骤2均正确显示')).toBe('均正确显示')
+    expect(stripClaimMarks('软件在步骤1点击新增后提示成功')).toBe('软件在步骤1点击新增后提示成功')
+    expect(stripClaimMarks('第3步进电机正常运转')).toBe('第3步进电机正常运转')
+    expect(stripClaimMarks('步骤一完成后软件正确显示')).toBe('步骤一完成后软件正确显示')
+    expect(stripClaimMarks('步骤一般流程正确')).toBe('步骤一般流程正确')
+    expect(stripClaimMarks('第一步骤完成后软件正确显示')).toBe('第一步骤完成后软件正确显示')
+  })
+
+  test('性能类措辞：可以查看到 → 可查看；告警 / 报警不并成「告、报警信息」（2026-12-30）', () => {
+    expect(proofOf('性能测试', [{ name: '用例甲', expects: ['软件可以查看到 CPU 使用率'] }]).lines).toBe('用例甲：软件可查看CPU使用率')
+    const r = proofOf('功能测试', [
+      { name: '用例甲', expects: ['软件正确显示告警信息'] },
+      { name: '用例乙', expects: ['软件正确显示报警信息'] }
+    ])
+    expect(r.merged).not.toContain('告、报')
+    expect(r.merged).toContain('软件正确显示告警信息')
+    expect(r.merged).toContain('软件正确显示报警信息')
+  })
+
   test('条目编号夹在文字中间也剥；缩写、数值、引用、版本号不碰', () => {
     expect(stripClaimMarks('（1）新增成功（2）修改成功')).toBe('新增成功，修改成功')
     expect(stripClaimMarks('a）新增成功b）修改成功')).toBe('新增成功，修改成功')
@@ -96,7 +120,7 @@ describe('M34 列4 整表测试回归', () => {
       .toBe('参数新增-异常：软件给出错误提示并拒绝保存，响应时间0.5s')
     expect(proofOf('功能测试', [{ name: '参数新增', expects: ['查询结果正确'], actuals: ['与期望结果一致，响应时间0.8s'] }]).lines)
       .toBe('参数新增：查询结果正确，响应时间0.8s')
-    expect(proofOf('性能测试', [{ name: '传输速率', expects: ['查询结果正确'], actuals: ['上行速率最小值为142Mbps', '下行速率最小值为149Mbps'] }]).lines)
+    expect(proofOf('功能测试', [{ name: '传输速率', expects: ['查询结果正确'], actuals: ['上行速率最小值为142Mbps', '下行速率最小值为149Mbps'] }]).lines)
       .toBe('传输速率：查询结果正确，上行速率最小值为142Mbps，下行速率最小值为149Mbps')
     expect(proofOf('功能测试', [{ name: '数据接收', desc: '查看软件是否正确接收到数据。', expects: ['软件正确接收到数据并记录日志'] }]).lines)
       .toBe('数据接收：软件正确接收到数据，记录日志')
@@ -172,7 +196,7 @@ describe('M34 列4 整表测试回归', () => {
     expect(stripClaimMarks('系统应在 3.5 秒内响应')).toBe('系统应在3.5秒内响应')
     expect(stripClaimMarks('标识 YL_A_001 ~ YL_A_005')).toBe('标识YL_A_001~YL_A_005')
     expect(stripClaimMarks('软件支持 Windows Server 2019')).toBe('软件支持Windows Server2019')
-    expect(proofOf('性能测试', [{ name: '传输速率', expects: ['传输速率不小于50Mbps'], actuals: ['上行速率最大值为 610 Mbps，下行速率最大值为 149 Mbps'] }]).lines)
+    expect(proofOf('功能测试', [{ name: '传输速率', expects: ['传输速率不小于50Mbps'], actuals: ['上行速率最大值为 610 Mbps，下行速率最大值为 149 Mbps'] }]).lines)
       .toBe('传输速率：传输速率不小于50Mbps，上行速率最大值为610Mbps，下行速率最大值为149Mbps')
   })
 })

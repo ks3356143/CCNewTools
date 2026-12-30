@@ -77,8 +77,18 @@ export interface UntestedDiag {
   hints: string[]
 }
 
+/** 大模型生成列4 的依据材料（2026-12-30 用户口径：依据大纲测试项表格、测试记录和回归记录，先对应再精炼） */
+export interface ConfEvidence {
+  /** 大纲测试项表格原文 */
+  item: { name: string; itemId: string; typeName: string; trace: string; reqDesc: string; desc: string; method: string; criteria: string; trimmed: boolean }
+  /** 各子项的记录证据（没匹配到记录的子项 expects / actuals 为空）；reg = 回归记录，有才有 */
+  cases: Array<{ name: string; caseId: string; expects: string[]; actuals: string[]; fail: number; reg?: { expects: string[]; actuals: string[]; fail: number } }>
+}
+
 export interface ConfData {
   rows: ConfRow[]
+  /** 行键 → 依据材料（只给大模型用，不进报告产物） */
+  evidence: Map<string, ConfEvidence>
   t26Rows: T26Row[]
   /** 未测试项逐项诊断（结果页展示） */
   untestedDiag: UntestedDiag[]
@@ -553,6 +563,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
   }
 
   const seenRowKeys = new Set<string>()
+  const evidence = new Map<string, ConfEvidence>()
   for (const it of parsed.items) {
     // 静态四类（文档审查/静态分析/代码审查/代码走查）不进需求符合性表（2026-12-25 用户口径）
     if (STATIC_TYPES.has(it.typeName)) continue
@@ -594,11 +605,29 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
       stats.firstPass++
       if (myRows.length > passed.size) noRecord.push(it.name + '（' + (myRows.length - passed.size) + ' 例未见记录）')
     }
-    // 列3 功能性能指标 = 需求描述精简（批注59 口径不变；记录证明进列4 不进列3）
-    const metric = metricOf(it.reqDesc, descMode)
-    if (descMode !== 'full' && metric !== normDesc(stripEnumMarks(it.reqDesc))) {
-      changedDescs.push({ name: it.name, len: it.reqDesc.length })
+    // 列3 功能性能指标 = 需求描述精简（批注59 口径不变；记录证明进列4 不进列3）；
+    // 需求描述为空（「--」）时兜底取测试项描述（2026-12-30 用户口径：兜底是测试项描述）
+    const rawDesc = it.reqDesc.trim() === '' || it.reqDesc.trim() === '--'
+      ? [...new Set(it.description.entries.map(e => e.summary.trim()).filter(s => s !== ''))].join('\n') || (it.description.shared ?? '').trim()
+      : it.reqDesc
+    const metric = metricOf(rawDesc, descMode)
+    /** 列3 被规则精简过（描述太多）：大模型生成时给这一行摘出概括句 */
+    const trimmed = descMode !== 'full' && metric !== normDesc(stripEnumMarks(rawDesc))
+    if (trimmed) {
+      changedDescs.push({ name: it.name, len: rawDesc.length })
     }
+    evidence.set(rowKey, {
+      item: {
+        name: it.name, itemId: it.itemId, typeName: it.typeName, trace: it.traceRaw,
+        reqDesc: it.reqDesc, desc: it.descRaw, method: it.methodRaw, criteria: it.criteriaRaw, trimmed: trimmed
+      },
+      cases: myRows.map(r => {
+        const rec = f.caseRecs.get(key + '\u0001' + r.caseId)
+        const grec = g?.caseRecs.get(key + '\u0001' + r.caseId)
+        const base = { name: r.mingcheng, caseId: r.caseId, expects: rec?.expects ?? [], actuals: rec?.actuals ?? [], fail: rec?.fail ?? 0 }
+        return grec === undefined ? base : { ...base, reg: { expects: grec.expects, actuals: grec.actuals, fail: grec.fail } }
+      })
+    })
     // 空单元格不留白：来源/需求描述为空时填「/」（2026-12-25 用户看样后口径）
     const source = it.traceRaw.trim()
     out.push({
@@ -633,9 +662,9 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
   } else if (changedDescs.length > 0) {
     const maxLen = Math.max(...changedDescs.map(d => d.len))
     const text = descMode === 'smart'
-      ? changedDescs.length + ' 个测试项的需求描述已按「智能精简」提取关键内容、省略处理流程等部分（原文最长 ' + maxLen + ' 字），表38 对应行已附省略标记；如需全文可在页面「需求描述较长时」切换后重新生成'
+      ? changedDescs.length + ' 个测试项的需求描述已按「智能精简」提取关键内容、省略处理流程等部分（原文最长 ' + maxLen + ' 字）；如需全文可在页面「需求描述较长时」切换后重新生成'
       : descMode === 'brief'
-        ? changedDescs.length + ' 个测试项的需求描述已按「关键精简」只保留需求关键句（每项约 120 字以内，原文最长 ' + maxLen + ' 字），表38 对应行已附省略标记；如需更完整可切换「智能精简」或「全文保留」后重新生成'
+        ? changedDescs.length + ' 个测试项的需求描述已按「关键精简」只保留需求关键句（每项约 120 字以内，原文最长 ' + maxLen + ' 字）；如需更完整可切换「智能精简」或「全文保留」后重新生成'
         : changedDescs.length + ' 个测试项的需求描述较长，已按约 400 字截断（原文最长 ' + maxLen + ' 字）；可切换「智能精简」或「全文保留」后重新生成'
     issues.info('REPORT_DESC_LONG', text, joinNames(changedDescs.map(d => d.name)))
   }
@@ -719,7 +748,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     ...q34
   }
 
-  return { rows: out, t26Rows, vars, stats, issues: issues.issues, untestedDiag }
+  return { rows: out, t26Rows, vars, stats, issues: issues.issues, untestedDiag, evidence }
 }
 
 /** 告警里的人名列表：全量太长，前 6 个 + 「等 N 项」 */

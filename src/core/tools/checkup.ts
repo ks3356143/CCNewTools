@@ -42,7 +42,11 @@ const PLACEHOLDERS = new Set(['/', '-', '—', '–', '待填', '待填写', 'XX
 /** 「通过与否」列的合法取值 */
 const RESULT_VALUES = new Set(['通过', '未通过', '不通过'])
 
-const CASE_ID_RE = /^YL_([A-Za-z0-9]+)_(\d{3})$/
+/** 标识格式：YL_ + 任意段前缀（可含下划线与数字）+ _ + 数字尾段；也接受「起 ~ 止」范围写法（两端前缀相同）。
+ *  2026-12-30 放宽：原规则只认「YL_单段_三位数字」，真实记录的前缀常是多段（如 YL_AA_AAAA_###），109 个用例全被误报 */
+const CASE_ID_RE = /^YL_((?:[A-Za-z0-9]+_)*[A-Za-z0-9]+)_(\d+)$/
+const CASE_ID_RANGE_RE = /^YL_((?:[A-Za-z0-9]+_)*[A-Za-z0-9]+)_(\d+)\s*[~～〜]\s*YL_\1_(\d+)$/
+const 标识合规 = (id: string): boolean => CASE_ID_RE.test(id) || CASE_ID_RANGE_RE.test(id)
 
 function isBlank(v: string): boolean {
   const s = v.replace(/\s+/g, '')
@@ -146,8 +150,8 @@ export function checkRecord(buf: Buffer, issues: IssueCollector): CheckupReport 
     /* 编号与追踪（单表部分） */
     if (c.caseId === '') {
       push('id', 'error', '用例没有「标识」，无法与大纲对齐')
-    } else if (!CASE_ID_RE.test(c.caseId)) {
-      push('id', 'warning', `标识「${c.caseId}」格式不是 YL_xxx_NNN`)
+    } else if (!标识合规(c.caseId)) {
+      push('id', 'warning', `标识「${c.caseId}」格式不是 YL_xxx_NNN（前缀可多段，尾段为数字；也可写「起~止」范围）`)
     }
     const trace = parseRecordTrace(c.labels.get('追踪关系') ?? '')
     if (trace.chapter === '') {
@@ -189,21 +193,24 @@ export function checkRecord(buf: Buffer, issues: IssueCollector): CheckupReport 
     }
   }
 
-  /* 编号：同测试项内跳号 */
-  const groups = new Map<string, { nums: Set<number>; first: ScannedCase }>()
+  /* 编号：同测试项内跳号（范围写法不参与；缺的序号按该组尾段实际位数补零） */
+  const groups = new Map<string, { nums: Set<number>; width: number; first: ScannedCase }>()
   for (const c of scanned) {
     const m = CASE_ID_RE.exec(c.caseId)
     if (m === null) continue
     const prefix = m[1]
     const g = groups.get(prefix)
-    if (g === undefined) groups.set(prefix, { nums: new Set([Number(m[2])]), first: c })
-    else g.nums.add(Number(m[2]))
+    if (g === undefined) groups.set(prefix, { nums: new Set([Number(m[2])]), width: m[2].length, first: c })
+    else {
+      g.nums.add(Number(m[2]))
+      g.width = Math.max(g.width, m[2].length)
+    }
   }
   for (const [prefix, g] of groups) {
     const max = Math.max(...g.nums)
     const missing: string[] = []
     for (let n = 1; n <= max; n++) {
-      if (!g.nums.has(n)) missing.push(String(n).padStart(3, '0'))
+      if (!g.nums.has(n)) missing.push(String(n).padStart(g.width, '0'))
     }
     if (missing.length === 0) continue
     problems.push({

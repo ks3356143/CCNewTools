@@ -1,0 +1,155 @@
+import { describe, test, expect } from 'bun:test'
+import { buildDocx, recordTable, DESC, METHOD, type Cell, type DocSpec } from './helpers/ooxml.ts'
+import { extractOutline } from '../src/core/parse/outline.ts'
+import { extractRecordCases } from '../src/core/parse/record.ts'
+import { buildConfData } from '../src/core/report/build.ts'
+import { proofText } from '../src/core/report/proof.ts'
+import { DEFAULT_PARAMS, IssueCollector } from '../src/core/domain.ts'
+import type { TestItem } from '../src/core/domain.ts'
+import type { CaseRow } from '../src/core/convert/rows.ts'
+
+/** M38 表38 性能类（性能 / 余量 / 强度）列4 量化写法 + 列3 需求描述为空兜底取测试项描述（2026-12-30 用户口径） */
+
+const SEP = String.fromCharCode(1)
+
+interface Sub {
+  name: string
+  desc?: string
+  steps?: string[]
+  expects?: string[]
+  actuals?: string[]
+  noRecord?: boolean
+  failed?: boolean
+}
+
+/** 直接调 proofText：一条测试项下若干子项，返回 { lines, merged }（不含末行结论） */
+function proofOf(typeName: string, subs: Sub[], shared?: string): { lines: string; merged: string } {
+  const it = {
+    name: '某测试项', itemId: 'XQ_T', chapter: '6.1', typeName,
+    description: { shared: shared ?? null, entries: subs.map((s, i) => ({ itemId: 'XQ_T' + (i + 1), summary: s.desc ?? '' })) }
+  } as unknown as TestItem
+  const rows = subs.map((s, i) => ({
+    caseId: 'YL_T_' + (i + 1), itemId: 'XQ_T' + (i + 1), mingcheng: s.name, summary: '',
+    steps: (s.steps ?? []).map((e, k) => ({ no: k + 1, action: '', expect: e, actual: '', result: '通过' }))
+  })) as unknown as CaseRow[]
+  const ids = subs.map((_, i) => 'YL_T_' + (i + 1))
+  const passed = new Set(subs.map((s, i) => s.noRecord || s.failed ? null : ids[i]).filter((x): x is string => x !== null))
+  const failed = new Set(subs.map((s, i) => s.failed ? ids[i] : null).filter((x): x is string => x !== null))
+  const caseRecs = new Map(subs.map((s, i) => [s, i] as const).filter(([s]) => !s.noRecord)
+    .map(([s, i]) => ['k' + SEP + ids[i], { exec: 1, fail: s.failed ? 1 : 0, expects: s.expects ?? [], actuals: s.actuals ?? [] }] as const))
+  const f = { passedCases: new Map([['k', passed]]), failedCases: new Map([['k', failed]]), caseRecs }
+  return { lines: proofText(it, rows, 'k', f, 'lines'), merged: proofText(it, rows, 'k', f, 'merged') }
+}
+
+const CPU = '5次查看软件的CPU余量为98.7%、98.6%、98.2%、98.8%、98.8%，最小余量98.2%，大于20%'
+
+describe('M38 性能类列4 量化写法', () => {
+  test('余量测试：实测结果里的量化内容全部写出（整格带上下文），重复只留一份，复述期望的不写', () => {
+    const r = proofOf('余量测试', [{
+      name: 'CPU余量测试',
+      expects: ['可以查看到CPU使用率', 'CPU余量不小于20%', 'CPU余量均不小于20%'],
+      actuals: [CPU, 'CPU余量均不小于20%', 'CPU余量均不小于20%']
+    }])
+    expect(r.lines).toBe('CPU余量：' + CPU)
+    expect(r.merged).toBe('CPU余量：' + CPU)
+  })
+
+  test('用户样例句式：整句带上下文写出，不拆成只带数字的分句', () => {
+    const s = '在软件运行时候，间隔查看内存占用分别为，20.11%、20.12%、20.13%，测试10次均为超过80%，测试通过'
+    expect(proofOf('余量测试', [{ name: '内存余量测试', actuals: [s] }]).lines).toBe('内存余量：' + s)
+  })
+
+  test('多个子项各写各的量化实测；合并成段用分号隔开', () => {
+    const r = proofOf('性能测试', [
+      { name: '传输速率', actuals: ['上行速率最小值为142Mbps'] },
+      { name: '响应时间', actuals: ['平均响应时间0.8s，最大1.2s'] }
+    ])
+    expect(r.lines).toBe('传输速率：上行速率最小值为142Mbps\n响应时间：平均响应时间0.8s，最大1.2s')
+    expect(r.merged).toBe('传输速率：上行速率最小值为142Mbps；响应时间：平均响应时间0.8s，最大1.2s')
+  })
+
+  test('取不到量化内容时兜底：测试项描述 → 记录期望；套话、纯日期、截图说明不算量化', () => {
+    const desc = '通过在服务器上运行软件并施加最大业务负载，使用系统监控工具查看内存占用率，验证软件在最大业务负载下内存余量不小于20%。'
+    // 整项都没有实测值：退到记录期望（描述给不出「查看…是否X」从句）
+    const none = proofOf('余量测试', [{ name: '内存余量测试', desc: desc, expects: ['内存余量不小于20%'], actuals: ['与期望结果一致', '2026年12月29日', '见图3'] }])
+    expect(none.lines).toBe('内存余量：内存余量不小于20%')
+    // 有实测值的子项只写实测值；截图分句剥掉
+    const some = proofOf('余量测试', [
+      { name: '内存余量测试', desc: desc, expects: ['内存余量不小于20%'], actuals: ['与期望结果一致', '如图3所示，内存余量62.19%'] },
+      { name: 'CPU余量测试', desc: desc, expects: ['CPU余量不小于20%'], actuals: ['与期望结果一致'] }
+    ])
+    expect(some.lines).toBe('内存余量：内存余量62.19%\nCPU余量：CPU余量不小于20%')
+  })
+
+  test('描述格有验证从句时兜底取测试项描述', () => {
+    const r = proofOf('性能测试', [{
+      name: '指令生成准确率性能测试',
+      desc: '通过使用软件遍历生成所有类型的指令，对每条指令判断正确性，检查指令生成准确率能否达到100%。',
+      actuals: ['与期望结果一致']
+    }])
+    expect(r.lines).toBe('指令生成准确率性能：指令生成准确率达到100%')
+  })
+
+  test('首轮有不通过步骤的子项不写实测结果（失败那一轮的数据）；没匹配到记录的按大纲子项描述写出', () => {
+    const r = proofOf('性能测试', [
+      { name: '准确率', failed: true, actuals: ['准确率为96.5%'] },
+      { name: '响应时间', noRecord: true, desc: '检查响应时间是否不超过2s。' }
+    ])
+    expect(r.lines).toBe('准确率测试已执行\n响应时间：检查响应时间是否不超过2s')
+  })
+
+  test('只对性能 / 余量 / 强度生效：功能测试与恢复性测试仍走原来的规则写法', () => {
+    const subs: Sub[] = [{ name: '用例甲', expects: ['查询结果正确'], actuals: ['响应时间0.8s'] }]
+    expect(proofOf('功能测试', subs).lines).toBe('用例甲：查询结果正确，响应时间0.8s')
+    expect(proofOf('恢复性测试', subs).lines).toBe('用例甲：查询结果正确，响应时间0.8s')
+    expect(proofOf('强度测试', subs).lines).toBe('用例甲：响应时间0.8s')
+  })
+})
+
+/** 端到端：合成大纲（余量测试，需求描述「--」）+ 记录 */
+function outlineOf(typeName: string, reqDesc: string): DocSpec {
+  return {
+    content: [
+      { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+      { kind: 'p', para: { text: typeName, heading: 4, numId: 1, ilvl: 3 } },
+      {
+        kind: 'tbl',
+        rows: [
+          [{ text: '测试项名称' }, { text: 'CPU余量测试' }, { text: '测试项标识' }, { text: 'XQ_AT' }, { text: '优先级' }, { text: '高' }],
+          [{ text: '追踪关系' }, { text: '隐含需求' }],
+          [{ text: '需求描述' }, { text: reqDesc }],
+          [DESC, '通过在服务器上运行软件并施加最大业务负载，使用系统监控工具查看CPU占用率，验证软件在最大业务负载下CPU余量不小于20%。'],
+          [METHOD, '1.CPU余量测试（XQ_AT001）\n1）施加最大业务负载，查看CPU余量是否不小于20%；']
+        ] as Cell[][]
+      }
+    ]
+  }
+}
+const RECORD = buildDocx({
+  content: [
+    { kind: 'p', para: { text: '测试记录', heading: 1 } },
+    recordTable({
+      caseId: 'YL_AT_001', caseName: 'CPU余量测试', traceItemId: 'XQ_AT', traceName: 'CPU余量测试', results: ['通过'],
+      expects: ['CPU余量不小于20%'], actual: CPU
+    })
+  ]
+})
+
+describe('M38 端到端', () => {
+  test('列3 需求描述为空兜底取测试项描述；列4 写量化实测 + 结论', () => {
+    const outline = extractOutline(buildDocx(outlineOf('余量测试', '--')), new IssueCollector())
+    const first = extractRecordCases(RECORD, new IssueCollector())
+    const data = buildConfData(outline, first, [], DEFAULT_PARAMS)
+    expect(data.rows[0].metric).toBe('通过在服务器上运行软件并施加最大业务负载，使用系统监控工具查看CPU占用率，验证软件在最大业务负载下CPU余量不小于20%。')
+    expect(data.rows[0].result).toBe('CPU余量：' + CPU + '\n经过测试，符合需求')
+    const merged = buildConfData(outline, first, [], DEFAULT_PARAMS, 'brief', 'merged')
+    expect(merged.rows[0].result).toBe('CPU余量：' + CPU + '；经过测试，符合需求')
+    // 兜底出来的描述不算「被精简」，不出 REPORT_DESC_LONG
+    expect(data.issues.some(i => i.code === 'REPORT_DESC_LONG')).toBe(false)
+  })
+
+  test('需求描述有原文时列3 不变', () => {
+    const outline = extractOutline(buildDocx(outlineOf('余量测试', 'CPU余量不小于20%。')), new IssueCollector())
+    expect(buildConfData(outline, extractRecordCases(RECORD, new IssueCollector()), [], DEFAULT_PARAMS).rows[0].metric).toBe('CPU余量不小于20%。')
+  })
+})

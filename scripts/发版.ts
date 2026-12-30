@@ -46,6 +46,7 @@ interface 远端资产 {
   size: number
   state?: string
   digest?: string | null
+  apiUrl?: string
 }
 
 interface 命令结果 {
@@ -161,9 +162,28 @@ async function 本地摘要(路径: string): Promise<string> {
   return 'sha256:' + 哈希.digest('hex')
 }
 
+/** gh 走代理偶发 EOF / 超时 / 5xx：判据不变，只是多试几次（2026-12-30 v1.11.8 发版第 7 步实测遇到过） */
+export const 网络抖动 = (文本: string): boolean => /EOF|timeout|timed out|connection reset|502|503|504|dial tcp|TLS handshake|temporarily unavailable|ECONNRESET|ETIMEDOUT/i.test(文本)
+
+export function 带重试<T>(执行: () => T, 是抖动: (文本: string) => boolean = 网络抖动, 次数 = 5, 间隔毫秒 = 4000): T {
+  let 最后: unknown
+  for (let 次 = 1; 次 <= 次数; 次++) {
+    try {
+      return 执行()
+    } catch (e) {
+      最后 = e
+      const 文本 = e instanceof Error ? e.message : String(e)
+      if (次 === 次数 || !是抖动(文本)) break
+      console.log(`  ⚠ 网络抖动（第 ${次} 次），${间隔毫秒 / 1000} 秒后重试：${尾部(文本, 1)}`)
+      Bun.sleepSync(间隔毫秒)
+    }
+  }
+  throw 最后
+}
+
 /** 读取 gh release 的资产清单（唯一判据） */
 function 读取资产清单(标签: string): 远端资产[] {
-  const 结果 = 必须成功(['gh', 'release', 'view', 标签, '--json', 'assets'], '读取资产清单')
+  const 结果 = 带重试(() => 必须成功(['gh', 'release', 'view', 标签, '--json', 'assets'], '读取资产清单', { 打印: false }))
   const 数据 = JSON.parse(结果.标准输出) as { assets?: 远端资产[] }
   return 数据.assets ?? []
 }
@@ -500,22 +520,26 @@ async function 主流程(): Promise<void> {
         console.log(`  ✓ 草稿 Release ${标签} 已创建`)
         for (const 产物 of 产物列表) {
           const 路径 = join(发布目录, 产物.文件名)
-          必须成功(['gh', 'release', 'upload', 标签, 路径, '--clobber'], `上传 ${产物.文件名}`)
-          const 清单 = 读取资产清单(标签)
-          const 资产 = 清单.find((a) => a.name === 产物.文件名)
-          if (!资产) {
-            throw new 发版中止(
-              `上传 ${产物.文件名} 后资产清单里没有它（上传假成功）——已中止，草稿 Release 保留未发布`
-            )
-          }
-          if (资产.state !== undefined && 资产.state !== 'uploaded') {
-            throw new 发版中止(`资产 ${产物.文件名} 状态为 ${资产.state}（非 uploaded）——已中止`)
-          }
           const 本地字节 = statSync(路径).size
-          if (资产.size !== 本地字节) {
-            throw new 发版中止(`资产 ${产物.文件名} 大小不符：远端 ${资产.size} / 本地 ${本地字节}——已中止`)
+          // 上传命令可能因代理 EOF 报错但资产其实已上去（或反过来）：一律以资产清单为判据，最多试 3 次
+          let 资产: 远端资产 | undefined
+          for (let 次 = 1; 次 <= 3; 次++) {
+            运行(['gh', 'release', 'upload', 标签, 路径, '--clobber'], { 尾部行数: 3 })
+            资产 = 读取资产清单(标签).find((a) => a.name === 产物.文件名)
+            if (资产 !== undefined && (资产.state === undefined || 资产.state === 'uploaded') && 资产.size === 本地字节) break
+            if (次 === 3) {
+              throw new 发版中止(`上传 ${产物.文件名} 三次都没在资产清单里落定（上传假成功）——已中止，草稿 Release 保留未发布`)
+            }
+            if (资产 !== undefined && 资产.apiUrl !== undefined) {
+              // 残留了半截 / 旧的同名资产：--clobber 偶尔删不掉，按 apiUrl 删了再传
+              console.log(`  ⚠ ${产物.文件名} 清单里状态不对（state=${资产.state ?? '未知'} size=${资产.size}），删除后重传`)
+              运行(['gh', 'api', '--method', 'DELETE', 资产.apiUrl], { 打印: false })
+            } else {
+              console.log(`  ⚠ ${产物.文件名} 第 ${次} 次上传后清单里还没有它，重试`)
+            }
+            Bun.sleepSync(4000)
           }
-          console.log(`  ✓ ${产物.文件名} 已在资产清单中（${本地字节} 字节，state=${资产.state ?? '未知'}）`)
+          console.log(`  ✓ ${产物.文件名} 已在资产清单中（${本地字节} 字节，state=${资产?.state ?? '未知'}）`)
         }
         const 清单 = 读取资产清单(标签)
         if (清单.length !== 产物列表.length) {
@@ -555,10 +579,11 @@ async function 主流程(): Promise<void> {
       ],
       执行: async () => {
         必须成功(['gh', 'release', 'edit', 标签, '--draft=false'], '发布 Release')
-        const 结果 = 必须成功(
+        const 结果 = 带重试(() => 必须成功(
           ['gh', 'release', 'view', 标签, '--json', 'isDraft,assets,url'],
-          '终验读取 Release'
-        )
+          '终验读取 Release',
+          { 打印: false }
+        ))
         const 数据 = JSON.parse(结果.标准输出) as { isDraft: boolean; assets?: 远端资产[]; url?: string }
         if (数据.isDraft !== false) throw new 发版中止('终验失败：Release 仍是草稿')
         const 清单 = 数据.assets ?? []

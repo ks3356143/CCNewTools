@@ -28,7 +28,10 @@ const REQ_SENT_HAS_RE = /不少于|至少|不得|必须|支持|用于|旨在/
 const PROC_SENT_START_RE = /^(?:其?首先|随后|接着|然后|其次|最后|最终|若|如果|当|此时|流程|界面|用户|系统直接|其后|之后|直至|该功能首先|该模块首先)/
 const PROC_SENT_HINT_RE = /首先|随后|接着|直至|结束流程/
 
-/** 长文精简（列3/列4 同规则）：≤400 字原样，超出按段落边界截到约 360~420 字并标记省略 */
+/** 硬截后收口：结尾是分句标点就换成句号，否则补句号（2026-12-30 用户：真实提交的表格不留省略号、不留悬空的逗号） */
+const closeCut = (t: string): string => /[。！？.!?]$/.test(t) ? t : t.replace(/[，,、；;：:]+$/, '') + '。'
+
+/** 长文精简（列3/列4 同规则）：≤400 字原样，超出按段落边界截到约 360~420 字 */
 function clipLong(text: string): string {
   const paras = text.split('\n').map(p => p.trim()).filter(p => p !== '')
   if (paras.length === 0) return ''
@@ -39,14 +42,14 @@ function clipLong(text: string): string {
     if (n >= 360) break
     if (n > 0 && n + p.length > 420) break
     if (p.length > 400) {
-      out.push(p.slice(0, 400) + '……')
+      out.push(closeCut(p.slice(0, 400)))
       n += 400
       break
     }
     out.push(p)
     n += p.length
   }
-  return out.join('\n') + '\n……（内容过长，已截断，详见需求规格说明）'
+  return out.join('\n')
 }
 
 /** 句子切分：保留原句（含句读），join('') 可无损还原 */
@@ -134,14 +137,14 @@ function smartTrim(text: string): string {
     if (hasFlow) {
       return closedBody.length > 400
         ? clipLong(closedBody)
-        : closedBody + '\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）'
+        : closedBody
     }
     return clipLong(joined)
   }
   let out = t.kept
   if (out.length > 400) return clipLong(out)
   if (hasFlow || t.dropped) {
-    return out + '\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）'
+    return out
   }
   return out
 }
@@ -159,15 +162,17 @@ export const stripEnumMarks = (t: string): string => t.replace(ENUM_MARK_RE, '$1
 export function metricOf(raw: string, mode: DescMode): string {
   const t = stripEnumMarks(raw === '--' ? '' : raw)
   if (mode === 'full') return t.trim() === '' ? '' : t
-  if (mode === 'brief') return briefTrim(t)
-  return mode === 'smart' ? smartTrim(t) : clipLong(t)
+  const out = mode === 'brief' ? briefTrim(t) : mode === 'smart' ? smartTrim(t) : clipLong(t)
+  // 被截断的文本结尾停在分句标点上（；，、：）时换成句号收口，不留悬空的标点
+  return out.replace(/[，,、；;：:]+$/, '。')
 }
 
 /** 精简档（2026-11-29 用户口径「需求也不需要那么多内容」默认档）：句级提取后再只保留累计
- *  ≤120 字的需求关键句（句子完整保留，超限即停并附省略标记）——表38 一行的体量级 */
+ *  ≤120 字的需求关键句（句子完整保留，超限即停）——表38 一行的体量级。
+ *  2026-12-30 用户：需求符合性是真实提交的表格，不写「……（详见需求规格说明）」这类说明，也不写省略号（硬截处按分句边界收口补句号） */
 function briefTrim(text: string): string {
   const base = smartTrim(text)
-  const body = base.split('\n').filter(l => !l.startsWith('……（')).join('\n')
+  const body = base
   if (body === '') return body
   const sentences = splitSentences(body)
   const out: string[] = []
@@ -178,21 +183,21 @@ function briefTrim(text: string): string {
     n += s.length
     if (n >= 120) break
   }
-  if (out.length === 0) return body.length > 120 ? body.slice(0, 120) + '……' : body
+  if (out.length === 0) return body.length > 120 ? closeCut(body.slice(0, 120)) : body
   let joined = out.join('')
   // 单句超 120 且无句读切不开时（长枚举段），整体硬截兜底：优先在 120 字内最后一个分句边界收尾，不在词中间断
   if (joined.length > 124) {
     const cut = joined.slice(0, 120)
     const at = Math.max(cut.lastIndexOf('，'), cut.lastIndexOf('；'), cut.lastIndexOf('、'))
     if (at >= 72) {
-      joined = cut.slice(0, at + 1) + '……'
+      joined = closeCut(cut.slice(0, at + 1))
     } else {
       // 没有可用的分句边界：不在数字/英文词中间断开（2026-12-26 复查：硬截会把标识、英文词劈成两半）
       let end = cut.length
       // 至少保底留 72 字符：句首是超长英文/URL 时避免一路退到 0 只剩省略号
       while (end > 72 && /[A-Za-z0-9.]/.test(cut[end - 1]) && /[A-Za-z0-9.]/.test(joined[end] ?? '')) end--
-      joined = cut.slice(0, end) + '……'
+      joined = closeCut(cut.slice(0, end))
     }
   }
-  return n >= 120 && body.length > n ? joined + '\n……（详见需求规格说明）' : joined
+  return joined
 }

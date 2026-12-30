@@ -13,7 +13,8 @@ import { apiParse, parseAndRestore, saveEdits } from './api/parse.ts'
 import { apiGenerate } from './api/generate.ts'
 import { apiTraceParse, apiTraceOpen, apiTraceGenerate } from './api/trace.ts'
 import { apiRegressParse, apiRegressGenerate } from './api/regress.ts'
-import { apiReportGenerate, apiReportPrecheck, apiReportEdits, apiReportExport } from './api/report.ts'
+import { apiReportGenerate, apiReportPrecheck, apiReportEdits, apiReportExport, apiReportLlm, apiReportLlmStatus, apiReportLlmCancel } from './api/report.ts'
+import { apiLlmConfigGet, apiLlmConfigSave, apiLlmModels } from './api/llm.ts'
 import { apiToolsConvert, apiToolsCells, apiToolsCheckup, apiToolsCleanup, apiToolsStats } from './api/tools.ts'
 
 export async function handleApi(req: Request, url: URL): Promise<Response> {
@@ -69,6 +70,25 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
     }
     if (url.pathname === '/api/report/export' && req.method === 'POST') {
       return await apiReportExport(req)
+    }
+    if (url.pathname === '/api/report/llm' && req.method === 'POST') {
+      return await apiReportLlm(req)
+    }
+    if (url.pathname === '/api/report/llm/status' && req.method === 'GET') {
+      return apiReportLlmStatus(url)
+    }
+    if (url.pathname === '/api/report/llm/cancel' && req.method === 'POST') {
+      return await apiReportLlmCancel(req)
+    }
+    // 内网大模型（只服务需求符合性生成）：配置与模型列表
+    if (url.pathname === '/api/llm/config' && req.method === 'GET') {
+      return apiLlmConfigGet()
+    }
+    if (url.pathname === '/api/llm/config' && req.method === 'POST') {
+      return await apiLlmConfigSave(req)
+    }
+    if (url.pathname === '/api/llm/models' && req.method === 'POST') {
+      return await apiLlmModels(req)
     }
     // 小工具集合（工具五，15-小工具集合）：说明↔记录转换 + 单元格填充/清空/提取
     if (url.pathname === '/api/tools/spec2rec' && req.method === 'POST') {

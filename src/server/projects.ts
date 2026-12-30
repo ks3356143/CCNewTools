@@ -199,6 +199,10 @@ export function recordGenerated(hash: string): void {
 export interface ReportRowEdit {
   c3?: string
   c4?: string
+  /** 列4 由内网大模型生成时记下模型与时间（人工再改这一行后标记随之清除，不会被重新生成覆盖） */
+  llm?: { model: string; at: string }
+  /** 列3 由内网大模型摘录时记下模型与时间（同上） */
+  llm3?: { model: string; at: string }
 }
 
 export interface ReportEdits {

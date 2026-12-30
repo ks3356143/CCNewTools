@@ -101,6 +101,14 @@ function pickProofMode(v: ProofModeOpt): void {
 
 const generating = ref(false)
 const result = computed(() => store.reportResult)
+/** 生成设置收成一行，点开才展开（2026-12-30 用户反馈第一页太挤） */
+const setOpen = ref(false)
+const shortLabel = (opts: Array<{ v: string; label: string }>, v: string): string => (opts.find(o => o.v === v)?.label ?? '').replace(/（.*）$/, '')
+const descLabel = computed(() => shortLabel(DESC_OPTS, descMode.value))
+const proofLabel = computed(() => shortLabel(PROOF_OPTS, proofMode.value))
+/** 首轮有不通过且没传回归记录：建议上传回归记录（收进「告警与提示」折叠里，标题上留一句） */
+const regBanner = computed(() => result.value !== null && result.value.stats.regCases === 0 && result.value.stats.firstFail > 0)
+const issueCount = computed(() => (result.value?.issues.length ?? 0) + (regBanner.value ? 1 : 0))
 const resultBox = useTemplateRef<HTMLElement>('resultBox')
 
 function pickAlign(p: ProjectMeta): void {
@@ -282,7 +290,7 @@ onBeforeUnmount(() => {
     <div class="wrap">
     <div class="hero">
       <h1 class="amb-title">报告统计与需求符合性</h1>
-      <p>配对测试大纲，提供首轮与回归测试记录，生成软件测评报告的<b>需求符合性情况对照表</b>（表38），统计数目在下方直接展示。</p>
+      <p>配对测试大纲与测试记录，生成软件测评报告的<b>需求符合性情况对照表</b>（表38）。</p>
     </div>
 
     <!-- 配对大纲 -->
@@ -293,7 +301,7 @@ onBeforeUnmount(() => {
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-file-document-outline</v-icon>
         <span>第 1 步 · 配对测试大纲<b class="req">*</b></span>
-        <span class="b-note">表38 的「功能性能指标来源/功能性能指标」逐字取自大纲的追踪关系与需求描述</span>
+        <span class="b-note">表38 的指标来源与指标两列取自大纲</span>
       </div>
       <div class="b-body">
         <div class="b-picked">
@@ -339,7 +347,7 @@ onBeforeUnmount(() => {
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-file-table-outline</v-icon>
         <span>第 2 步 · 首轮测试记录<b class="req">*</b></span>
-        <span class="b-note">判定首轮用例是否通过，只认步骤「通过与否」列</span>
+        <span class="b-note">只认步骤「通过与否」列判定通过</span>
       </div>
       <div class="b-body">
         <div class="b-picked">
@@ -384,7 +392,7 @@ onBeforeUnmount(() => {
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-history</v-icon>
         <span>第 3 步 · 回归测试记录（可选）</span>
-        <span class="b-note">可选。首轮有不通过时建议提供，用于核验问题是否归零（影响统计与告警；符合性结论已统一，不再取回归轮次措辞）</span>
+        <span class="b-note">首轮有不通过时提供，用于核验问题是否归零</span>
       </div>
       <div class="b-body">
         <div class="b-picked">
@@ -393,7 +401,7 @@ onBeforeUnmount(() => {
             <span class="b-name">{{ stripDocx(regFileName) }}</span>
             <v-btn size="x-small" variant="text" @click="clearReg">清除</v-btn>
           </template>
-          <template v-else><span class="b-empty">未提供（首轮全部通过时不需要）· 可把文件拖到这里</span></template>
+          <template v-else><span class="b-empty">未提供 · 可把文件拖到这里</span></template>
         </div>
         <v-btn size="small" variant="tonal" color="primary" @click="regInput?.click()">
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传回归记录
@@ -404,41 +412,41 @@ onBeforeUnmount(() => {
     </div>
     <input ref="regInput" id="rep-reg" type="file" accept=".docx" hidden @change="onRegFile" />
 
-    <!-- 需求描述较长时（2026-11-24）：超长描述的取舍方式，生成后告警区会点名被精简的项 -->
-    <div class="block">
-      <div class="b-head">
-        <v-icon size="16" color="primary">mdi-text-short</v-icon>
-        <span>需求描述较长时</span>
-        <span class="b-note">大纲需求描述超 400 字时，表38「功能性能指标」列的取舍方式</span>
-      </div>
-      <div class="d-opts" role="radiogroup" aria-label="需求描述较长时的处理方式">
-        <button
-          v-for="o in DESC_OPTS" :key="o.v" type="button"
-          class="d-opt" :class="{ on: descMode === o.v }" role="radio" :aria-checked="descMode === o.v"
-          @click="pickDescMode(o.v)"
-        >
-          <span class="d-lbl">{{ o.label }}</span>
-          <span class="d-note">{{ o.note }}</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- 测评结果写法（2026-12-25）：表38「测评结果及符合情况」列的呈现方式 -->
-    <div class="block">
-      <div class="b-head">
-        <v-icon size="16" color="primary">mdi-format-list-bulleted</v-icon>
-        <span>测评结果写法</span>
-        <span class="b-note">结论统一为「经过测试，符合需求」；两种写法只影响证明文字的呈现</span>
-      </div>
-      <div class="d-opts two" role="radiogroup" aria-label="测评结果写法">
-        <button
-          v-for="o in PROOF_OPTS" :key="o.v" type="button"
-          class="d-opt" :class="{ on: proofMode === o.v }" role="radio" :aria-checked="proofMode === o.v"
-          @click="pickProofMode(o.v)"
-        >
-          <span class="d-lbl">{{ o.label }}</span>
-          <span class="d-note">{{ o.note }}</span>
-        </button>
+    <!-- 生成设置（2026-12-30 用户反馈第一页太挤）：两组选项收成一行，点开才展开 -->
+    <div class="block set">
+      <button type="button" class="set-head" :aria-expanded="setOpen ? 'true' : 'false'" @click="setOpen = !setOpen">
+        <v-icon size="16" color="primary">mdi-tune-variant</v-icon>
+        <span class="set-title">生成设置</span>
+        <span class="set-cur">需求描述 {{ descLabel }} · 测评结果 {{ proofLabel }}</span>
+        <v-icon size="16" class="set-arrow" :class="{ open: setOpen }">mdi-chevron-down</v-icon>
+      </button>
+      <div v-if="setOpen" class="set-body">
+        <div>
+          <div class="set-label">需求描述较长时<span class="b-note">超 400 字时表38「功能性能指标」列的取舍方式</span></div>
+          <div class="d-opts" role="radiogroup" aria-label="需求描述较长时的处理方式">
+            <button
+              v-for="o in DESC_OPTS" :key="o.v" type="button"
+              class="d-opt" :class="{ on: descMode === o.v }" role="radio" :aria-checked="descMode === o.v"
+              @click="pickDescMode(o.v)"
+            >
+              <span class="d-lbl">{{ o.label }}</span>
+              <span class="d-note">{{ o.note }}</span>
+            </button>
+          </div>
+        </div>
+        <div>
+          <div class="set-label">测评结果写法<span class="b-note">结论统一为「经过测试，符合需求」，两种写法只影响证明文字的呈现</span></div>
+          <div class="d-opts two" role="radiogroup" aria-label="测评结果写法">
+            <button
+              v-for="o in PROOF_OPTS" :key="o.v" type="button"
+              class="d-opt" :class="{ on: proofMode === o.v }" role="radio" :aria-checked="proofMode === o.v"
+              @click="pickProofMode(o.v)"
+            >
+              <span class="d-lbl">{{ o.label }}</span>
+              <span class="d-note">{{ o.note }}</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -450,6 +458,33 @@ onBeforeUnmount(() => {
 
     <template v-if="result !== null && result.ok">
       <div ref="resultBox" class="result">
+        <!-- 产物与预览入口放最上面（2026-12-30 用户反馈第一页太挤）：下载与进入编辑并排 -->
+        <div class="res-acts">
+          <div v-if="result.rows && result.rows.length > 0" class="pv-entry">
+            <div class="pv-entry-text">
+              <div class="pv-title">表38 预览与人工编辑</div>
+              <div class="pv-note">共 {{ result.rows.length }} 行，已人工修改 {{ editedCount }} 行 · 列3 / 列4 可改</div>
+              <div v-if="stale" class="pv-stale">设置已变更，当前预览与报告仍是旧设置，点「生成报告」更新。</div>
+              <div v-if="inputsChanged" class="pv-stale">输入已变更，下方是上一组输入的结果，点「生成报告」更新。</div>
+            </div>
+            <v-btn color="primary" variant="tonal" @click="store.reportScreen = 2">
+              进入编辑<v-icon size="16" class="ml-1">mdi-arrow-right</v-icon>
+            </v-btn>
+          </div>
+
+          <div v-for="f in result.files" :key="f.name" class="file-card">
+            <v-icon size="20" color="primary">mdi-file-word</v-icon>
+            <div class="f-main">
+              <div class="f-name">{{ f.name }}</div>
+              <div class="f-meta">{{ f.sizeKB }} KB · {{ f.path ? '已同步副本到 数据/生成/ 目录' : '可直接下载' }}</div>
+              <div v-if="store.reportFilesStale" class="f-warn">这是人工修改前的版本；有改动还没导出，请到第 2 页点「按修改导出报告」。</div>
+            </div>
+            <v-btn size="small" color="primary" variant="tonal" :disabled="store.reportFilesStale" @click="download(f)">
+              <v-icon size="15" class="mr-1">mdi-download</v-icon>下载
+            </v-btn>
+          </div>
+        </div>
+
         <!-- 统计数目文字展示（用户拍板"统计不仅生成文档，结果页面还要有数目文字"） -->
         <div class="stat-panel">
           <div class="stat-row">
@@ -469,24 +504,24 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 需求符合性一律通过（2026-12-25 口径）：首轮有不通过步骤的项只提示上传回归记录核验，不写「未通过」 -->
-        <v-alert
-          v-if="result.stats.regCases === 0 && result.stats.firstFail > 0"
-          type="warning" variant="tonal" density="compact" class="row-alert"
-        >
-          <span class="iss-text">首轮有 <b>{{ result.stats.firstFail }}</b> 个需求项存在不通过步骤——建议上传<b>回归测试记录</b>后重新生成，以核验归零情况（表38 对应行已按「经过测试，符合需求」填写）。</span>
-        </v-alert>
+        <!-- 告警与提示：默认折叠，标题上留一句关键提示（2026-12-30 用户反馈第一页太挤） -->
+        <details v-if="issueCount > 0" class="fold">
+          <summary class="fold-title">告警与提示（{{ issueCount }} 条）<span v-if="regBanner" class="fold-hint">首轮有不通过步骤，建议上传回归记录</span></summary>
+          <!-- 需求符合性一律通过（2026-12-25 口径）：首轮有不通过步骤的项只提示上传回归记录核验，不写「未通过」 -->
+          <v-alert v-if="regBanner" type="warning" variant="tonal" density="compact" class="row-alert">
+            <span class="iss-text">首轮有 <b>{{ result.stats.firstFail }}</b> 个需求项存在不通过步骤——建议上传<b>回归测试记录</b>后重新生成，以核验归零情况（表38 对应行已按「经过测试，符合需求」填写）。</span>
+          </v-alert>
+          <v-alert
+            v-for="(iss, i) in result.issues" :key="i"
+            :type="iss.level === 'error' ? 'error' : iss.level === 'warning' ? 'warning' : 'info'"
+            variant="outlined" density="compact" class="row-alert"
+          >
+            <span class="iss-text">{{ iss.context ? '【' + iss.context + '】' : '' }}{{ iss.message }}</span>
+          </v-alert>
+        </details>
 
-        <v-alert
-          v-for="(iss, i) in result.issues" :key="i"
-          :type="iss.level === 'error' ? 'error' : iss.level === 'warning' ? 'warning' : 'info'"
-          variant="outlined" density="compact" class="row-alert"
-        >
-          <span class="iss-text">{{ iss.context ? '【' + iss.context + '】' : '' }}{{ iss.message }}</span>
-        </v-alert>
-
-        <!-- 未测试项诊断（2026-12-25 内网实测「有结果却显示未测试」、内容无法外发）：逐项列出大纲用例与记录侧候选、差在哪 -->
-        <details v-if="result.untestedDiag && result.untestedDiag.length > 0" class="diag-panel" :open="result.untestedDiag.length <= 6">
+        <!-- 未测试项诊断（2026-12-25 内网实测「有结果却显示未测试」、内容无法外发）：逐项列出大纲用例与记录侧候选、差在哪；默认折叠 -->
+        <details v-if="result.untestedDiag && result.untestedDiag.length > 0" class="diag-panel">
           <summary class="diag-title">未测试项诊断（{{ result.untestedDiag.length }} 项）：为什么没匹配上记录</summary>
           <div v-for="d in result.untestedDiag" :key="d.no" class="diag-item">
             <div class="diag-name">表38 第 {{ d.no }} 行 · {{ d.name }}</div>
@@ -494,35 +529,9 @@ onBeforeUnmount(() => {
             <div v-for="(h, j) in d.hints" :key="j" class="diag-hint">{{ h }}</div>
           </div>
         </details>
-
-        <!-- 表38 预览与人工编辑入口（V2）：编辑在第二页 -->
-        <div v-if="result.rows && result.rows.length > 0" class="pv-entry">
-          <div class="pv-entry-text">
-            <div class="pv-title">表38 预览与人工编辑</div>
-            <div class="pv-note">共 {{ result.rows.length }} 行，已人工修改 {{ editedCount }} 行 · 列3 / 列4 可改，导出按修改出报告</div>
-            <div v-if="stale" class="pv-stale">设置已变更，当前预览与报告仍是旧设置，点「生成报告」更新。</div>
-            <div v-if="inputsChanged" class="pv-stale">输入已变更，下方是上一组输入的结果，点「生成报告」更新。</div>
-          </div>
-          <v-btn color="primary" variant="tonal" @click="store.reportScreen = 2">
-            进入编辑<v-icon size="16" class="ml-1">mdi-arrow-right</v-icon>
-          </v-btn>
-        </div>
-
-        <div v-for="f in result.files" :key="f.name" class="file-card">
-          <v-icon size="20" color="primary">mdi-file-word</v-icon>
-          <div class="f-main">
-            <div class="f-name">{{ f.name }}</div>
-            <div class="f-meta">{{ f.sizeKB }} KB · {{ f.path ? '已同步副本到 数据/生成/ 目录' : '可直接下载' }}</div>
-            <div v-if="store.reportFilesStale" class="f-warn">这是人工修改前的版本；有改动还没导出，请到第 2 页点「按修改导出报告」。</div>
-          </div>
-          <v-btn size="small" color="primary" variant="tonal" :disabled="store.reportFilesStale" @click="download(f)">
-            <v-icon size="15" class="mr-1">mdi-download</v-icon>下载
-          </v-btn>
-        </div>
       </div>
     </template>
 
-    <div class="foot">离线运行，文档内容不出本机。表38 与全文统计按既定口径自动填写，生成后请按告警逐条核对。</div>
     </div>
   </div>
 </template>
@@ -589,6 +598,20 @@ onBeforeUnmount(() => {
 .d-note { display: block; margin-top: 3px; font-size: 11px; line-height: 1.6; color: var(--cn-muted); }
 .d-opt:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 2px; }
 
+.set { padding: 0; }
+.set-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 14px;
+  border: 0; background: none; font: inherit; text-align: left; cursor: pointer; color: var(--cn-fg);
+}
+.set-head:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: -2px; }
+.set-title { font-size: 12.5px; font-weight: 600; }
+.set-cur { font-size: 11.5px; color: var(--cn-muted); }
+.set-arrow { margin-left: auto; color: var(--cn-subtle); transition: transform var(--cn-dur-2) var(--cn-ease-out); }
+.set-arrow.open { transform: rotate(180deg); }
+.set-body { display: flex; flex-direction: column; gap: 12px; padding: 2px 14px 14px; }
+.set-label { font-size: 12px; font-weight: 600; color: var(--cn-fg); }
+.set-label .b-note { margin-left: 8px; }
+
 .r-list { margin-top: 10px; border: 1px solid var(--cn-border); border-radius: var(--cn-r-3); background: var(--cn-surface); overflow: hidden; }
 .r-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; transition: background var(--cn-dur-1) var(--cn-ease-out); }
 .r-row + .r-row { border-top: 1px solid var(--cn-border); }
@@ -614,9 +637,14 @@ onBeforeUnmount(() => {
 .stat.bad b { color: var(--cn-danger); }
 .stat-sub { margin-top: 10px; font-size: 11.5px; color: var(--cn-subtle); border-top: 1px solid var(--cn-border); padding-top: 9px; }
 
-.row-alert { font-size: 12.5px; }
+.res-acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
+
+.row-alert { font-size: 12.5px; margin-top: 8px; }
+.fold { border: 1px solid var(--cn-border); border-radius: var(--cn-r-3); background: var(--cn-surface); padding: 10px 16px; }
+.fold-title { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--cn-fg); }
+.fold-hint { margin-left: 10px; font-size: 11.5px; font-weight: 450; color: var(--cn-warning-text); }
 .iss-text { flex: 1; text-align: left; }
-.diag-panel { border: 1px solid var(--cn-border); border-radius: var(--cn-r-3); background: var(--cn-surface); padding: 10px 16px; margin-top: 10px; }
+.diag-panel { border: 1px solid var(--cn-border); border-radius: var(--cn-r-3); background: var(--cn-surface); padding: 10px 16px; }
 .diag-title { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--cn-fg); }
 .diag-item { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--cn-border); }
 .diag-name { font-size: 13px; font-weight: 600; color: var(--cn-fg); }

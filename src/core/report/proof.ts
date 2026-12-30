@@ -24,6 +24,10 @@ const SP = '[ \t　]*'
 const AFTER = '[，,。；;！!？?\n \t　]'
 /** 步骤编号（步骤一 / 步骤2 / 第三步 / 第 3 步 / 第二步骤 / 步骤（三） / 步骤1、2 / （步骤1））：出现即剥。
  *  非括号形式后面要跟分隔符或标点/空白/句末——「步骤一般」「第一步骤完成后」这类正常词不碰；括号形式后面跟什么都剥 */
+/** 数字步骤编号后直接跟文字（2026-12-30）：只在分句开头或「支持/包括…」这类动词后剥；夹在句中的不碰
+ *  （剥了会读成「软件在，点击新增后…」）；中文数字不剥（「步骤一完成」「步骤一般」分不出来）；步进电机 / 步长这类词不碰 */
+const STEP_DIGIT = '[0-9０-９]{1,3}'
+const AT_CLAUSE = '(?<=^|[，,。；;！？!?：:、（）()【】“”"\'…—\\-\\n \\t　]|(?:支持|包括|包含|具有|具备|提供|含|为|是|有|按|对|及|和|与|或|等|共))'
 const STEP_MARK_RE = new RegExp(
   '(?:' +
     '[（(]' + SP + '(?:步骤|第' + SP + STEP_NO + SP + '步)' + SP + '(?:[（(]' + SP + STEP_NO + SP + '[）)]|' + STEP_NO + ')' + SP + '(?:[、,，]' + SP + STEP_NO + SP + ')*[）)]' +
@@ -32,6 +36,7 @@ const STEP_MARK_RE = new RegExp(
     '|第' + SP + STEP_NO + SP + '步(?!骤)' + SP + '(?:[：:、.．)）]|(?=' + AFTER + '|$))' +
     '|步骤' + SP + '[：:]' +
     '|第' + SP + STEP_NO + SP + '步骤' + SP + '(?:[：:、.．)）]|(?=[，,。；;！!？?]|$))' +
+    '|' + AT_CLAUSE + '(?:第' + SP + STEP_DIGIT + SP + '步(?![骤进伐枪兵行长])|步骤' + SP + STEP_DIGIT + ')' + SP + '[和与及或]?(?=[一-龥])' +
   ')', 'g')
 /** 条目编号：a） b） 1） （1） （a） （一） ① ⑴ a. 1. a、 1、 一、…——出现即剥。
  *  保护：括号里是缩写或数值（(GUI)、(50)）不剥；编号后不是汉字不剥；前面有没闭合的左括号不剥（「（附录A）」）；
@@ -232,6 +237,7 @@ function affirmative(text: string): string {
     .replace(/(通过[^，,。；;]{2,10}?校验)和(?=逻辑|功能|性能|格式|参数|业务)/, '$1与')   // 通过完整性校验和逻辑验证（「校验和」是名词，会读岔）
     .replace(/(^|[，,])((?:日志|操作)?记录)存在(?=[^，,。；;]{2,}记录)/g, (_m, sep: string) => sep + '存在')   // 日志记录存在删除日志记录 → 存在删除日志记录
     .replace(/(?<![功性不未没无])能(给出|正确|成功|正常|完整|有效)/g, '$1')       // 软件能正确给出错误提示 → 软件正确给出错误提示（断言句）；「不能正常启动」不动
+    .replace(/(?:可以|能够|可)查看到/g, '可查看')                         // 性能类行「可以查看到 CPU 使用率」→「可查看CPU使用率」（2026-12-30）
     .replace(/[？?！!]+$/, '')
     .replace(/[，,]{2,}/g, '，')
     .replace(/^[，,。.；;]+/, '')
@@ -314,6 +320,12 @@ function mergeSkeleton(lines: ProofLine[]): ProofLine | null {
   // 两个多字变体只在末字相同（告警 / 报警）时并成「告、报警」是半个词，不合并
   const picked = [...pick(heads).split('、').filter(x => x !== ''), ...pick(objs).split('、').filter(x => x !== '')]
   if (picked.some((a, i) => picked.some((b, j) => j > i && a !== b && a.length >= 2 && b.length >= 2 && a.endsWith(b.slice(-1)) && b.endsWith(a.slice(-1))))) return null
+  // 只差首字的一对同义词（告警 / 报警）骨架从词中间开始（告|报 + 警…），并成「告、报警信息」是半个词，不合并（2026-12-30）
+  const synSplit = (vs: string[], next: string): boolean => {
+    const set = new Set(vs.filter(v => v !== ''))
+    return set.size === 2 && set.has('告') && set.has('报') && next.startsWith('警')
+  }
+  if (synSplit(heads, S) || synSplit(objs, T)) return null
   let tail = ''
   const uniq = [...new Set(tails)]
   if (uniq.length === 1) {
@@ -431,12 +443,57 @@ function lineOf(names: string[], claim: string, extra = ''): string {
   return (head + '：' + (claim === '' ? extra : claim + (extra === '' ? '' : '，' + extra))).replace(/[：:，,；;]+$/, '')
 }
 
+/** 性能类测试项（2026-12-30 用户口径）：列4 把记录实测结果里的量化内容全部写出；取不到量化内容的子项按测试项描述兜底 */
+const QUANT_TYPES: ReadonlySet<string> = new Set(['性能测试', '余量测试', '强度测试'])
+
+/** 实测结果整格文字里带数字（日期不算）才算量化；与期望原文相同的只是复述，不算实测 */
+function quantCells(actuals: string[], expects: string[]): string[] {
+  const out: string[] = []
+  for (const a of actuals) {
+    const t = affirmative(stripClaimMarks(a).split(/[，,]/).filter(c => !isFigureRef(c)).join('，').replace(/\s+/g, ' ').trim()).replace(/[，,。.；;]+$/, '')
+    if (t === '' || !/[0-9０-９]/.test(t.replace(/[0-9]{4}年[0-9]{1,2}月([0-9]{1,2}日)?/g, ''))) continue
+    const k = coverKey(t)
+    if (expects.some(e => coverKey(e) === k) || out.some(o => coverKey(o) === k)) continue
+    out.push(t)
+  }
+  return out
+}
+
+/** 性能类列4：逐子项「子项名：量化实测」；量化取不到时按 测试项描述 → 记录期望 → 大纲步骤 兜底；没匹配到记录的按大纲子项描述写出 */
+function quantText(it: TestItem, myRows: CaseRow[], key: string, f: ProofEvidence, mode: ProofMode): string {
+  const passed = f.passedCases.get(key) ?? new Set<string>()
+  const failed = f.failedCases.get(key) ?? new Set<string>()
+  const descById = new Map(it.description.entries.map(e => [e.itemId.toUpperCase(), e.summary]))
+  const lines: string[] = []
+  for (const r of myRows) {
+    const name = shortSubName(r.mingcheng) || shortSubName(it.name) || it.name
+    const desc = descById.get(r.itemId.toUpperCase()) || r.summary || ''
+    const rec = f.caseRecs.get(key + '\u0001' + r.caseId)
+    let body: string
+    if (!passed.has(r.caseId) && !failed.has(r.caseId)) {
+      const d = plainDesc(desc !== '' ? desc : it.description.shared ?? '')
+      body = d !== '' ? d : '/'
+    } else {
+      const sub: ProofSub = { name: name, rawName: r.mingcheng, desc: desc, expects: [rec?.expects ?? [], r.steps.map(st => st.expect)], actuals: [] }
+      // 首轮有不通过步骤的子项：实测结果是失败那一轮的数据，不写进「符合需求」的结论
+      const cells = rec !== undefined && rec.fail === 0 ? quantCells(rec.actuals, rec.expects) : []
+      const base = cells.length > 0 ? cells.join('，') : mergedClaim(sub)
+      body = cells.length > 0 ? base : [base, ...pickExtras([sub], [base]).map(p => p.text)].join('，')
+      // 取不到任何要点：只写子项名（与功能行一致，不重复成「子项名：子项名测试已执行」）
+      if (body === '') { lines.push(name + '测试已执行'); continue }
+    }
+    lines.push(name === '' ? body : name + '：' + body)
+  }
+  return [...new Set(lines)].join(mode === 'merged' ? '；' : '\n')
+}
+
 /** 列4 证明正文（2026-12-25 韩总口径：语义重点=测试项描述的子项描述）：
  *  lines=逐子项一行「子项名：结果要点」；merged=合并成段（见 mergedText）。
  *  描述给不出要点时取记录期望，再取大纲步骤期望；不编号、不写导语与计数。无子项返回空串。
  *  没匹配到记录的子项不进证明文字（2026-12-25 口径）→ 2026-12-26 用户改口：按大纲子项描述原文写出。 */
 export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: ProofEvidence, mode: ProofMode): string {
   if (myRows.length === 0) return ''
+  if (QUANT_TYPES.has(it.typeName)) return quantText(it, myRows, key, f, mode)
   const passed = f.passedCases.get(key) ?? new Set<string>()
   const failed = f.failedCases.get(key) ?? new Set<string>()
   const descById = new Map(it.description.entries.map(e => [e.itemId.toUpperCase(), e.summary]))
@@ -773,7 +830,7 @@ const NO_RESULT_RE = /未查询到|查询不到|无查询结果/
 const ABNORMAL_CUE_RE = /提示|拒绝|阻止|拦截|终止|不入库|未入库|未保存|未创建|未删除|未修改|未新增|未添加|失败|不能|无法|停止|未查询到|查询不到/
 const NEGATIVE_RE = /失败|未(?!出现|发生)|不能|无法/
 /** 接口测试固定补的一句（大纲/记录里没有异常子项时用） */
-const IFACE_NOTE = '异常场景下也能正确丢弃或处理'
+export const IFACE_NOTE = '异常场景下也能正确丢弃或处理'
 
 /** 合并成段（2026-12-25 用户看样后口径 + 三轮逐行审读）：抽取 → 筛除 → 归类 → 合并
  *  1. 筛掉只说操作过程的分句；整句取不到结果时退到记录期望/大纲步骤；

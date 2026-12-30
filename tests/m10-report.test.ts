@@ -112,7 +112,7 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     expect(data.issues.some(i => i.code === 'REPORT_NO_MATCH' && i.message.includes('首轮记录中 2'))).toBe(true)
   })
 
-  test('列3 空需求描述填「/」（占位不留空）', () => {
+  test('列3 需求描述为空兜底取测试项描述；描述也为空才填「/」（2026-12-30 用户口径）', () => {
     const spec: DocSpec = {
       content: [
         { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
@@ -123,8 +123,16 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     const outline = extractOutline(buildDocx(spec), new IssueCollector())
     const data = buildConfData(outline, [], [], PARAMS)
     expect(data.rows[0].source).toBe('隐含需求')
-    expect(data.rows[0].metric).toBe('/')
+    expect(data.rows[0].metric).toBe('己综述。')
     expect(data.rows[0].result).toBe('用例己：己综述\n未测试')
+    const empty = extractOutline(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+        { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+        { kind: 'tbl', rows: fullItemTable('项辛', 'XQ_X', '隐含需求', '', '', '1.用例辛（XQ_X001）\n1）执行操作辛；') }
+      ]
+    }), new IssueCollector())
+    expect(buildConfData(empty, [], [], PARAMS).rows[0].metric).toBe('/')
   })
 
   test('列4 肯定化：记录期望里的「是否/能否」「验证…正确性」剥成断言句', () => {
@@ -838,12 +846,13 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const smart = buildConfData(outline, first, [], PARAMS, 'smart')
     expect(smart.rows[0].metric).toBe('该功能用于核验甲能力。')
-    expect(smart.rows[1].metric).toBe('乙功能概述如下。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
+    expect(smart.rows[1].metric).toBe('乙功能概述如下。')
     expect(smart.issues.some(i => i.code === 'REPORT_DESC_LONG' && i.message.includes('智能精简'))).toBe(true)
     // clip 模式（v1 原行为）：不认流程段头，按 400 字截断
     const clip = buildConfData(outline, first, [], PARAMS, 'clip')
     expect(clip.rows[1].metric.includes('处理流程如下')).toBe(true)
-    expect(clip.rows[1].metric.includes('（内容过长，已截断')).toBe(true)
+    expect(clip.rows[1].metric.includes('（内容过长')).toBe(false)
+    expect(clip.rows[1].metric.includes('详见需求规格说明')).toBe(false)
     // full 模式：全文照排不精简
     const full = buildConfData(outline, first, [], PARAMS, 'full')
     expect(full.rows[1].metric.includes('处理流程如下')).toBe(true)
@@ -882,11 +891,11 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS, 'smart')
     // 项甲：段头截断 + 过程句剔除，只剩能力句
-    expect(data.rows[0].metric).toBe('能将给定二进制函数中的变量恢复为有明确含义的名称。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
+    expect(data.rows[0].metric).toBe('能将给定二进制函数中的变量恢复为有明确含义的名称。')
     // 项乙：无段头「流程从…开讲」也算流程段，只留需求句
-    expect(data.rows[1].metric).toBe('XX组件推荐功能用于将需求描述解析为结构化表示并生成推荐结果。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
+    expect(data.rows[1].metric).toBe('XX组件推荐功能用于将需求描述解析为结构化表示并生成推荐结果。')
     // 项丙：英文前缀超长混排段头（真实残留形态）——截到段头名起点，需求枚举完整保留
-    expect(data.rows[2].metric).toBe('Escalation 战术抽取能从恶意样本中围绕权限提升相关的代码模块，输出该战术相关的函数地址、摘要描述与对应的源码形态信息。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
+    expect(data.rows[2].metric).toBe('Escalation 战术抽取能从恶意样本中围绕权限提升相关的代码模块，输出该战术相关的函数地址、摘要描述与对应的源码形态信息。')
   })
 
   test('智能精简异常形态：图题句/指针句是流程起点；「流程」开头的需求段不误切；短行精简也点名', () => {
@@ -928,15 +937,15 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], PARAMS, 'smart')
     // 项甲：图题句「主要流程如下图所示：」即流程起点——表38 无图，指图句不悬空留在正文
-    expect(data.rows[0].metric).toBe('问答引擎子功能负责接收用户问题并生成精准答案。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
+    expect(data.rows[0].metric).toBe('问答引擎子功能负责接收用户问题并生成精准答案。')
     // 项乙：句号式指针句「…工作流程如图所示。」也是流程起点
-    expect(data.rows[1].metric).toBe('支持生产任务的分配与检索。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
+    expect(data.rows[1].metric).toBe('支持生产任务的分配与检索。')
     // 项丙：以「流程」开头的需求段不是段头（PROCESS 行尾锚定），短文原样保留
     expect(data.rows[2].metric).toBe('流程管理功能应支持配置导出与全流程追溯。系统应提供审批能力。')
     // 项丁：无标点裸行段头「处理流程需求」（真实形态）也是流程起点
-    expect(data.rows[3].metric).toBe('系统对文档内容进行解析与结构化整理。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
+    expect(data.rows[3].metric).toBe('系统对文档内容进行解析与结构化整理。')
     // 项戊：句级判定一句不剩时保住流程截断后的主体原文（真实形态「交互管理功能测试」），不回退整段
-    expect(data.rows[4].metric).toBe('用户发起请求后，系统根据请求判断是否进行记录查询操作，最终将分析结果返回给用户。\n……（已省略处理流程等内容，保留需求关键描述，全文详见需求规格说明）')
+    expect(data.rows[4].metric).toBe('用户发起请求后，系统根据请求判断是否进行记录查询操作，最终将分析结果返回给用户。')
     // 实际被精简的行逐项点名（含 <400 字的短行），未动的项丙不点名
     const dl = data.issues.find(i => i.code === 'REPORT_DESC_LONG')
     const ctx = dl?.context ?? ''
@@ -967,20 +976,21 @@ describe('M10 表38 + 统计（v2：用例=步骤行）', () => {
     expect(data.issues.some(i => i.code === 'REPORT_FIG_RESULT')).toBe(false)
   })
 
-  test('brief 默认档：句级提取后只留 ≤120 字需求关键句，多出的句子省略标记', () => {
+  test('brief 默认档：句级提取后只留 ≤120 字需求关键句，不写「详见需求规格说明」（2026-12-30）', () => {
     const { outline, first, reg } = parseFixtures()
     const data = buildConfData(outline, first, reg, PARAMS, 'brief')
     // 项丁 600 字无句读长描述（甲乙丙各 200 字）：句级切不开 → 单句硬截 120 字兜底
-    expect(data.rows[1].metric).toBe('甲'.repeat(120) + '……')
-    // 短描述原样（不超 120 字无省略标记）
+    expect(data.rows[1].metric).toBe('甲'.repeat(120) + '。')
+    // 短描述原样
     expect(data.rows[0].metric).toBe('功能乙需求描述原文。')
   })
 
-  test('列3 超长精简：按段落边界截断并标记省略；短文原样', () => {
+  test('列3 超长精简：按段落边界截断，不写「详见需求规格说明」；短文原样', () => {
     const { outline, first, reg } = parseFixtures()
     const data = buildConfData(outline, first, reg, PARAMS, 'clip')
     const m = data.rows[1].metric
-    expect(m.includes('（内容过长，已截断')).toBe(true)
+    expect(m.includes('（内容过长')).toBe(false)
+    expect(m.includes('详见需求规格说明')).toBe(false)
     expect(m.includes('丙')).toBe(false)
     expect(m.split('\n').length).toBeLessThanOrEqual(3)
   })
@@ -1264,7 +1274,7 @@ describe('M10 需求符合性生成：异常处理与风格处理（2026-12-26 �
   test('列3 硬截不在英文/数字中间断开', () => {
     const outline = outlineOf('功能测试', '项乙', 'XQ_B', '甲'.repeat(115) + 'ABCDEFG' + '乙'.repeat(20), '1.用例乙（XQ_B001）\n乙综述。', '1.用例乙（XQ_B001）\n1）执行操作乙；')
     const data = buildConfData(outline, [], [], PARAMS, 'brief')
-    expect(data.rows[0].metric).toBe('甲'.repeat(115) + '……')
+    expect(data.rows[0].metric).toBe('甲'.repeat(115) + '。')
   })
 })
 

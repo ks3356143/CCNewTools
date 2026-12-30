@@ -12,10 +12,11 @@ import { reportPost } from '../../core/report/post.ts'
 import { renderTemplate } from '../../core/render/docx.ts'
 import { IssueCollector, DEFAULT_PARAMS } from '../../core/domain.ts'
 import { sha132 } from '../../core/persistence.ts'
-import { recordParse, recordGenerated, projectId, readProjectSource, loadProject, loadReportEdits, saveReportEdits, type ReportRowEdit } from '../projects.ts'
+import { recordParse, recordGenerated, projectId, readProjectSource, loadProject, loadReportEdits, saveReportEdits, type ReportRowEdit, type ReportEdits } from '../projects.ts'
 import { appendLog } from '../log.ts'
 import { templateFile, logUploadStart, errMsg, readUpload, trySaveGenerated } from './shared.ts'
 import { resolveOutlineForRegress } from './regress.ts'
+import { loadLlmConfig, chat, polishMessages, cleanPolish, condense, metricMessages, cleanMetric, LEN_MAX, type LlmConfig } from './llm.ts'
 
 /** 工具四选文件预检（遗留复查）：选完立刻用现有解析能力识别文档类型，选错就地报错，不必等点「生成」。只读不落盘。
  *  expect=outline → 大纲解析（没有「测试项及方法」章节即不是大纲）；
@@ -76,6 +77,10 @@ export interface PreviewRow {
   rule4: string
   edited3: boolean
   edited4: boolean
+  /** 列4 是大模型初稿时为模型名（界面标注用） */
+  llm4?: string
+  /** 列3 是大模型摘录时为模型名（界面标注用） */
+  llm3?: string
 }
 
 function normDescMode(raw: unknown): DescMode {
@@ -100,7 +105,9 @@ function withEdits(data: ConfData, editKey: string): PreviewRow[] {
       rule3: r.metric,
       rule4: r.result,
       edited3: e?.c3 !== undefined,
-      edited4: e?.c4 !== undefined
+      edited4: e?.c4 !== undefined,
+      llm4: e?.llm?.model,
+      llm3: e?.llm3?.model
     }
   })
 }
@@ -311,4 +318,165 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
     appendLog('ERROR ' + msg)
     return Response.json({ ok: false, error: msg }, { status: 400 })
   }
+}
+
+// —— 大模型生成列4：后台任务 + 进度轮询（2026-12-30 内网反馈：一次请求等几分钟，看不到进度）——
+
+interface LlmJob {
+  id: string
+  editKey: string
+  outlineId: string
+  total: number
+  done: number
+  failed: Array<{ no: number; key: string; col: 3 | 4; error: string }>
+  finished: boolean
+  cancelled: boolean
+  controllers: Set<AbortController>
+}
+let llmJob: LlmJob | null = null
+
+interface LlmTask { r: PreviewRow; col: 3 | 4 }
+
+async function runLlmJob(
+  job: LlmJob, cached: CachedBuild, tasks: LlmTask[],
+  all: ReportEdits, set: Record<string, ReportRowEdit>, cfg: LlmConfig, parallel: number
+): Promise<void> {
+  const queue = [...tasks]
+  const worker = async (): Promise<void> => {
+    while (queue.length > 0 && !job.cancelled) {
+      const { r, col } = queue.shift() as LlmTask
+      const ac = new AbortController()
+      job.controllers.add(ac)
+      try {
+        const at = new Date().toISOString()
+        if (col === 4) {
+          let text = cleanPolish(
+            await chat(cfg.baseUrl, cfg.apiKey, cfg.model, polishMessages(r.col3, r.rule4, cached.data.evidence.get(r.key)), ac.signal),
+            cached.proofMode, r.rule4
+          )
+          // 超过字数上限再精炼一遍（内网反馈「有些非常长」）；第二遍失败或没变短就保留第一遍
+          if (text.length > LEN_MAX) {
+            try {
+              text = await condense(cfg.baseUrl, cfg.apiKey, cfg.model, text, cached.proofMode, r.rule4, ac.signal)
+            } catch {
+              // 保留第一遍
+            }
+          }
+          if (text.length > 1500) throw new Error('模型输出过长（超过 1500 字），疑似异常，已丢弃')
+          set[r.key] = { ...set[r.key], c4: text, llm: { model: cfg.model, at: at } }
+        } else {
+          const text = cleanMetric(await chat(cfg.baseUrl, cfg.apiKey, cfg.model, metricMessages(cached.data.evidence.get(r.key)?.item.reqDesc ?? ''), ac.signal))
+          if (text.length > 400) throw new Error('模型摘出的需求描述过长（超过 400 字），已丢弃')
+          set[r.key] = { ...set[r.key], c3: text, llm3: { model: cfg.model, at: at } }
+        }
+        all.sets[job.editKey] = set
+        saveReportEdits(job.outlineId, all)   // 逐行落盘：中途停止或服务重启，已完成的行不丢
+        job.done++
+      } catch (e) {
+        if (!job.cancelled) job.failed.push({ no: r.no, key: r.key, col: col, error: (col === 3 ? '列3：' : '') + errMsg(e) })
+      } finally {
+        job.controllers.delete(ac)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, worker))
+  job.finished = true
+  appendLog(`大模型生成列3 / 列4：${job.cancelled ? '已停止，' : ''}成功 ${job.done} 项，失败 ${job.failed.length} 项（模型 ${cfg.model}）`)
+}
+
+/** POST /api/report/llm { editKey, parallel?, only? }：起生成任务，立即返回任务号与总行数（2026-12-30 用户口径：只用在内网大模型 + 需求符合性生成）。
+ *  列4 以规则版为底稿逐行生成；列3 需求描述太多（被规则精简过）的行摘出概括句。结果按人工编辑落盘（可逐格恢复规则版）；模型不可用时规则版原样保留。
+ *  未测试的行不生成；人工改过的行不覆盖；大模型初稿行重新生成时会刷新。
+ *  only（2026-12-30 内网反馈「失败的只重试失败项，不要全量重新生成」）：[{ key, col }] 清单，只生成清单里这些项，其余已成功的行不动。 */
+export async function apiReportLlm(req: Request): Promise<Response> {
+  let body: { editKey?: unknown; parallel?: unknown; only?: unknown }
+  try {
+    body = (await req.json()) as typeof body
+  } catch {
+    return Response.json({ ok: false, error: '请求格式错误' }, { status: 400 })
+  }
+  const editKey = String(body.editKey ?? '')
+  if (!EDIT_KEY_RE.test(editKey)) {
+    return Response.json({ ok: false, error: '编辑标识无效，请重新生成报告' }, { status: 400 })
+  }
+  const outlineId = editKey.slice(0, 12)
+  if (loadProject(outlineId) === null) {
+    return Response.json({ ok: false, error: '大纲项目不存在或已删除，请重新生成报告' }, { status: 400 })
+  }
+  const cached = buildCache.get(editKey)
+  if (cached === undefined) {
+    return Response.json({ ok: false, miss: true, error: '服务已重启，请回第一页重新生成后再用大模型生成' }, { status: 409 })
+  }
+  if (llmJob !== null && !llmJob.finished) {
+    return Response.json({ ok: false, error: '正在生成中，请等它结束或先点「停止」' }, { status: 409 })
+  }
+  const cfg = loadLlmConfig()
+  if (cfg.baseUrl === '' || cfg.model === '') {
+    return Response.json({ ok: false, error: '请先填写 Base URL、获取模型并选中模型' }, { status: 400 })
+  }
+  const rows = withEdits(cached.data, editKey)
+  const all = loadReportEdits(outlineId)
+  const set = all.sets[editKey] ?? {}
+  const tasks: LlmTask[] = []
+  for (const r of rows) {
+    const e = set[r.key]
+    // 列3：需求描述被规则精简过的行（描述太多）摘出概括句；人工改过列3 的不覆盖
+    if (cached.data.evidence.get(r.key)?.item.trimmed === true && (e?.c3 === undefined || e?.llm3 !== undefined)) tasks.push({ r: r, col: 3 })
+    // 列4：未测试的行不生成；人工改过列4 的不覆盖；大模型初稿行重新生成时会刷新
+    if (!/未测试$/.test(r.rule4) && (e?.c4 === undefined || e?.llm !== undefined)) tasks.push({ r: r, col: 4 })
+  }
+  if (tasks.length === 0) {
+    return Response.json({ ok: false, error: '没有可生成的行（未测试的行与人工改过的行不重写）' }, { status: 400 })
+  }
+  // only：只重试清单里的失败项（行键 + 列）；清单里的项若已不可生成（被人工改过等）就跳过
+  const only = Array.isArray(body.only)
+    ? body.only.filter((o): o is { key: string; col: 3 | 4 } =>
+      typeof o === 'object' && o !== null && typeof (o as { key?: unknown }).key === 'string' &&
+      ((o as { col?: unknown }).col === 3 || (o as { col?: unknown }).col === 4))
+    : null
+  const picked = only === null ? tasks : tasks.filter(t => only.some(o => o.key === t.r.key && o.col === t.col))
+  if (picked.length === 0) {
+    return Response.json({ ok: false, error: '没有可重试的失败项（可能已被人工修改）' }, { status: 400 })
+  }
+  const parallel = Math.min(8, Math.max(1, Math.round(Number(body.parallel) || 3)))
+  const job: LlmJob = {
+    id: crypto.randomUUID(), editKey: editKey, outlineId: outlineId, total: picked.length,
+    done: 0, failed: [], finished: false, cancelled: false, controllers: new Set()
+  }
+  llmJob = job
+  void runLlmJob(job, cached, picked, all, set, cfg, parallel)
+  return Response.json({ ok: true, jobId: job.id, total: job.total })
+}
+
+/** GET /api/report/llm/status?id=：任务进度（已完成 / 总数 / 失败清单）与当前预览行（已完成的行已带大模型初稿） */
+export function apiReportLlmStatus(url: URL): Response {
+  const job = llmJob
+  if (job === null || job.id !== (url.searchParams.get('id') ?? '')) {
+    return Response.json({ ok: false, error: '任务不存在或服务已重启' }, { status: 404 })
+  }
+  const cached = buildCache.get(job.editKey)
+  if (cached === undefined) {
+    return Response.json({ ok: false, miss: true, error: '服务已重启，请回第一页重新生成后再用大模型生成' }, { status: 409 })
+  }
+  const rows = withEdits(cached.data, job.editKey)
+  return Response.json({
+    ok: true, finished: job.finished, cancelled: job.cancelled, total: job.total, done: job.done, failed: job.failed,
+    rows: rows, edited: editedCount(rows)
+  })
+}
+
+/** POST /api/report/llm/cancel { jobId }：停止生成（已完成的行保留，在途的请求中断） */
+export async function apiReportLlmCancel(req: Request): Promise<Response> {
+  let body: { jobId?: unknown }
+  try {
+    body = (await req.json()) as typeof body
+  } catch {
+    return Response.json({ ok: false, error: '请求格式错误' }, { status: 400 })
+  }
+  const job = llmJob
+  if (job !== null && job.id === String(body.jobId ?? '') && !job.finished) {
+    job.cancelled = true
+    for (const ac of job.controllers) ac.abort()
+  }
+  return Response.json({ ok: true })
 }

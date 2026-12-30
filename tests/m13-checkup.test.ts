@@ -222,6 +222,39 @@ describe('体检：编号与追踪异常', () => {
     expect(p[0].level).toBe('warning')
   })
 
+  test('标识放宽（2026-12-30）：多段前缀 / 尾段非三位 / 「起~止」范围都算合规', () => {
+    const { report } = run(recDoc([
+      recRows({ id: 'YL_SU_KZPL_SU01_001' }),
+      recRows({ id: 'YL_SU_KZPL_SU01_002', name: '用例乙' }),
+      recRows({ id: 'YL_AA_1', name: '用例丙' }),
+      recRows({ id: 'YL_AA_2', name: '用例丁' }),
+      recRows({ id: 'YL_BB_CC_1 ~ YL_BB_CC_16', name: '用例戊' }),
+      recRows({ id: 'YL_BB_CC_17～YL_BB_CC_20', name: '用例己' })
+    ]))
+    expect(ofKind(report.problems, 'id').filter(x => x.detail.includes('格式')).length).toBe(0)
+    expect(ofKind(report.problems, 'id').filter(x => x.detail.includes('跳号')).length).toBe(0)
+    expect(report.cases).toBe(6)
+  })
+
+  test('标识放宽后仍报：没有数字尾段 / 范围两端前缀不同', () => {
+    const { report } = run(recDoc([
+      recRows({ id: 'YL_OTHER' }),
+      recRows({ id: 'YL_AA_1 ~ YL_BB_9', name: '用例乙' })
+    ]))
+    expect(ofKind(report.problems, 'id').filter(x => x.detail.includes('格式')).length).toBe(2)
+  })
+
+  test('尾段不是三位时跳号按实际位数点名', () => {
+    const { report } = run(recDoc([
+      recRows({ id: 'YL_A_1' }),
+      recRows({ id: 'YL_A_3', name: '用例乙' })
+    ]))
+    const p = ofKind(report.problems, 'id').filter(x => x.detail.includes('跳号'))
+    expect(p.length).toBe(1)
+    expect(p[0].detail).toContain('缺 2')
+    expect(p[0].detail).not.toContain('002')
+  })
+
   test('同测试项内跳号 → 提示级问题并点名缺的序号', () => {
     const { report } = run(recDoc([
       recRows({ id: 'YL_A_001' }),
