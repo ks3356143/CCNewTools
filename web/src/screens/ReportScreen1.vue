@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { runWithProgress } from '../progress.ts'
-import { ref, computed, useTemplateRef, onMounted } from 'vue'
+import { ref, computed, useTemplateRef, onMounted, onBeforeUnmount } from 'vue'
 import { store, loadProjects, showToast } from '../store.ts'
-import { reportGenerate, downloadBase64, deleteProject, type ReportGenerateResponse } from '../api.ts'
+import { reportGenerate, reportPrecheck, reportEditsSettled, downloadBase64, deleteProject } from '../api.ts'
 import { dedupeByName, type ProjectMeta } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile, checkDocx } from '../ui.ts'
+import { stripDocx, fmtTime, pickedFile, droppedFile, checkDocx } from '../ui.ts'
 
 /** 工具四（F14 报告统计与需求符合性）第一版：单屏选输入 → 生成表38 需求符合性对照。
  *  v1 范围（用户拍板"重点是需求符合性，先做一版"）：只生成表38，其余批注位置保留原文。 */
@@ -17,10 +17,13 @@ const alignProject = ref<ProjectMeta | null>(null)
 const alignFileName = ref('')
 /** 上传的大纲 File 暂存（不能进 reactive，File 代理会丢） */
 let outlineFileRef: File | null = null
-/** 三个输入各自的校验错误（常驻显示在对应区块里，2026-12-29） */
+/** 三个输入各自的校验错误（常驻显示在对应区块里，2026-12-29）；预检中显示所选文件名 */
 const outlineErr = ref('')
 const recordErr = ref('')
 const regErr = ref('')
+const outlineBusy = ref('')
+const recordBusy = ref('')
+const regBusy = ref('')
 const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
 const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
 const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline')))
@@ -46,6 +49,11 @@ async function removeOne(p: ProjectMeta): Promise<void> {
   }
   if (alignProject.value?.id === p.id) alignProject.value = null
   if (recordPick.value?.id === p.id) recordPick.value = null
+  // 删的正是当前结果所依据的大纲：结果与编辑都随项目没了，别让第 2 页继续对着空项目改
+  if (store.reportResult?.editKey?.startsWith(p.id + '-') === true) {
+    store.reportResult = null
+    store.reportScreen = 1
+  }
   showToast('已删除项目')
   await loadProjects()
 }
@@ -92,72 +100,81 @@ function pickProofMode(v: ProofModeOpt): void {
 }
 
 const generating = ref(false)
-const result = ref<ReportGenerateResponse | null>(null)
+const result = computed(() => store.reportResult)
 const resultBox = useTemplateRef<HTMLElement>('resultBox')
 
 function pickAlign(p: ProjectMeta): void {
+  cancelTake('outline')
   alignProject.value = p
   alignFileName.value = ''
   outlineFileRef = null
   outlineErr.value = ''
 }
 function resetAlign(): void {
+  cancelTake('outline')
   alignProject.value = null
   alignFileName.value = ''
   outlineFileRef = null
   outlineErr.value = ''
 }
-async function onOutlineFile(e: Event): Promise<void> {
-  const f = pickedFile(e)
+/** 选文件统一入口（点按钮 / 拖放共用）：格式预检 → 类型预检（服务端现有解析能力）→ 通过才落到槽位。
+ *  预检不过的文件不落槽，错误常驻显示在对应区块（遗留复查：选错文件原先要到点「生成」才报错） */
+type Slot = 'outline' | 'record' | 'reg'
+const slotSeq: Record<Slot, number> = { outline: 0, record: 0, reg: 0 }
+/** 用户改选项目库 / 重选 / 清除：作废还在预检中的文件，别让它稍后落槽盖掉后来的选择 */
+function cancelTake(slot: Slot): void {
+  slotSeq[slot]++
+  ;(slot === 'outline' ? outlineBusy : slot === 'record' ? recordBusy : regBusy).value = ''
+}
+async function take(slot: Slot, f: File | null): Promise<void> {
   if (f === null) return
-  const err = await checkDocx(f)
-  if (err !== null) {
-    outlineErr.value = err
+  const err = slot === 'outline' ? outlineErr : slot === 'record' ? recordErr : regErr
+  const busy = slot === 'outline' ? outlineBusy : slot === 'record' ? recordBusy : regBusy
+  const seq = ++slotSeq[slot]
+  let bad = await checkDocx(f)
+  if (bad === null) {
+    busy.value = f.name
+    bad = await reportPrecheck(f, slot === 'outline' ? 'outline' : 'record')
+  }
+  if (seq !== slotSeq[slot]) return // 期间又选了别的文件，本次结果作废
+  busy.value = ''
+  if (bad !== null) {
+    err.value = bad
     return
   }
-  outlineErr.value = ''
-  alignProject.value = null
-  alignFileName.value = f.name
-  outlineFileRef = f
+  err.value = ''
+  if (slot === 'outline') {
+    alignProject.value = null
+    alignFileName.value = f.name
+    outlineFileRef = f
+  } else if (slot === 'record') {
+    recordPick.value = null
+    recordFileName.value = f.name
+    recordFileRef = f
+  } else {
+    regFileName.value = f.name
+    regFileRef = f
+  }
 }
+function onOutlineFile(e: Event): void { void take('outline', pickedFile(e)) }
+function onRecordFile(e: Event): void { void take('record', pickedFile(e)) }
+function onRegFile(e: Event): void { void take('reg', pickedFile(e)) }
 function pickRecord(p: ProjectMeta): void {
+  cancelTake('record')
   recordPick.value = p
   recordFileName.value = ''
   recordFileRef = null
   recordErr.value = ''
 }
 function resetRecord(): void {
+  cancelTake('record')
   recordPick.value = null
   recordFileName.value = ''
   recordFileRef = null
   recordErr.value = ''
 }
-async function onRecordFile(e: Event): Promise<void> {
-  const f = pickedFile(e)
-  if (f === null) return
-  const err = await checkDocx(f)
-  if (err !== null) {
-    recordErr.value = err
-    return
-  }
-  recordErr.value = ''
-  recordPick.value = null
-  recordFileName.value = f.name
-  recordFileRef = f
-}
-async function onRegFile(e: Event): Promise<void> {
-  const f = pickedFile(e)
-  if (f === null) return
-  const err = await checkDocx(f)
-  if (err !== null) {
-    regErr.value = err
-    return
-  }
-  regErr.value = ''
-  regFileName.value = f.name
-  regFileRef = f
-}
 function clearReg(): void {
+  cancelTake('reg')
   regFileName.value = ''
   regFileRef = null
   regErr.value = ''
@@ -165,6 +182,11 @@ function clearReg(): void {
 }
 
 async function generate(): Promise<void> {
+  if (generating.value) return
+  if (outlineBusy.value !== '' || recordBusy.value !== '' || regBusy.value !== '') {
+    showToast('正在识别文件，请稍候')
+    return
+  }
   if (!alignReady.value) {
     showToast('请先选择或上传测试大纲')
     return
@@ -177,13 +199,14 @@ async function generate(): Promise<void> {
   try {
     const total = alignProject.value?.stats?.cases ?? 0
     const r = await runWithProgress(
-      () => reportGenerate({
+      // 先等第二页已发出的编辑保存全部结束，否则「改完立刻回来生成」会漏掉最后一改
+      () => reportEditsSettled().then(() => reportGenerate({
         outline: alignProject.value !== null ? { hash: alignProject.value.hash } : { file: outlineFileRef! },
         record: recordPick.value !== null ? { hash: recordPick.value.hash } : { file: recordFileRef! },
         regFile: regFileRef,
         descMode: descMode.value,
         proofMode: proofMode.value
-      }),
+      })),
       { total, label: (d, t) => `正在生成测评报告 ${Math.min(d + 1, t)}/${t} 个用例`, text: '正在生成测评报告…' }
     )
     if (!r.ok) {
@@ -191,7 +214,8 @@ async function generate(): Promise<void> {
       return
     }
     if (r.saveNote) showToast(r.saveNote)
-    result.value = r
+    store.reportResult = r
+    store.reportFilesStale = false
     await loadProjects()
     requestAnimationFrame(() => resultBox.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
   } catch {
@@ -206,9 +230,50 @@ function download(f: { name: string; doc?: string; path?: string }): void {
   else showToast('未收到浏览器下载数据，请到数据目录生成文件夹查找或重试')
 }
 
+// —— V2 表38 预览与人工编辑入口（编辑在第二页，行多时不挤在第一页）——
+const editedCount = computed(() => result.value?.rows?.filter(r => r.edited3 || r.edited4).length ?? 0)
+/** 设置在生成之后改过：预览与报告仍是旧设置，需重新生成 */
+const stale = computed(() => {
+  const s = result.value?.settings
+  return s !== undefined && (s.descMode !== descMode.value || s.proofMode !== proofMode.value)
+})
+/** 生成之后换过输入：下方结果与入口卡仍是上一组输入的 */
+const inputsChanged = computed(() => {
+  const i = result.value?.inputs
+  return i !== undefined && (i.outline !== alignLabel.value || i.record !== recordLabel.value || i.reg !== regFileName.value)
+})
 
+/** 拖放：三个输入块整块都是落点（遗留复查：报告原先只能点按钮选文件） */
+const over = ref<Slot | ''>('')
+const dragDepth: Record<Slot, number> = { outline: 0, record: 0, reg: 0 }
+function dragEnter(slot: Slot): void {
+  dragDepth[slot]++
+  over.value = slot
+}
+function dragLeave(slot: Slot): void {
+  if (--dragDepth[slot] <= 0) {
+    dragDepth[slot] = 0
+    if (over.value === slot) over.value = ''
+  }
+}
+function drop(slot: Slot, e: DragEvent): void {
+  dragDepth[slot] = 0
+  if (over.value === slot) over.value = ''
+  void take(slot, droppedFile(e))
+}
+
+/** 文件落在块外时浏览器会直接打开该文件、离开应用：整页拦掉默认行为 */
+function swallow(e: DragEvent): void {
+  e.preventDefault()
+}
 onMounted(() => {
   void loadProjects()
+  window.addEventListener('dragover', swallow)
+  window.addEventListener('drop', swallow)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('dragover', swallow)
+  window.removeEventListener('drop', swallow)
 })
 </script>
 
@@ -221,7 +286,10 @@ onMounted(() => {
     </div>
 
     <!-- 配对大纲 -->
-    <div class="block req">
+    <div
+      class="block req" :class="{ over: over === 'outline' }"
+      @dragenter.prevent="dragEnter('outline')" @dragover.prevent @dragleave.prevent="dragLeave('outline')" @drop.prevent="drop('outline', $event)"
+    >
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-file-document-outline</v-icon>
         <span>第 1 步 · 配对测试大纲<b class="req">*</b></span>
@@ -234,7 +302,7 @@ onMounted(() => {
             <span class="b-name">{{ stripDocx(alignLabel) }}</span>
             <v-btn size="x-small" variant="text" @click="resetAlign">重选</v-btn>
           </template>
-          <template v-else><span class="b-empty">未选择</span></template>
+          <template v-else><span class="b-empty">未选择 · 可把文件拖到这里</span></template>
         </div>
         <v-btn size="small" variant="tonal" color="primary" @click="outlineInput?.click()">
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传新大纲
@@ -258,12 +326,16 @@ onMounted(() => {
           </span>
         </button>
       </div>
+      <div v-if="outlineBusy !== ''" class="b-busy">正在识别「{{ outlineBusy }}」…</div>
       <div v-if="outlineErr !== ''" class="b-err">{{ outlineErr }}</div>
     </div>
     <input ref="outlineInput" id="rep-outline" type="file" accept=".docx" hidden @change="onOutlineFile" />
 
     <!-- 首轮测试记录 -->
-    <div class="block req">
+    <div
+      class="block req" :class="{ over: over === 'record' }"
+      @dragenter.prevent="dragEnter('record')" @dragover.prevent @dragleave.prevent="dragLeave('record')" @drop.prevent="drop('record', $event)"
+    >
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-file-table-outline</v-icon>
         <span>第 2 步 · 首轮测试记录<b class="req">*</b></span>
@@ -276,7 +348,7 @@ onMounted(() => {
             <span class="b-name">{{ stripDocx(recordLabel) }}</span>
             <v-btn size="x-small" variant="text" @click="resetRecord">重选</v-btn>
           </template>
-          <template v-else><span class="b-empty">未选择</span></template>
+          <template v-else><span class="b-empty">未选择 · 可把文件拖到这里</span></template>
         </div>
         <v-btn size="small" variant="tonal" color="primary" @click="recordInput?.click()">
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传新记录
@@ -299,12 +371,16 @@ onMounted(() => {
           </div>
         </div>
       </div>
+      <div v-if="recordBusy !== ''" class="b-busy">正在识别「{{ recordBusy }}」…</div>
       <div v-if="recordErr !== ''" class="b-err">{{ recordErr }}</div>
     </div>
     <input ref="recordInput" id="rep-record" type="file" accept=".docx" hidden @change="onRecordFile" />
 
     <!-- 回归测试记录（可选） -->
-    <div class="block">
+    <div
+      class="block" :class="{ over: over === 'reg' }"
+      @dragenter.prevent="dragEnter('reg')" @dragover.prevent @dragleave.prevent="dragLeave('reg')" @drop.prevent="drop('reg', $event)"
+    >
       <div class="b-head">
         <v-icon size="16" color="primary">mdi-history</v-icon>
         <span>第 3 步 · 回归测试记录（可选）</span>
@@ -317,12 +393,13 @@ onMounted(() => {
             <span class="b-name">{{ stripDocx(regFileName) }}</span>
             <v-btn size="x-small" variant="text" @click="clearReg">清除</v-btn>
           </template>
-          <template v-else><span class="b-empty">未提供（首轮全部通过时不需要）</span></template>
+          <template v-else><span class="b-empty">未提供（首轮全部通过时不需要）· 可把文件拖到这里</span></template>
         </div>
         <v-btn size="small" variant="tonal" color="primary" @click="regInput?.click()">
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传回归记录
         </v-btn>
       </div>
+      <div v-if="regBusy !== ''" class="b-busy">正在识别「{{ regBusy }}」…</div>
       <div v-if="regErr !== ''" class="b-err">{{ regErr }}</div>
     </div>
     <input ref="regInput" id="rep-reg" type="file" accept=".docx" hidden @change="onRegFile" />
@@ -418,13 +495,27 @@ onMounted(() => {
           </div>
         </details>
 
+        <!-- 表38 预览与人工编辑入口（V2）：编辑在第二页 -->
+        <div v-if="result.rows && result.rows.length > 0" class="pv-entry">
+          <div class="pv-entry-text">
+            <div class="pv-title">表38 预览与人工编辑</div>
+            <div class="pv-note">共 {{ result.rows.length }} 行，已人工修改 {{ editedCount }} 行 · 列3 / 列4 可改，导出按修改出报告</div>
+            <div v-if="stale" class="pv-stale">设置已变更，当前预览与报告仍是旧设置，点「生成报告」更新。</div>
+            <div v-if="inputsChanged" class="pv-stale">输入已变更，下方是上一组输入的结果，点「生成报告」更新。</div>
+          </div>
+          <v-btn color="primary" variant="tonal" @click="store.reportScreen = 2">
+            进入编辑<v-icon size="16" class="ml-1">mdi-arrow-right</v-icon>
+          </v-btn>
+        </div>
+
         <div v-for="f in result.files" :key="f.name" class="file-card">
           <v-icon size="20" color="primary">mdi-file-word</v-icon>
           <div class="f-main">
             <div class="f-name">{{ f.name }}</div>
             <div class="f-meta">{{ f.sizeKB }} KB · {{ f.path ? '已同步副本到 数据/生成/ 目录' : '可直接下载' }}</div>
+            <div v-if="store.reportFilesStale" class="f-warn">这是人工修改前的版本；有改动还没导出，请到第 2 页点「按修改导出报告」。</div>
           </div>
-          <v-btn size="small" color="primary" variant="tonal" @click="download(f)">
+          <v-btn size="small" color="primary" variant="tonal" :disabled="store.reportFilesStale" @click="download(f)">
             <v-icon size="15" class="mr-1">mdi-download</v-icon>下载
           </v-btn>
         </div>
@@ -462,6 +553,8 @@ onMounted(() => {
 .b-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--cn-fg-soft); }
 .b-empty { font-size: 11.5px; color: var(--cn-subtle); }
 .b-err { margin-top: 8px; font-size: 12px; color: var(--cn-danger); }
+.b-busy { margin-top: 8px; font-size: 12px; color: var(--cn-muted); }
+.block.over { border-color: var(--cn-accent); background: var(--cn-accent-soft); }
 
 .b-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .chip {
@@ -537,8 +630,17 @@ onMounted(() => {
 .f-main { flex: 1; min-width: 0; }
 .f-name { font-size: 13px; font-weight: 650; color: var(--cn-fg); }
 .f-meta { margin-top: 2px; font-size: 11px; color: var(--cn-subtle); font-variant-numeric: tabular-nums; }
+.f-warn { margin-top: 3px; font-size: 11.5px; color: var(--cn-warning-text); }
 
-.foot { margin-top: 18px; text-align: center; color: var(--cn-subtle); font-family: var(--cn-font-mono); font-size: 10px; letter-spacing: 0.03em; }
+/* 表38 预览与人工编辑入口（V2，编辑在第二页） */
+.pv-entry {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px;
+  border: 1px solid var(--cn-border); border-radius: var(--cn-r-3); background: var(--cn-surface);
+}
+.pv-entry-text { min-width: 0; }
+.pv-title { font-size: 13px; font-weight: 650; color: var(--cn-fg); }
+.pv-note { margin-top: 2px; font-size: 11.5px; color: var(--cn-muted); }
+.pv-stale { margin-top: 4px; font-size: 12px; color: var(--cn-warning-text); }
 
 @keyframes rise {
   from { opacity: 0; transform: translateY(14px); }

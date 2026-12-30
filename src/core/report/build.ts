@@ -22,6 +22,8 @@ const FIG_RE = /如图|见图|下图|示图|截图|图\s*[\d（(]/
 /** 表38 一行 */
 export interface ConfRow {
   no: number
+  /** 行键（测试项标识 + 章节号，撞键时加序号）：人工编辑按它挂载，跨轮次稳定 */
+  key: string
   /** 功能性能指标来源：大纲「追踪关系」格原文 */
   source: string
   /** 功能性能指标：大纲「需求描述」格原文（过长截断） */
@@ -100,9 +102,9 @@ interface RoundAgg {
   execStepsByType: Map<string, number>
   /** 通过步骤行数（按类型分桶） */
   passStepsByType: Map<string, number>
-  /** 「测试项 + 用例」→ 该子项的记录证据（执行/不通过步数 + 步骤期望；列4 证明要点用）。
+  /** 「测试项 + 用例」→ 该子项的记录证据（执行/不通过步数 + 步骤期望 + 实测结果；列4 证明要点用）。
    *  键带测试项：撞号大纲（不同章节同 itemId → 同 caseId）下证据不串项 */
-  caseRecs: Map<string, { exec: number; fail: number; expects: string[] }>
+  caseRecs: Map<string, { exec: number; fail: number; expects: string[]; actuals: string[] }>
   /** 「测试项 + 用例」→ 首轮不通过步骤行数（归零/遗留按步骤行口径算，与问题数 N 同单位） */
   failStepsByCase: Map<string, number>
   matched: number
@@ -259,13 +261,15 @@ function aggregate(
     if (fail > 0) agg.failStepsByCase.set(ck, (agg.failStepsByCase.get(ck) ?? 0) + fail)
     if (exec > 0) {
       const expects = rec.stepExpects.map(s => s.trim()).filter(s => s !== '')
+      const actuals = rec.stepActuals.map(s => s.trim()).filter(s => s !== '')
       const prev = agg.caseRecs.get(ck)
       if (prev === undefined) {
-        agg.caseRecs.set(ck, { exec, fail, expects })
+        agg.caseRecs.set(ck, { exec, fail, expects, actuals })
       } else {
         prev.exec += exec
         prev.fail += fail
         for (const e of expects) if (!prev.expects.includes(e)) prev.expects.push(e)
+        for (const a of actuals) if (!prev.actuals.includes(a)) prev.actuals.push(a)
       }
     }
   }
@@ -287,6 +291,7 @@ function aggregate(
       const failed = rec.stepResults.some(s => FAIL_RE.test(s))
       const exec = rec.stepResults.filter(s => s.trim() !== '').length
       const expects = rec.stepExpects.map(s => s.trim()).filter(s => s !== '')
+      const actuals = rec.stepActuals.map(s => s.trim()).filter(s => s !== '')
       for (const id of ids) {
         const hit = byNormId.get(id)
         if (hit === undefined || hit.length !== 1) continue
@@ -300,9 +305,10 @@ function aggregate(
         bucket.get(k)!.add(er.caseId)
         if (exec > 0) {
           const prev = agg.caseRecs.get(ck)
-          if (prev === undefined) agg.caseRecs.set(ck, { exec, fail: rec.stepResults.filter(s => FAIL_RE.test(s)).length, expects: [...expects] })
+          if (prev === undefined) agg.caseRecs.set(ck, { exec, fail: rec.stepResults.filter(s => FAIL_RE.test(s)).length, expects: [...expects], actuals: [...actuals] })
           else {
             for (const e of expects) if (!prev.expects.includes(e)) prev.expects.push(e)
+            for (const a of actuals) if (!prev.actuals.includes(a)) prev.actuals.push(a)
           }
         }
         covered++
@@ -546,10 +552,13 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     return t.split('\n').map(p => p.trim()).filter(p => p !== '').join('\n')
   }
 
+  const seenRowKeys = new Set<string>()
   for (const it of parsed.items) {
     // 静态四类（文档审查/静态分析/代码审查/代码走查）不进需求符合性表（2026-12-25 用户口径）
     if (STATIC_TYPES.has(it.typeName)) continue
     const key = keyOf(it.itemId, it.chapter)
+    const rowKey = seenRowKeys.has(key) ? key + '\0#' + (out.length + 1) : key
+    seenRowKeys.add(key)
     const myRows = rowsOfKey.get(key) ?? []
     const failed = f.failedCases.get(key) ?? new Set<string>()
     const passed = f.passedCases.get(key) ?? new Set<string>()
@@ -594,6 +603,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     const source = it.traceRaw.trim()
     out.push({
       no: out.length + 1,
+      key: rowKey,
       source: source === '' ? '/' : source,
       metric: metric === '' ? '/' : metric,
       result
@@ -642,6 +652,9 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     const hits: string[] = []
     for (const rec of first) {
       if (!names.has(rec.caseName.replace(/\s+/g, ''))) continue
+      // 追踪标识就是本项标识的记录不算「改名嫌疑」：它只是未执行或没读到判定（已由 REPORT_REC_NO_RESULT 点名），
+      // 报「测试项标识不同」是假话（2026-12-29 整表测试发现）
+      if (normId(rec.traceItemId) === normId(it.itemId)) continue
       hits.push(rec.caseId + '（追踪标识 ' + (rec.traceItemId || '空') + '）')
       if (hits.length >= 2) break
     }

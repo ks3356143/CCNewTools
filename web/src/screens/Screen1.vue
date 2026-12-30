@@ -319,8 +319,14 @@ function jumpTo(issue: Issue): void {
 .stat .k {
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
   color: var(--cn-muted); font-size: 11px;
+  /* 窄窗口下标签不能被英文小标挤成竖排（一个字一行） */
+  white-space: nowrap;
 }
 .stat .k .u-mono { color: var(--cn-subtle); font-size: 9.5px; letter-spacing: 0.06em; }
+@media (max-width: 600px) {
+  .stat { padding: 12px 8px; }
+  .stat .k .u-mono { display: none; }
+}
 .stat b {
   display: block; margin-top: 6px;
   font-family: var(--cn-font-mono); font-size: 26px; line-height: 1; font-weight: 650;

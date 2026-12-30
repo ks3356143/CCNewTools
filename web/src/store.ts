@@ -2,7 +2,7 @@ import { runWithProgress } from './progress.ts'
 import { reactive, watch } from 'vue'
 import { toast } from '@yusufceng1z/ding-vue'
 import type { CaseRow, GlobalParams, GeneratedFile, Issue, ParseResponse, ProjectMeta, RegressDraft, TraceTable, TraceType } from './types.ts'
-import type { TraceParseResponse } from './api.ts'
+import type { TraceParseResponse, ReportGenerateResponse } from './api.ts'
 import { parseOutline, saveEdits, saveSettings, generate, listProjects, openProject, traceParse, traceGenerate, traceOpen, regressParse, regressGenerate } from './api.ts'
 import { activeSuspects } from './suspect.ts'
 import { DEFAULT_PARAMS } from '../../src/core/domain.ts'
@@ -66,7 +66,14 @@ export const store = reactive({
   /** 记录文档（primary）：解析后入项目库，生成时服务端读源副本 */
   regressPrimary: { name: '', hash: '' },
   regressGenerating: false,
-  regressResult: null as Array<{ name: string; sizeKB: string; path?: string; doc?: string }> | null
+  regressResult: null as Array<{ name: string; sizeKB: string; path?: string; doc?: string }> | null,
+  // —— 工具四：报告统计与需求符合性（14）——
+  /** 屏号：1 = 选输入并生成；2 = 表38 预览与人工编辑（V2，行多时不挤在第一页） */
+  reportScreen: 1 as 1 | 2,
+  /** 生成结果（统计、告警、表38 预览行）：第一页与第二页共用；只在内存，刷新后回第一页 */
+  reportResult: null as ReportGenerateResponse | null,
+  /** 第二页改过之后还没重新导出：第 1 页文件卡里的报告是改动前的版本 */
+  reportFilesStale: false
 })
 
 // 验收深链（2026-10-22 UI 重验用）：?view=convert&screen=2 等让任意屏在首帧直接挂载——
@@ -177,6 +184,7 @@ export async function restoreSession(): Promise<void> {
   if (saved.view === 'report') {
     // 工具四输入是屏内局部态：刷新后留在本工具重选（同工具二/三口径）
     store.view = 'report'
+    store.reportScreen = 1
     return
   }
   if (saved.view === 'tools') {

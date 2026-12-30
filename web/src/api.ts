@@ -193,14 +193,39 @@ export async function regressGenerate(
   return post<RegressGenerateResponse>('/api/regress/generate', { outline, record, selected, params })
 }
 
+/** 预览页一行（V2 人工编辑）：最终文字 + 规则版原文 + 是否人工改过 */
+export interface ReportPreviewRow {
+  no: number
+  key: string
+  source: string
+  col3: string
+  col4: string
+  rule3: string
+  rule4: string
+  edited3: boolean
+  edited4: boolean
+}
+
 /** 报告生成响应（工具四 14-报告统计与需求符合性）：表38 产物 + 统计数目 + 告警 */
 export interface ReportGenerateResponse {
   ok: boolean
   error?: string
+  /** 导出时缓存未命中（设置变了或服务重启过），需重新生成 */
+  miss?: boolean
   saveNote?: string
   files: Array<{ name: string; sizeKB: string; path?: string; doc?: string }>
   /** 未测试项逐项诊断（为什么没匹配上记录） */
   untestedDiag?: Array<{ no: number; name: string; cases: string[]; hints: string[] }>
+  /** 人工编辑组键（大纲 + 首轮记录） */
+  editKey?: string
+  /** 表38 各行（预览与人工编辑用） */
+  rows?: ReportPreviewRow[]
+  /** 人工改过的行数 */
+  edited?: number
+  /** 本次生成所用的设置（变了要重新生成才能导出） */
+  settings?: { descMode: string; proofMode: string }
+  /** 本次生成所用的输入文件名（变了说明结果对应上一组输入） */
+  inputs?: { outline: string; record: string; reg: string }
   stats: {
     items: number
     outlineCases: number
@@ -235,6 +260,66 @@ export async function reportGenerate(
   if (input.proofMode !== undefined) form.append('proofMode', input.proofMode)
   const res = await fetch('/api/report/generate', { method: 'POST', body: form })
   return (await res.json()) as ReportGenerateResponse
+}
+
+/** 工具四选文件预检：选完立刻识别文档类型（大纲 / 记录 / 说明），返回选错时的提示文案（null = 可以用）。
+ *  预检请求本身失败（网络中断等）不拦，生成时仍会做真校验 */
+export async function reportPrecheck(f: File, expect: 'outline' | 'record'): Promise<string | null> {
+  const form = new FormData()
+  form.append('file', f)
+  form.append('expect', expect)
+  let j: { ok: boolean; kind?: 'outline' | 'record' | 'spec' | 'unknown'; match?: boolean; reason?: string; error?: string }
+  try {
+    const res = await fetch('/api/report/precheck', { method: 'POST', body: form })
+    j = (await res.json()) as typeof j
+  } catch {
+    return null
+  }
+  if (!j.ok) return j.error ?? '无法读取该文档'
+  if (j.match === true) return null
+  const name = f.name
+  if (expect === 'outline') {
+    if (j.kind === 'record') return `「${name}」是测试记录，不是测试大纲，请放到第 2 步或第 3 步`
+    if (j.kind === 'spec') return `「${name}」是测试说明，不是测试大纲`
+    if (j.kind === 'outline') return `「${name}」里有「测试项及方法」章节，但没有测试项表格，请确认是完整的大纲`
+    return `「${name}」里没有「测试项及方法」章节，不是测试大纲`
+  }
+  if (j.kind === 'spec') return `「${name}」是测试说明，不是测试记录`
+  if (j.kind === 'outline') return `「${name}」是测试大纲，不是测试记录`
+  return `「${name}」里没有用例记录表，不是测试记录`
+}
+
+/** 编辑保存串成一条队列按顺序落盘；导出 / 生成前先等队列清空，否则「改完立刻点导出」会漏掉最后一改 */
+let editQueue: Promise<unknown> = Promise.resolve()
+function enqueue<T>(run: () => Promise<T>): Promise<T> {
+  const p = editQueue.then(run)
+  editQueue = p.then(() => {}, () => {})
+  return p
+}
+
+/** 等已发出的编辑保存全部结束 */
+export function reportEditsSettled(): Promise<unknown> {
+  return editQueue
+}
+
+/** 保存一行的人工编辑（null = 该列恢复规则版，两列都 null = 整行恢复）。服务端拒绝返回 ok:false，网络中断抛错 */
+export function reportSaveEdit(
+  editKey: string,
+  rowKey: string,
+  col3: string | null,
+  col4: string | null
+): Promise<{ ok: boolean; error?: string; edited?: number }> {
+  return enqueue(() => post('/api/report/edits', { editKey, rowKey, col3, col4 }))
+}
+
+/** 整组恢复规则版 */
+export function reportClearEdits(editKey: string): Promise<{ ok: boolean; error?: string }> {
+  return enqueue(() => post('/api/report/edits', { editKey, clearAll: true }))
+}
+
+/** 按人工编辑重新出报告（覆盖上一份）；缓存未命中时 ok=false 且 miss=true */
+export async function reportExport(editKey: string, descMode: string, proofMode: string): Promise<ReportGenerateResponse> {
+  return post<ReportGenerateResponse>('/api/report/export', { editKey, descMode, proofMode })
 }
 
 /* ---------------- 小工具集合（15-小工具集合） ---------------- */

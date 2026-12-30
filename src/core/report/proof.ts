@@ -9,7 +9,7 @@ import type { CaseRow } from '../convert/rows.ts'
 export interface ProofEvidence {
   passedCases: Map<string, Set<string>>
   failedCases: Map<string, Set<string>>
-  caseRecs: Map<string, { exec: number; fail: number; expects: string[] }>
+  caseRecs: Map<string, { exec: number; fail: number; expects: string[]; actuals: string[] }>
 }
 
 /** 证明文字（列4 测评证明）定稿：句级累计 ≤120 字（金标准体量 30~90），超限截断并附出处标记；
@@ -17,70 +17,168 @@ export interface ProofEvidence {
 const CLAIM_LEAD_RE = /^(?:查看|检查|确认|观察)/
 
 /** 结论里不留条目/步骤编号（2026-12-28 用户口径：列4 是结论，不该出现「a）」「步骤一：」这类字眼）。
- *  句首或标点后的编号直接删；前面是空白（同一格里并排写 a）… b）…）的换成顿号并列 */
+ *  2026-12-29 整表测试后改成「出现即剥」：同一格里连写「a）…b）…」「步骤一：…步骤二：…」时旧规则只剥句首那个。
+ *  句首、标点、空白之后或前面是「支持/包括…」这类动词的编号直接删；夹在文字中间的换成逗号把前后断开。 */
 const STEP_NO = '(?:[0-9０-９]{1,3}|[一二三四五六七八九十]{1,3})'
-const CLAIM_MARK_RE = new RegExp(
-  '(^|[\\s，,。；;！？!?：:、])' +
+const SP = '[ \t　]*'
+const AFTER = '[，,。；;！!？?\n \t　]'
+/** 步骤编号（步骤一 / 步骤2 / 第三步 / 第 3 步 / 第二步骤 / 步骤（三） / 步骤1、2 / （步骤1））：出现即剥。
+ *  非括号形式后面要跟分隔符或标点/空白/句末——「步骤一般」「第一步骤完成后」这类正常词不碰；括号形式后面跟什么都剥 */
+const STEP_MARK_RE = new RegExp(
   '(?:' +
-    '(?:第[ \\t]*' + STEP_NO + '[ \\t]*步|步骤)[ \\t]*(?:[（(][ \\t]*' + STEP_NO + '[ \\t]*[）)]|' + STEP_NO + ')?[ \\t]*(?:[：:、.．)）]|(?=\\s))' +
-    '|[（(][ \\t]*(?:[a-zA-Z]{1,3}|[0-9０-９]{1,2})[ \\t]*[）)](?!、)' +
-    '|[a-zA-Z]{1,3}[ \\t]*(?:[）)]|[.．](?![0-9])|、(?=[一-龥]))' +
-    '|[0-9０-９]{1,2}[ \\t]*[）)]|[0-9０-９]{1,2}[ \\t]*、(?=[一-龥])' +
-    '|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]' +
-    '|[一二三四五六七八九十]{1,3}、' +
-  ')[ \\t　]*', 'g')
-/** 括号编号连排（（1）、（2）/（a）（b））：只去括号，编号作为并列项保留（「1、2 均正确」不能只剩「均正确」） */
-const PAREN_ONE_RE = /[（(][ \t]*([a-zA-Z]{1,3}|[0-9０-９]{1,2})[ \t]*[）)]/g
-const PAREN_RUN_RE = /(?:[（(][ \t]*(?:[a-zA-Z]{1,3}|[0-9０-９]{1,2})[ \t]*[）)][ \t]*[、,，]?[ \t]*){2,}/g
+    '[（(]' + SP + '(?:步骤|第' + SP + STEP_NO + SP + '步)' + SP + '(?:[（(]' + SP + STEP_NO + SP + '[）)]|' + STEP_NO + ')' + SP + '(?:[、,，]' + SP + STEP_NO + SP + ')*[）)]' +
+    '|(?:第' + SP + STEP_NO + SP + '步骤|步骤)' + SP + '[（(]' + SP + STEP_NO + SP + '[）)]' + SP + '[：:]?' +
+    '|(?:第' + SP + STEP_NO + SP + '步骤|步骤)' + SP + STEP_NO + SP + '(?:[、,，]' + SP + STEP_NO + SP + ')*(?:[：:、.．)）]|(?=' + AFTER + '|$))' +
+    '|第' + SP + STEP_NO + SP + '步(?!骤)' + SP + '(?:[：:、.．)）]|(?=' + AFTER + '|$))' +
+    '|步骤' + SP + '[：:]' +
+    '|第' + SP + STEP_NO + SP + '步骤' + SP + '(?:[：:、.．)）]|(?=[，,。；;！!？?]|$))' +
+  ')', 'g')
+/** 条目编号：a） b） 1） （1） （a） （一） ① ⑴ a. 1. a、 1、 一、…——出现即剥。
+ *  保护：括号里是缩写或数值（(GUI)、(50)）不剥；编号后不是汉字不剥；前面有没闭合的左括号不剥（「（附录A）」）；
+ *  「见（1）」这类引用不剥；数字编号后面跟数字或量词（「1、2、3 号」「(50) 秒」）是数值枚举不剥。 */
+const NO_OPEN_PAREN = '(?<![（(][^（）()\n，,。；;：:]{0,20})'
+const NO_REF = '(?<![见如按式图表款条注附])'
+const NEXT_CJK = SP + '(?=[一-龥])'
+const UNIT = '(?:[0-9０-９一二三四五六七八九十两]|[秒钟天个条次倍度米帧人台路页行列项类种级档段批组套张份块元万亿号步层版]|[mMkKgGtT]?[sSbB]|Hz|[%％])'
+const NOT_NUM = '(?![ \t　]*' + UNIT + ')'
+const CLAIM_MARK_RE = new RegExp(
+  '(?:' + NO_OPEN_PAREN + NO_REF +
+    '(?:' +
+      '[a-zA-Z]' + SP + '[）)]' + NEXT_CJK +
+      '|[0-9０-９]{1,2}' + SP + '[）)]' + NOT_NUM + NEXT_CJK +
+      '|[（(]' + SP + '[a-zA-Z]' + SP + '[）)](?!、)' + NEXT_CJK +
+      '|[（(]' + SP + '[0-9０-９]{1,2}' + SP + '[）)]' + NOT_NUM + NEXT_CJK +
+      '|[（(]' + SP + '[一二三四五六七八九十]{1,3}' + SP + '[）)]' + NEXT_CJK +
+      '|[a-z]' + SP + '[.．](?![0-9])' + NEXT_CJK +
+      '|[0-9]{1,2}' + SP + '[.．](?![0-9])' + NOT_NUM + NEXT_CJK +
+      '|[a-zA-Z]' + SP + '、(?=[一-龥])' +
+      '|[0-9０-９]{1,2}' + SP + '、' + NOT_NUM + '(?=[一-龥])' +
+      '|[一二三四五六七八九十]{1,3}' + SP + '、' + NOT_NUM + '(?=[一-龥])' +
+      '|[①-⑫⑴-⒇]' +
+    ')' +
+  ')', 'g')
+/** 括号编号连排（（1）、（2）/（a）（b））：数字编号整段删掉；字母编号只去括号、编号作并列项保留（（A）、（B）两种模式） */
+const PAREN_ONE_RE = /[（(][ \t]*([a-zA-Z]|[0-9０-９]{1,2})[ \t]*[）)]/g
+const PAREN_RUN_RE = /(?:[（(][ \t]*(?:[a-zA-Z]|[0-9０-９]{1,2})[ \t]*[）)][ \t]*[、,，]?[ \t]*){2,}/g
 
-export function stripClaimMarks(t: string): string {
-  return t.replace(PAREN_RUN_RE, m => [...m.matchAll(PAREN_ONE_RE)].map(x => x[1]).join('、'))
-    .replace(CLAIM_MARK_RE, (_m: string, b: string) => b === '' || /[，,。；;！？!?：:、]/.test(b) ? b : '、')
-    .replace(/、{2,}/g, '、')
-    .replace(/、(?=[，,。；;：:！？!?])/g, '')
-    .replace(/([一-龥])[ \t　]+(?=[一-龥])/g, '$1')
-    .replace(/^[、\s]+/, '')
-    .replace(/、+$/, '')
+/** 括号里是图片/备注/附件引用：见/如/详见/附 + 图/截图/照片/备注/附件/附图/附表；或只有「备注1」「图3」这样的标签 */
+const REF_IN_RE = /(?:如|见|详见|参见|另见|参照|附).{0,6}?(?:图|截图|照片|影像|备注|附件|附图|附表)/
+const REF_TAG_RE = /^(?:图片|图|截图|照片|影像|备注|附件|附图|附表)\s*[0-9０-９一二三四五六七八九十\-—~～.．]*$/
+
+/** 编号夹在文字中间时：前面是「支持/包括…」这类动词就当没编号（直接删），否则换成逗号把前后断开 */
+const AFTER_VERB_RE = /(?:支持|包括|包含|具有|具备|提供|含|为|是|有|按|对|及|和|与|或|等|共)$/
+function markOut(off: number, str: string): string {
+  let i = off - 1
+  const spaced = i >= 0 && /[ \t　]/.test(str[i])
+  while (i >= 0 && /[ \t　]/.test(str[i])) i--
+  if (i < 0 || /[，,。；;！？!?：:、（）()【】“”"'…—\-]/.test(str[i])) return ''
+  if (AFTER_VERB_RE.test(str.slice(Math.max(0, i - 2), i + 1))) return ''
+  return spaced ? '、' : '，'   // 编号前有空格 = 并列列举（新增、修改均成功）；紧贴文字 = 前后两句（新增成功，修改成功）
 }
 
-/** 子项名精简：剥掉「正常功能/功能测试/测试/功能」后缀（「异常功能」保留「异常」） */
+export function stripClaimMarks(t: string): string {
+  return t.replace(PAREN_RUN_RE, m => {
+      const items = [...m.matchAll(PAREN_ONE_RE)].map(x => x[1])
+      return /[0-9０-９]/.test(items[0]) ? '' : items.join('、')
+    })
+    .replace(STEP_MARK_RE, (_m: string, off: number, str: string) => markOut(off, str))
+    .replace(CLAIM_MARK_RE, (_m: string, off: number, str: string) => markOut(off, str))
+    // 括号里的图片/备注/附件引用（（见图3）、（如图 2 所示）、（图片见备注1）、（见备注2）、（详见附件1））：表38 不含图也不含备注，留在结论里读不通
+    .replace(/[（(][^（）()]{0,30}[）)]/g, m => REF_IN_RE.test(m.slice(1, -1)) || REF_TAG_RE.test(m.slice(1, -1)) ? '' : m)
+    // 数字、字母旁边的空格去掉（610 Mbps → 610Mbps，CPU 占用率 35% → CPU占用率35%，3.5 秒 → 3.5秒）；~ 号前后不留空格（001 ~ 005 → 001~005）；
+    // 英文词之间的空格保留（Windows Server）。放在剥编号之后：编号前有空格是「并列列举」的信号
+    .replace(/(?<=[0-9０-９])[ \t　]+(?=[A-Za-zμµΩ%％°℃‰])/g, '')
+    .replace(/(?<=[A-Za-zμµΩ%％°℃‰])[ \t　]+(?=[0-9０-９])/g, '')
+    .replace(/(?<=[一-龥])[ \t　]+(?=[0-9０-９A-Za-zμµΩ%％°℃‰])/g, '')
+    .replace(/(?<=[0-9０-９A-Za-zμµΩ%％°℃‰])[ \t　]+(?=[一-龥])/g, '')
+    .replace(/[ \t　]*([~～〜])[ \t　]*/g, '$1')
+    .replace(/、(?=[并且也还])/g, '')
+    .replace(/、{2,}/g, '、')
+    .replace(/、(?=[，,。；;：:！？!?])/g, '')
+    .replace(/[ \t　]*([，、])[ \t　]*/g, '$1')
+    .replace(/([一-龥])[ \t　]+(?=[一-龥])/g, '$1')
+    .replace(/^[、，,：:；;\s]+/, '')
+    .replace(/[、，,：:；;]+$/, '')
+    .replace(/[ \t　]+$/, '')
+}
+
+/** 子项名精简：剥掉「正常功能/功能测试/测试/功能」后缀（「异常功能」保留「异常」；剥完只剩「正常/异常」或空则保留原名） */
 export function shortSubName(name: string): string {
   const t = name.replace(/\s+/g, '')
-  const s = t.replace(/(异常)功能$/, '$1').replace(/正常功能$/, '').replace(/功能测试$/, '').replace(/测试$/, '').replace(/功能$/, '')
+  const s = t.replace(/(异常)功能测试$/, '$1').replace(/正常功能测试$/, '').replace(/(异常)功能$/, '$1').replace(/正常功能$/, '').replace(/功能测试$/, '').replace(/测试$/, '').replace(/功能$/, '').replace(/[-—－]+$/, '')
   return s === '' ? t : s
 }
 
+/** 分句里有没有结果：结果谓词，或以动词/情态词收尾（没有谓语的名词残句不是结果） */
+const VERB_END_RE = /(?:支持|具备|具有|包含|包括|提供|允许|可|可以|能够|(?<!功)能|会|有|无|未|不|存在|出现|生成|导出|导入|新增|添加|修改|删除|更新|返回|输出|响应|进入|打开|关闭|启动|停止|保持|释放|分配|跳转|切换|同步|接收|发送|记录|保存|加载|清空|恢复|生效|可用|有效|一致|相符|符合|满足|达到|完成|成功|正确|正常|失败|通过|显示|提示|给出|入库|置为|建立|弹出|拒绝|阻止|拦截|终止)$/
+const hasResult = (c: string): boolean => RESULT_RE.test(c) || VERB_END_RE.test(c) || /未查询到|查询不到|无查询结果/.test(c)
+/** 描述格剥掉引导动词后剩下的「X的Y状态」这类名词短语不是结果（「查看 SU01 指令的发送状态」「查看已发送的指令」）；
+ *  只认句尾「的 + 最多 3 字 + 名词」且整句没有「是否/能否」——「是否正确显示符合条件的发控日志信息」是结果 */
+const NOUN_TAIL_RE = /的[^，,]{0,3}?(?:状态|情况|信息|结果|列表|过程|方式|方法|指令|日志|记录|数据|文件|消息|信号|命令|任务)$/
+
+/** 句尾是名词、前面没有谓语的分句（「参数配置」「错误提示」「SU01 指令的发送状态」）：不是结果 */
+const HEAD_NOUN_RE = /(?:错误提示|提示|信息|状态|情况|结果|记录|日志|界面|数据|文件|指令|消息|信号|命令|任务|参数|功能|性能|列表|内容|格式|类型|属性|字段|方式|方法|过程|原因|时间|次数|数量|名称|编号|标识|版本|配置)$/
+const NO_VERB_RE = /给出|显示|弹出|生成|保存|发送|接收|返回|输出|进入|打开|关闭|更新|删除|新增|修改|添加|执行|运行|启动|停止|完成|通过|支持|具备|具有|包含|包括|提供|加载|清空|恢复|建立|置为|入库|校验|比对|检查|查看|确认|核实|观察|核对|处理|响应|跳转|切换|同步|保持|释放|分配|输入|选择|点击|记录|提示|查询|检索|上传|下载|打印|备份|还原|归档|初始化|注册|注销|绑定|解绑|安装|卸载|重启|登录|退出|提交|审批|发布|撤回|撤销|重传|应答|命中|匹配|解析|转换|编码|解码|加密|解密|签名|统计|汇总|计算|排序|过滤|筛选|定位|刷新|重置|复位|启用|禁用|激活|冻结|解冻|锁定|解锁|挂起|暂停|继续|取消|隐藏|标记|正确|成功|正常|失败|一致|完整|达到|符合|满足|已|未|不|无|有|能|可|会|为|是/
+function nounOnly(c: string, t: string): boolean {
+  if (/是否|能否/.test(c)) return false
+  const nt = NOUN_TAIL_RE.exec(t)
+  if (nt !== null) return !hasResult(t.slice(0, nt.index))
+  if (t.length > 8) return false
+  const hn = HEAD_NOUN_RE.exec(t)
+  if (hn !== null && !NO_VERB_RE.test(t.slice(0, hn.index))) return true
+  return !hasResult(t)
+}
+
 /** 子项描述 → 结果要点：剥「通过人工」「验证…正确性」外壳，取「查看/检查…是否X」起的从句并去掉查看/是否/能否；
- *  描述里没有这类验证从句（整段共用、清单式）时返回空串，交给记录期望 */
+ *  描述里没有这类验证从句（整段共用、清单式、引导动词后只是名词）时返回空串，交给记录期望 */
 function claimOf(summary: string): string {
   const s = stripClaimMarks(summary).replace(/\s+/g, ' ').trim()
     .replace(/^通过人工/, '').replace(/^通过/, '')
-    .replace(/[，,。；;]\s*验证[^，,。；]*?正确性[。.；;]*/g, '')
+    .replace(/[，,。；;]\s*验证[^，,。；;]*?正确性[。.；;]*/g, '')
     .replace(/[。.；;]+$/, '')
-  const clauses = s.split(/[，,]/).map(c => c.trim()).filter(c => c !== '')
+  const clauses = s.split(/[，,；;]/).map(c => c.trim()).filter(c => c !== '')
+  const lead = (c: string): string => c.replace(CLAIM_LEAD_RE, '').trim()
   const from = clauses.findIndex(c => CLAIM_LEAD_RE.test(c))
   if (from < 0) return ''
-  return affirmative(clauses.slice(from)
-    .map(c => c.replace(CLAIM_LEAD_RE, '').trim())
+  // 引导动词后面只是名词的分句不是结果（「查看参数配置，查看参数是否正确新增」的前半句、「查看错误提示」「…新增，查看，修改，删除功能」）：跳过去；只剩名词则整句不取
+  let start = from
+  if (lead(clauses[start]) === '') {
+    // 单独一个「查看」是列举里的一项（「软件应支持新增，查看，修改，删除功能」），不是验证从句；后面有「是否/能否」才接着看
+    if (!clauses.slice(start + 1).some(c => /是否|能否/.test(c))) return ''
+    start++
+  }
+  while (start < clauses.length - 1 && nounOnly(clauses[start], lead(clauses[start]))) start++
+  if (start === clauses.length - 1 && nounOnly(clauses[start], lead(clauses[start]))) return ''
+  return affirmative(clauses.slice(start)
+    .map((c, i) => i === 0 ? lead(c).replace(/^[、，,；;并且后时再先]+/, '') : lead(c))
     .filter(c => c !== '')
     .join('，'))
 }
 
-/** 记录期望 → 结果要点：取前两条不重复的期望句（描述格给不出子项要点时用） */
+/** 句子切分（句号、分号、问号、叹号、换行） */
+const SENT_SPLIT = /[。；;？?！!\n]/
+/** 两条要点是不是同一条：相等；或互为子串且数字、否定词个数相同（「软件未保存数据」不是「软件保存数据」，2026-12-29） */
+const sameText = (a: string, b: string): boolean => a === b || ((a.includes(b) || b.includes(a)) && polarityOf(a) === polarityOf(b) && numbersOf(a) === numbersOf(b))
+
 /** 记录期望 → 结果要点：取前两条不重复的期望句（描述格给不出子项要点时用）。
- *  去重按「去掉句首软件与句尾标点」后的文本算，互为子串算同一条并取更完整的那条（2026-12-25 逐行审读：同一句只差句首「软件」时原样重复） */
+ *  整句只说操作（「进入…界面，点击新增」）的不是要点；去重按「去掉句首软件与句尾标点」后的文本算，互为子串算同一条并取更完整的那条 */
 function claimFromExpects(expects: string[]): string {
   const out: string[] = []
   const keyOf = (t: string): string => t.replace(/^软件/, '').replace(/[，,。.；;、\s]+$/, '')
   for (const e of expects) {
-    for (const c of e.split(/[。；;\n]/).map(s => stripClaimMarks(s).trim()).filter(s => keyOf(s) !== '')) {
-      const k = keyOf(c)
-      const at = out.findIndex(o => { const ok = keyOf(o); return ok === k || ok.includes(k) || k.includes(ok) })
+    for (const c of e.split(SENT_SPLIT).map(s => stripClaimMarks(s).trim()).filter(s => keyOf(s) !== '')) {
+      const all = c.split(/[，,]/).map(x => x.trim()).filter(x => x !== '')
+      if (all.every(x => isActionOnly(x) || isOperation(x))) continue
+      // 「与期望结果一致」这类套话不进结论——但剩下的分句里得还有结果（「点击新增，提示成功」剔了只剩操作）
+      const cs = all.filter(x => !FILLER_RE.test(x))
+      const text = (cs.some(x => hasResult(x) && !isOperation(x) && !isActionOnly(x)) ? cs : all).join('，')
+      const k = keyOf(text)
+      const at = out.findIndex(o => sameText(keyOf(o), k))
       if (at < 0) {
         if (out.length >= 2) return affirmative(out.join('，'))
-        out.push(c)
+        out.push(text)
       } else if (k.length > keyOf(out[at]).length) {
-        out[at] = c
+        out[at] = text
       }
     }
   }
@@ -89,10 +187,11 @@ function claimFromExpects(expects: string[]): string {
 
 /** 肯定化（2026-12-25 用户口径）：证明文字必须是断言句——剥掉疑问词（是否/能否）与「验证…正确性」元陈述；
  *  裸「验证+结果词」只留结果（「验证帧校验正确」→「帧校验正确」） */
-/** 断言谓词：片段里没有这些词且以「情况」结尾 → 名词化残句，补「具备」成句（文本简化「非句子→句子」思路，2026-12-25 逐行审读） */
-const ASSERT_RE = /正确|成功|正常|一致|完整|达到|符合|通过|满足|失败|不能|不会|未出现|已|可以|能够|能|入库/
+/** 断言谓词：片段里没有这些词且以「情况」结尾 → 名词化残句，补「具备」成句（文本简化「非句子→句子」思路，2026-12-25 逐行审读）。
+ *  否定/存现词也算谓词（2026-12-29：「软件运行无异常情况」只剥「情况」，补成「具备运行无异常」意思就反了） */
+const ASSERT_RE = /正确|成功|正常|一致|完整|达到|符合|通过|满足|失败|不能|不会|未出现|已|可以|能够|能|入库|无|未|没|存在|出现|有|不/
 
-/** 逐分句修整：剥「的情况」；以「情况」结尾且没有断言谓词的名词化残句 → 剥「情况」并补「具备」 */
+/** 逐分句修整：剥「的情况」；以「情况」结尾且没有断言谓词的名词化残句 → 剥「情况」并补「具备」；顿号后紧跟的连词去掉 */
 function tidyClauses(text: string): string {
   return text.split(/[，,]/).map(c => {
     let t = c.trim().replace(/的情况$/, '')
@@ -103,21 +202,27 @@ function tidyClauses(text: string): string {
     }
     // 「具备错误提示及阻止」不是句子（名词 + 动词硬并列）→ 「软件给出错误提示并阻止操作」
     return t.replace(/^具备(.{2,10}?提示)及(阻止|拦截|拒绝)$/, '软件给出$1并$2操作')
-  }).filter(t => t !== '').join('，')
+  }).filter(t => t !== '').join('，').replace(/、(?=[并且也还])/g, '')
 }
 
 function affirmative(text: string): string {
   return tidyClauses(text
-    .replace(/是否|能否/g, '')   // 先剥疑问词：后面的「验证…成功」判断要看到结果词（2026-12-25 复查发现顺序错了）
-    .replace(/验证[^，,。；;]*?正确性[。.；;]*/g, '')
+    .replace(/是否(?!定)|能否(?!认)/g, '')   // 先剥疑问词（「能否认」「是否定」是词，不拆）；后面的「验证…成功」判断要看到结果词（2026-12-25 复查发现顺序错了）
+    // 追加在结果后面的「，验证…正确性」是元陈述，整句删掉；作主谓的「验证X的正确性/有效性」→ 「X正确/有效」（2026-12-29：整句删会丢内容或留下悬空的「并」）
+    .replace(/[，,。；;]\s*(?:并|且|以及)?验证[^，,。；;]*?正确性[。.；;]*/g, '')
+    .replace(/[，,。；;]?\s*(?:并|且|以及)验证([^，,。；;]{1,30}?)的(正确|有效|完整|一致|准确|可靠|稳定|安全|合法|合理|可行|可用)性/g, '，$1$2')
+    .replace(/验证([^，,。；;]{1,30}?)的(正确|有效|完整|一致|准确|可靠|稳定|安全|合法|合理|可行|可用)性/g, '$1$2')
+    .replace(/(?:并|且|以及)?验证[^，,。；;]*?正确性[。.；;]*/g, '')
     // 裸「验证」只在两种结构里删：句首的「验证…正确/成功/正常/一致/有效」；「入库/保存/安装…验证成功」这类动宾结构。
-    // 名词性的「身份验证」「比对验证」不动（2026-12-25 复查：旧规则把「通过身份验证并正常进入」误删成「通过身份并正常进入」）
-    .replace(/(^|[，,。；;]\s*)验证(?=[^，,。；;]{0,40}?(?:正确|成功|正常|一致|有效))/g, '$1')
+    // 名词性的「身份验证」「比对验证」不动（2026-12-25 复查：旧规则把「通过身份验证并正常进入」误删成「通过身份并正常进入」）；
+    // 「验证身份后正常进入」里的验证是动作（后面带「后/并/再/时」），也不动（2026-12-29）
+    .replace(/(^|[，,。；;]\s*)(?![^，,。；;]{0,40}?(?:后|然后|随后|之后|再|并|且|时|完成|通过))验证(?=[^，,。；;]{0,40}?(?:正确|成功|正常|一致|有效))/g, '$1')
     .replace(/(?:入库|保存|安装|部署|运行|启动|登录|配置|连接|通信|测试|重启)验证(?=成功|正确|正常|一致|有效)/g, m => m.slice(0, -2))
     // 虚化动词直接删（「进行比对检查」→「比对检查」）
     .replace(/(?:进行|加以|予以|作出)(?=比对|检查|验证|分析|处理|管理|统计|查询|更新|删除|添加|修改|记录|显示|生成|保存|发送|接收|提示|校验|测试|评估|确认|监控|跟踪|控制|优化|调整|配置|部署|安装|运行|执行|计算|判断|识别|转换|解析|导出|导入|上传|下载)/g, '')
-    // 句中的「查看」后面就是结果时，「查看」只是动作外壳（「发送完成后查看指令发控状态更新为已发控」→「发送完成后指令发控状态更新为已发控」）
-    .replace(/查看(?!到|了|过)(?=[^，,。；;]{0,40}(?:正确|成功|正常|一致|有效|完整|达到|符合|满足|失败|不能|不会|未出现|已|显示|更新|置为|建立|弹出|提示|拒绝|阻止|拦截|终止|发送|恢复|清空|加载|保存))/, '')
+    // 句中的「查看」后面就是结果时，「查看」只是动作外壳（「发送完成后查看指令发控状态更新为已发控」→「发送完成后指令发控状态更新为已发控」）。
+    // 只在「查看」是分句动作（句首或并/后/再/先…之后）时剥；「软件支持查看失败原因」里查看是宾语，不剥（2026-12-29）
+    .replace(/(^|[，,。；;并且后时再先然后接着随后])查看(?!到|了|过)(?=[^，,。；;]{0,40}(?:正确|成功|正常|一致|有效|完整|达到|符合|满足|失败|不能|不会|未出现|已|显示|更新|置为|建立|弹出|提示|拒绝|阻止|拦截|终止|发送|恢复|清空|加载|保存))/g, '$1')
     // 原文漏逗号留下的「发送记录发送…」会被读成名词「发送记录」→「发送并记录发送…」
     .replace(/发送记录(?=发送)/, '发送并记录')
     // 原文常见的不通顺写法（2026-12-25 功能行逐行优化）
@@ -126,16 +231,18 @@ function affirmative(text: string): string {
     .replace(/读取(?=显示)/, '读取并')                                       // 通过数据库读取显示在软件中 → 读取并显示在软件中
     .replace(/(通过[^，,。；;]{2,10}?校验)和(?=逻辑|功能|性能|格式|参数|业务)/, '$1与')   // 通过完整性校验和逻辑验证（「校验和」是名词，会读岔）
     .replace(/(^|[，,])((?:日志|操作)?记录)存在(?=[^，,。；;]{2,}记录)/g, (_m, sep: string) => sep + '存在')   // 日志记录存在删除日志记录 → 存在删除日志记录
-    .replace(/(?<![功性])能(给出|正确|成功|正常|完整|有效)/g, '$1'))       // 软件能正确给出错误提示 → 软件正确给出错误提示（断言句）
+    .replace(/(?<![功性不未没无])能(给出|正确|成功|正常|完整|有效)/g, '$1')       // 软件能正确给出错误提示 → 软件正确给出错误提示（断言句）；「不能正常启动」不动
+    .replace(/[？?！!]+$/, '')
     .replace(/[，,]{2,}/g, '，')
     .replace(/^[，,。.；;]+/, '')
     .replace(/[，,。.；;]+$/, '')
+    .replace(/(?:并|且|以及|及|和|与)$/, ''))       // 删掉「验证…正确性」后悬空的连词
 }
 
 /** 列4 写法：lines=逐子项一行（默认）；merged=同骨架合并 + 相近要点聚类后并成一段（2026-12-25 用户需求） */
 export type ProofMode = 'lines' | 'merged'
 
-interface ProofLine { names: string[]; claim: string }
+interface ProofLine { names: string[]; claim: string; own?: string[]; src?: string[] }
 
 /** 两串最长公共子串 */
 function lcs2(a: string, b: string): string {
@@ -166,7 +273,10 @@ function lcsAll(list: string[]): string {
 }
 
 /** 差异片段禁入词：含动词/谓词/否定/结果词的片段说明差异在谓语而不是对象，合并会改意思（2026-12-25 逐行审读发现病句后加严） */
-const VARIANT_BLOCK_RE = /已|未|不|无|并|且|被|把|将|为|是|能|会|可|删除|修改|新增|添加|查询|显示|记录|生成|保存|发送|接收|提示|阻止|拦截|校验|加载|执行|进入|返回|更新|移除|解除|绑定|入库|正确|成功|失败|正常|一致|完整|情况|结果|数量|完成|建立|弹出|给出|查看|检查|确认|停止|等待|点击|输入|选择|打开|关闭|输出/
+const VARIANT_BLOCK_RE = /已|未|不|无|没|非空|并|且|被|把|将|为|是|能|会|可|删除|修改|新增|添加|查询|显示|记录|生成|保存|发送|接收|提示|阻止|拦截|校验|加载|执行|进入|返回|更新|移除|解除|绑定|入库|正确|成功|失败|正常|一致|完整|情况|结果|数量|完成|建立|弹出|给出|查看|检查|确认|停止|等待|点击|输入|选择|打开|关闭|输出/
+/** 「其中」单列的尾巴必须以谓语/连词开头（并支持导出、已发控）；骨架 T 不能停在半句上（并记录、状态为）——2026-12-29 */
+const TAIL_START_RE = /^(?:并|且|也|还|均|都|已|未|不|无|非|支持|具备|具有|可|可以|能|能够|会|为|是|有|状态|正确|成功|正常|失败|完成|通过|显示|提示|记录|保存|入库|生成|导出|及|和|与|或|以|对|在|从|按|将|把|被)/
+const T_DANGLING_RE = /(?:为|是|记录|显示|生成|保存|发送|接收|提示|给出|进入|打开|关闭|更新|删除|新增|修改|添加|执行|运行|启动|停止|完成|通过|支持|具备|具有|包含|包括|提供|返回|输出|导出|导入|入库|加载|清空|恢复|建立|置为|并|且|及|和|与|或|的|地|得|在|对|按|从|将|把|被|以|于)$/
 
 /** 同骨架合并：谓语骨架相同、只换对象的要点并成一条。
  *  骨架 = 全体共有的最长子串 S（≥6 字、各串唯一出现）+ 余下部分的共有子串 T（≥2 字）；
@@ -184,27 +294,39 @@ function mergeSkeleton(lines: ProofLine[]): ProofLine | null {
   const objs = rests.map(r => r.slice(0, r.indexOf(T)))
   const tails = rests.map(r => r.slice(r.indexOf(T) + T.length))
   if (S.length + T.length < 6 || S.length + T.length < Math.min(...claims.map(c => c.length)) * 0.5) return null
+  if (/^[0-9０-９]/.test(T)) return null   // 骨架尾巴以数字开头（A142 / B142）会读成「B142」
   const variants = [...heads, ...objs]
   if (variants.some(v => v !== '' && (v.length > 12 || /[，,。；;、\s]/.test(v) || VARIANT_BLOCK_RE.test(v)))) return null
+  // 差异片段是数字（实测值、中文数字）时不合并：142Mbps 与 149Mbps 会被拼成「142、9Mbps」，一条与两条日志会被拼成「一、两条日志」（2026-12-29）
+  if ([...variants, ...tails].some(v => /[0-9０-９一二三四五六七八九十两]/.test(v))) return null
+  // 已由子项名说明的对象不再重复——只在剥掉后句子还读得通时才省：单字变体（上/下）不省；
+  // 骨架里没有各子项名共有的词（告警/报警）也不省（2026-12-29：省掉会剩「软件正确接收到行指令」这种半个词）
+  const skel = bigrams(S + T)
+  const told = (v: string): boolean => v.length >= 2 && names.length > 0 && names.some(nm => nm.includes(v)) && names.every(nm => [...skel].some(b => nm.includes(b)))
   const pick = (vs: string[]): string => {
     const kept: string[] = []
     for (const v of vs) {
-      if (v === '' || names.some(nm => nm.includes(v))) continue
+      if (v === '' || told(v)) continue
       if (!kept.includes(v)) kept.push(v)
     }
     return kept.join('、')
   }
+  // 两个多字变体只在末字相同（告警 / 报警）时并成「告、报警」是半个词，不合并
+  const picked = [...pick(heads).split('、').filter(x => x !== ''), ...pick(objs).split('、').filter(x => x !== '')]
+  if (picked.some((a, i) => picked.some((b, j) => j > i && a !== b && a.length >= 2 && b.length >= 2 && a.endsWith(b.slice(-1)) && b.endsWith(a.slice(-1))))) return null
   let tail = ''
   const uniq = [...new Set(tails)]
   if (uniq.length === 1) {
     tail = uniq[0]
   } else {
     const nonEmpty = uniq.filter(t => t !== '')
-    const inPlace = nonEmpty.every(t => t.length <= 8) && !/[，,。；;、]$/.test(T) &&
+    // 尾巴是短名词（无谓语/否定词）才原地并列；含「已/未/成功/失败」的并列会读成同一对象同时处于两种状态
+    const inPlace = nonEmpty.every(t => t.length <= 8 && !VARIANT_BLOCK_RE.test(t)) && !/[，,。；;、]$/.test(T) &&
       nonEmpty.every(t => !nonEmpty.some(o => o !== t && o.startsWith(t.slice(0, 2))))
     if (inPlace) {
       tail = nonEmpty.join('、')
-    } else {
+    } else if (names.length > 0 && nonEmpty.every(t => TAIL_START_RE.test(t)) && !T_DANGLING_RE.test(T)) {
+      // 尾巴不同时按子项名单列（「，其中 A 支持导出，B 支持导出和指令详情查看」）；骨架或尾巴停在半句上（并记录 / 日志）合出来是病句，不合并
       const byTail = new Map<string, string[]>()
       lines.forEach((l, i) => {
         const t = tails[i]
@@ -213,9 +335,9 @@ function mergeSkeleton(lines: ProofLine[]): ProofLine | null {
         byTail.get(t)!.push(...l.names)
       })
       tail = '，其中' + [...byTail].map(([t, ns]) => ns.join('、') + t.replace(/^并/, '')).join('，')
-    }
+    } else return null
   }
-  return { names, claim: pick(heads) + S + pick(objs) + T + tail }
+  return { names, claim: pick(heads) + S + pick(objs) + T + tail, src: claims }
 }
 
 /** 字符二元组集合 / Jaccard 相似度（去标点空白后） */
@@ -232,8 +354,10 @@ function jaccard(a: Set<string>, b: Set<string>): number {
   return uni === 0 ? 0 : inter / uni
 }
 
-/** 相近要点聚类：两条要点几乎一样（互为子串或二元组 Jaccard ≥0.85）才并成一条，代表句取组内平均相似度最高的一条 */
-function clusterSimilar(lines: ProofLine[]): ProofLine[] {
+/** 相近要点聚类：两条要点几乎一样（互为子串或二元组 Jaccard ≥0.85）才并成一条，代表句取组内平均相似度最高的一条。
+ *  数字或否定词个数不同（142 与 149、已发控与未发控）不并——并了会丢实测值，或把肯定结果换成否定句（2026-12-29）。
+ *  adjacentOnly = 只并相邻两条（同一子项内的并列分句：「点击新增，提示成功，点击修改，提示成功」里的两条「提示成功」不相邻，不并）。 */
+function clusterSimilar(lines: ProofLine[], adjacentOnly = false): ProofLine[] {
   const n = lines.length
   const grams = lines.map(l => bigrams(l.claim))
   const parent = lines.map((_, i) => i)
@@ -244,8 +368,11 @@ function clusterSimilar(lines: ProofLine[]): ProofLine[] {
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       if (lines[i].claim === '' || lines[j].claim === '') continue
+      if (adjacentOnly && j !== i + 1) continue
       const a = lines[i].claim
       const b = lines[j].claim
+      if (a === b) { parent[find(i)] = find(j); continue }
+      if (numbersOf(a) !== numbersOf(b) || polarityOf(a) !== polarityOf(b)) continue
       if (a.includes(b) || b.includes(a) || jaccard(grams[i], grams[j]) >= 0.85) parent[find(i)] = find(j)
     }
   }
@@ -266,13 +393,14 @@ function clusterSimilar(lines: ProofLine[]): ProofLine[] {
       const score = sum / (idxs.length - 1) + (lines[i].claim.length > lines[rep].claim.length ? 0.01 : 0)
       if (score > best) { best = score; rep = i }
     }
-    out.push({ names: idxs.flatMap(i => lines[i].names), claim: lines[rep].claim })
+    // own = 代表句自己的子项名：补充要点只接代表句的，别把另一条子项的实测值挂到它后面
+    out.push({ names: idxs.flatMap(i => lines[i].names), claim: lines[rep].claim, own: lines[rep].names, src: idxs.map(i => lines[i].claim) })
   }
   return out
 }
 
 /** 合并成段：先同骨架合并（原序贪心），剩下的再做相近要点聚类 */
-function mergeLines(lines: ProofLine[]): ProofLine[] {
+function mergeLines(lines: ProofLine[], adjacentOnly = false): ProofLine[] {
   const used = new Array<boolean>(lines.length).fill(false)
   const step1: ProofLine[] = []
   for (let i = 0; i < lines.length; i++) {
@@ -286,14 +414,22 @@ function mergeLines(lines: ProofLine[]): ProofLine[] {
     }
     if (merged !== null) { used[i] = true; step1.push(merged) } else step1.push(lines[i])
   }
-  return clusterSimilar(step1)
+  return clusterSimilar(step1, adjacentOnly)
 }
 
 /** 一个子项的证明素材：名称 + 三级要点来源（描述 → 记录期望 → 大纲步骤期望） */
-interface ProofSub { name: string; rawName: string; desc: string; expects: string[][] }
+interface ProofSub { name: string; rawName: string; desc: string; expects: string[][]; actuals: string[] }
 
 /** 大纲子项描述原文（没匹配到记录的子项按它写出）：去换行与句末标点 */
 const plainDesc = (t: string): string => stripClaimMarks(t).replace(/\s+/g, ' ').replace(/[。.；;，,]+$/, '').trim()
+
+/** 一行：子项名：要点，补充内容接在后面；取不到要点时写「××测试已执行」（与合并成段一致，2026-12-29） */
+function lineOf(names: string[], claim: string, extra = ''): string {
+  const head = names.join('、').replace(/[：:]/g, '、')
+  if (head === '') return (claim + (extra === '' ? '' : '，' + extra)).replace(/[：:，,；;]+$/, '')
+  if (claim === '' && extra === '') return head + '测试已执行'
+  return (head + '：' + (claim === '' ? extra : claim + (extra === '' ? '' : '，' + extra))).replace(/[：:，,；;]+$/, '')
+}
 
 /** 列4 证明正文（2026-12-25 韩总口径：语义重点=测试项描述的子项描述）：
  *  lines=逐子项一行「子项名：结果要点」；merged=合并成段（见 mergedText）。
@@ -306,6 +442,8 @@ export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: Proof
   const descById = new Map(it.description.entries.map(e => [e.itemId.toUpperCase(), e.summary]))
   const subs: ProofSub[] = []
   const noRec: ProofSub[] = []
+  /** 按大纲顺序排的子项（含没匹配到记录的）：逐子项一行时按这个顺序输出，不因「有无记录」重排 */
+  const entries: Array<{ sub: ProofSub; rec: boolean }> = []
   for (const r of myRows) {
     const rec = f.caseRecs.get(key + '\u0001' + r.caseId)
     const sub: ProofSub = {
@@ -313,46 +451,71 @@ export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: Proof
       name: shortSubName(r.mingcheng) || shortSubName(it.name) || it.name,
       rawName: r.mingcheng,
       desc: descById.get(r.itemId.toUpperCase()) || r.summary || '',
-      expects: [rec?.expects ?? [], r.steps.map(st => st.expect)]
+      expects: [rec?.expects ?? [], r.steps.map(st => st.expect)],
+      // 首轮有不通过步骤的子项：实测结果写的是失败那一轮的数据，不补进「符合需求」的结论（2026-12-29）
+      actuals: rec !== undefined && rec.fail === 0 ? rec.actuals : []
     }
-    if (!passed.has(r.caseId) && !failed.has(r.caseId)) { noRec.push(sub); continue }
-    subs.push(sub)
+    const hasRec = passed.has(r.caseId) || failed.has(r.caseId)
+    entries.push({ sub, rec: hasRec })
+    if (hasRec) subs.push(sub); else noRec.push(sub)
   }
-  // 没匹配到记录的子项：子项名 + 大纲子项描述原文；描述也没有的填「/」（空不留白）；重复行去重
-  const noRecText = [...new Set(noRec.map(s => {
+  // 没匹配到记录的子项：子项名 + 大纲子项描述原文；描述也没有的填「/」（空不留白）；合并成段时重复行去重
+  const noRecDesc = (s: ProofSub): string => {
     const d = plainDesc(s.desc !== '' ? s.desc : it.description.shared ?? '')
-    if (d !== '') return s.name + '：' + d
-    return s.name === '' ? '/' : s.name + '：/'
-  }))]
-  // 接口测试固定口径：说明异常场景下也能正确丢弃或处理（2026-12-25 用户口径；大纲/记录里已有异常子项时不重复）；
-  // 一个子项都没匹配到记录时不加——没有记录支撑的断言不能写进报告
-  const ifaceNote = subs.length > 0 && it.typeName === '接口测试' && !subs.some(s => ABNORMAL_NAME_RE.test(s.rawName))
+    return d !== '' ? d : '/'
+  }
+  const noRecLine = (s: ProofSub): string => s.name === '' ? noRecDesc(s) : s.name + '：' + noRecDesc(s)
+  const noRecText = [...new Set(noRec.map(noRecLine))]
+  // 接口测试固定口径：说明异常场景下也能正确丢弃或处理（2026-12-25 用户口径；大纲里已有异常子项时不重复——
+  // 没匹配到记录的异常子项也算，否则会写进一句没有记录支撑的断言）；一个子项都没匹配到记录时不加
+  const ifaceNote = subs.length > 0 && it.typeName === '接口测试' && !entries.some(e => ABNORMAL_NAME_RE.test(e.sub.rawName))
   if (mode === 'lines') {
-    const groups: ProofLine[] = []
-    const groupOf: number[] = []
-    for (const s of subs) {
-      const claim = mergedClaim(s)
-      const last = groups[groups.length - 1]
-      if (last !== undefined && last.claim === claim) { last.names.push(s.name); groupOf.push(groups.length - 1); continue }
-      groups.push({ names: [s.name], claim })
-      groupOf.push(groups.length - 1)
-    }
-    const lines = groups.map(grp => {
-      const names = grp.names.join('、')
-      return names + (grp.claim === '' || names === '' ? '' : '：' + grp.claim)
-    })
-    const all = ifaceNote ? [...lines, IFACE_NOTE] : lines
-    if (all.join('').length + 10 < THIN_LEN) {
-      const byGroup = new Map<number, string[]>()
-      for (const p of pickExtras(subs, all)) {
-        if (!byGroup.has(groupOf[p.sub])) byGroup.set(groupOf[p.sub], [])
-        byGroup.get(groupOf[p.sub])!.push(p.text)
+    const claims = subs.map(s => mergedClaim(s))
+    const base = subs.map((s, i) => lineOf([s.name], claims[i]))
+    const all = [...base, ...noRecText, ...(ifaceNote ? [IFACE_NOTE] : [])]
+    const cellThin = all.join('').length + ENDING_LEN < THIN_LEN
+    // 整格偏薄或本行偏薄（整行不到 LINE_THIN 字）：从本子项记录补没被覆盖的要点——先期望结果，后实测结果里的实测数据。
+    // 实测数据不同的子项不并成一行（否则「A、B：…，0.8s，1.2s」分不清谁是谁）
+    const rowsOf = subs.map((s, i) => {
+      if (!cellThin && base[i].length >= LINE_THIN) return { claim: claims[i], extra: '' }
+      const got: string[] = []
+      for (const [points, strict] of [[recordPoints(s.expects[0], false), false], [recordPoints(s.actuals, true), true]] as const) {
+        for (const p of points) {
+          if (got.length >= MAX_LINE_EXTRA) break
+          const u = uncovered(p, all, strict)
+          if (u === '' || got.some(g => isDuplicate(u, g))) continue
+          got.push(u)
+        }
       }
-      for (const [g, ex] of byGroup) lines[g] += (groups[g].claim === '' ? '：' : '，') + mergeByPrefix(ex).join('，')
+      // 要点与补充要点同一「主体 + 正确接收到/正确显示…」时并成顿号列举（软件正确接收到指令码、遥测数据）
+      const joined = claims[i] === '' ? null : mergeByPrefix([claims[i], ...got])
+      return joined !== null && joined.length < got.length + 1
+        ? { claim: joined[0], extra: joined.slice(1).join('，') }
+        : { claim: claims[i], extra: mergeByPrefix(got).join('，') }
+    })
+    // 相邻且要点、补充内容都相同的子项并成一行；没匹配到记录的子项按大纲顺序夹在中间
+    const out: Array<{ names: string[]; claim: string; extra: string; norec?: string }> = []
+    let last = -1
+    let ri = 0
+    for (const e of entries) {
+      if (!e.rec) {
+        const d = noRecDesc(e.sub)
+        const prev = last >= 0 ? out[last] : undefined
+        // 相邻且描述相同的无记录子项并成一行（「A、B：描述原文」），不各抄一遍
+        if (prev !== undefined && prev.norec === d) { prev.names.push(e.sub.name); continue }
+        out.push({ names: [e.sub.name], claim: d, extra: '', norec: d }); last = out.length - 1; continue
+      }
+      const cur = { names: [e.sub.name], claim: rowsOf[ri].claim, extra: rowsOf[ri].extra }
+      ri++
+      if (last >= 0 && out[last].norec === undefined && out[last].claim === cur.claim && out[last].extra === cur.extra) out[last].names.push(e.sub.name)
+      else { out.push(cur); last = out.length - 1 }
     }
-    const text = lines.join('\n')
-    const head = text === '' || !ifaceNote ? text : text + '\n' + IFACE_NOTE
-    return noRecText.length === 0 ? head : (head === '' ? '' : head + '\n') + noRecText.join('\n')
+    const lines = out.map(r => {
+      const names = [...new Set(r.names.filter(n => n !== ''))]
+      if (r.norec === undefined) return lineOf(names, r.claim, r.extra)
+      return names.length === 0 ? r.claim : names.join('、') + '：' + r.claim
+    })
+    return lines.join('\n') + (ifaceNote && lines.length > 0 ? '\n' + IFACE_NOTE : '')
   }
   const head = mergedText(subs, ifaceNote)
   return noRecText.length === 0 ? head : (head === '' ? '' : head + '；') + noRecText.join('；')
@@ -362,87 +525,161 @@ export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: Proof
 const RESULT_RE = /正确|成功|正常|一致|有效(?!载荷)|完整|达到|符合|满足|失败|不能|不会|无法|未出现|未发生|已|通过|完成|入库|显示|置为|建立|弹出|提示|拒绝|阻止|拦截|终止|发送|恢复|清空|加载|保存/
 
 /** 纯操作分句（只说做了什么、没说结果）：末尾是检查动作且全句无结果谓词；或主干是「查看/核实/确认/观察 X」且 X 里无结果谓词。
- *  「可以查看…」「…和…查看」这类查看不是主干，不算。 */
+ *  「可以查看…」「…和…查看」这类查看不是主干，不算；「软件支持身份验证」是能力结论不是过程（2026-12-29）。 */
 function isActionOnly(c: string): boolean {
-  if (/(?:可以|能够|能|可)(?:查看|检查|核实|确认|观察)/.test(c)) return false
+  if (/(?:可以|能够|能|可|支持|提供|具备|具有)[^，,。；;]{0,4}?(?:查看|检查|核实|确认|观察|核对|验证|比对)/.test(c)) return false
   if (/(?:比对检查|检查|比对|查看|核实|确认|观察|编制|测试|验证)$/.test(c)) return !RESULT_RE.test(c)
-  const m = [...c.matchAll(/(?<![和及与或、的])(?:查看|核实|确认|观察)|(?:^|[后时再并且先])检查/g)].pop()
+  const m = [...c.matchAll(/(?<![和及与或、的])(?:查看|核实|确认|观察|核对)|(?:^|[后时再并且先])检查/g)].pop()
   return m !== undefined && !RESULT_RE.test(c.slice(m.index + m[0].length))
 }
+
+/** 纯操作分句（只说做了什么、没说结果）：有点击/输入这类操作动词或以「用户/测试人员」开头，且没有结果谓词。
+ *  「软件进入主界面」是结果（主语是被测软件），「进入参数管理界面」是操作。 */
+const OP_VERB_RE = /点击|双击|右键|拖动|选中|勾选|输入|填写|录入|选择|等待|按下|接入|断开|登录|核对|(?<![软件系统])重启|(?<![软件系统])进入[^，,。；;]*界面|(?<![软件系统])打开[^，,。；;]*界面|切换到|返回到/
+function isOperation(c: string): boolean {
+  return !RESULT_RE.test(c) && (OP_VERB_RE.test(c) || /^(?:用户|测试人员|操作人员|操作员|测试者)/.test(c) || /^(?:执行|运行)(?!时间|时长)/.test(c))
+}
+/** 截图说明分句（表38 不含图）：如图/见图/图3… */
+const isFigureRef = (c: string): boolean => /如图|见图|下图|示图|截图|图\s*[0-9０-９一二三四五六七八九十]/.test(c)
+/** 套话：只有结论词、没对象没数据（「与期望结果一致」「测试通过」「查询结果正确」），补进证明只是凑字数 */
+const BOILERPLATE_RE = /^(?:测试|实测)?(?:结果)?(?:与|和|同)(?:期望|预期)(?:结果|值)?(?:一致|相符|相同|符合|吻合|无差异|无偏差)$|^(?:测试|实测)?(?:结果)?(?:符合|满足|达到)(?:要求|预期|期望|设计|标准|规定|指标)$|^(?:测试|实测)?(?:结果)?(?:正确|正常|通过|成功|无误|无异常|未见异常|无问题|合格)$|^.{0,4}?(?:均|都|全部)?(?:正确|成功|正常|通过|无误|无异常|无错误|一致|相符|符合|满足|达到|完成)(?:显示|执行|响应|保存|入库|记录日志|并记录日志|并入库|并保存)?$/
+/** 纯套话：只说「与期望一致 / 符合要求 / 测试通过」，没主语没对象——要点里剔掉 */
+const FILLER_RE = /^(?:测试|实测)?(?:结果)?(?:与|和|同)(?:期望|预期)(?:结果|值)?(?:一致|相符|相同|符合|吻合|无差异|无偏差)$|^(?:测试|实测)?(?:结果)?(?:符合|满足|达到)(?:要求|预期|期望|设计|标准|规定|指标)$|^(?:测试|实测)?(?:结果)?(?:正确|正常|通过|成功|无误|无异常|未见异常|无问题|合格)$/
+/** 「验证…正确性」元陈述：作补充要点时不要（12-25 口径：这类话整句剥） */
+const META_RE = /^验证[^，,。；;]*?(?:正确|有效|完整|一致|准确|可靠|稳定|安全|合法|合理|可行|可用)性$/
 
 /** 合并成段的要点：按 描述 → 记录期望 → 大纲步骤 取第一份「有结果」的内容；全是操作过程时返回空串 */
 function mergedClaim(s: ProofSub): string {
   for (const src of [claimOf(s.desc), claimFromExpects(s.expects[0]), claimFromExpects(s.expects[1])]) {
-    const kept = src.split(/[，,]/).map(c => c.trim()).filter(c => c !== '' && !isActionOnly(c)).join('，')
-    if (kept === '') continue
+    const kept: string[] = []
+    for (const c of src.split(/[，,]/).map(c => c.trim()).filter(c => c !== '' && !isActionOnly(c))) {
+      if (kept.length > 0 && kept[kept.length - 1] === c) continue   // 相邻的重复分句去重（「提示成功，提示成功」）
+      kept.push(c)
+    }
+    if (kept.length === 0) continue
     // 记录期望常以「检查/查看…」开头，后半句才是结果 → 剥掉开头的检查动作
-    return kept.replace(/^(?:查看|检查|确认|观察)(?=.{2,30}(?:正确|成功|正常|一致|有效|完整|达到|符合|满足|失败|不能|不会|未出现|已))/, '')
+    return mergeByPrefix(kept, false).join('，').replace(/^(?:(?:查看|检查|确认|观察)[、，,；;并且后时再先]*){1,2}(?=.{2,30}(?:正确|成功|正常|一致|有效|完整|达到|符合|满足|失败|不能|不会|未出现|已))/, '')
   }
   return ''
 }
 
-/** 偏薄的行补内容（2026-12-25 用户拍板：只补偏薄的行）：证明文字不到 80 字时，从记录期望里取没被覆盖的要点，全行最多 3 条 */
+/** 偏薄的行补内容（2026-12-25 用户拍板：只补偏薄的行）：整格字数（含结论）不到 80 字时补记录里没被覆盖的要点 */
 const THIN_LEN = 80
 const MAX_EXTRA = 3
+/** 单行偏薄阈值（整行字数，含子项名）与每行最多补几条 */
+const LINE_THIN = 30
+const MAX_LINE_EXTRA = 3
+const ENDING_LEN = '经过测试，符合需求'.length
 
-/** 记录期望 → 全部要点（逐条肯定化、筛掉纯操作分句；去重按「去句首软件 + 去句尾标点」互为子串算同一条） */
-function expectPoints(expects: string[]): string[] {
-  const keyOf = (t: string): string => t.replace(/^软件/, '').replace(/[，,。.；;、\s]+$/, '')
+/** 记录期望/实测结果 → 补充要点：逐句拆成分句，筛掉纯操作、套话、截图说明、「验证…正确性」元陈述（实测再筛掉不带数字的）；不足字数的不进 */
+function recordPoints(texts: string[], measured: boolean): string[] {
   const seen: string[] = []
   const out: string[] = []
-  for (const e of expects) {
-    for (const c of e.split(/[。；;\n]/).map(s => stripClaimMarks(s).trim()).filter(s => keyOf(s) !== '')) {
-      const k = keyOf(c)
-      if (seen.some(o => { const ok = keyOf(o); return ok === k || ok.includes(k) || k.includes(ok) })) continue
-      seen.push(c)
-      const t = affirmative(c).split(/[，,]/).map(x => x.trim()).filter(x => x !== '' && !isActionOnly(x)).join('，')
-        .replace(/^(?:查看|检查|确认|观察)(?=.{2,30}(?:正确|成功|正常|一致|有效|完整|达到|符合|满足|失败|不能|不会|未出现|已))/, '')
-      if (t.length >= 6) out.push(t)
+  for (const e of texts) {
+    for (const s of e.split(SENT_SPLIT).map(x => stripClaimMarks(x).trim())) {
+      const cs = s.split(/[，,]/).map(x => x.trim())
+        .filter(x => x !== '' && !isActionOnly(x) && !isOperation(x) && !isFigureRef(x) && !BOILERPLATE_RE.test(x) && !META_RE.test(x) && (!measured || (/[0-9０-９]/.test(x) && !/^[0-9]{4}年[0-9]{1,2}月/.test(x))))
+      if (cs.length === 0) continue
+      const uniq = cs.filter((x, i) => i === 0 || x !== cs[i - 1])   // 相邻的重复分句只留一条
+      const t = affirmative(uniq.join('，')).replace(/[，,]+$/, '')
+      if (t.length < (measured ? 2 : 6)) continue
+      const k = coverKey(t).replace(/^软件/, '')
+      if (seen.some(o => sameText(o, k))) continue
+      seen.push(k)
+      out.push(t)
     }
   }
   return out
 }
 
 const coverKey = (t: string): string => t.replace(/[\s，,。.；;、（）()]/g, '').replace(/^软件/, '')
+/** 数字与否定词个数：两条要点的数字不同（142 与 149）或否定词个数不同（已发控与未发控）就不是同一条（2026-12-29：上下行两条实测值曾被当成同一条） */
+const numbersOf = (t: string): string => (t.match(/[0-9０-９]+(?:[.．][0-9０-９]+)?/g) ?? []).join(',')
+const polarityOf = (t: string): number => (t.match(/不|未(?!出现|发生)|没|无(?!异常|错误|误)|非|失败/g) ?? []).length
 /** 两条要点是否重复：去标点后互含；或二元组相似度 ≥0.5 且不是「同一主体 + 不同对象」的并列事实 */
 function isDuplicate(a: string, b: string): boolean {
   const k = coverKey(a)
   const pk = coverKey(b)
-  if (k.includes(pk) || pk.includes(k)) return true
+  const same = polarityOf(a) === polarityOf(b) && numbersOf(a) === numbersOf(b)
+  // 互含也要数字、否定词个数相同：「软件未通过测试」去掉句首「软件」后含「通过测试」，但不是同一条
+  if (same && (k.includes(pk) || pk.includes(k))) return true
+  if (!same) return false
   if (jaccard(bigrams(a.replace(/^软件/, '')), bigrams(b.replace(/^软件/, ''))) < 0.5) return false
   let cp = 0
   while (cp < k.length && cp < pk.length && k[cp] === pk[cp]) cp++
   return cp < 6 || k.slice(cp).includes(pk.slice(cp)) || pk.slice(cp).includes(k.slice(cp))
 }
 
-/** 记录期望要点是否已被现有证明覆盖：去标点后互含（去掉「均/都/全部」这类总括词后也算）、与某条要点重复，
- *  或与某条要点同一「主体 + 谓语」开头（≥8 字，泛称已包含具体对象） */
-function isCovered(extra: string, pieces: string[]): boolean {
-  const k = coverKey(extra)
-  const all = coverKey(pieces.join(''))
-  if (all.includes(k)) return true
-  const k2 = k.replace(/均|都|全部|所有|各|每/g, '')
-  if (k2 !== k && all.includes(k2)) return true
-  for (const p of pieces) {
-    for (const c of p.split(/[，,]/)) {
-      const pk = coverKey(c)
-      if (pk.length < 4) continue
-      let cp = 0
-      while (cp < k.length && cp < pk.length && k[cp] === pk[cp]) cp++
-      if (cp >= 8 || isDuplicate(extra, c)) return true
-    }
+/** 分句 c 是否已被现有证明的某个分句覆盖：同一「主体 + 谓语」开头 ≥8 字；首尾相同、中间只差 ≤6 字（「软件正确丢弃[非法指令帧]并记录日志」）；或与它重复 */
+function clauseCovered(c: string, clauses: string[]): boolean {
+  const k = coverKey(c)
+  for (const p of clauses) {
+    const pk = coverKey(p)
+    if (pk.length < 4) continue
+    let cp = 0
+    while (cp < k.length && cp < pk.length && k[cp] === pk[cp]) cp++
+    if (cp >= 8) return true
+    let cs = 0
+    while (cs < k.length - cp && cs < pk.length - cp && k[k.length - 1 - cs] === pk[pk.length - 1 - cs]) cs++
+    if (cp + cs >= 8 && k.length - cp - cs <= 6 && pk.length - cp - cs <= 6) return true
+    if (isDuplicate(c, p)) return true
   }
   return false
 }
 
-/** 按子项顺序取没被现有证明覆盖的记录期望要点，全行最多 MAX_EXTRA 条（absorbed = 已并进操作枚举/异常归并的要点） */
+/** 从原文里划掉与 pk（去标点后的分句）对应的一段，返回它后面剩下的部分（去掉开头的标点与连词）；对不上或太短返回空串 */
+function tailAfter(raw: string, pk: string): string {
+  const skip = /[\s，,。.；;、（）()]/
+  for (let s = 0; s < raw.length; s++) {
+    if (raw[s] !== pk[0]) continue
+    let i = s
+    let j = 0
+    while (i < raw.length && j < pk.length) {
+      if (skip.test(raw[i])) { i++; continue }
+      if (raw[i] !== pk[j]) break
+      i++; j++
+    }
+    if (j < pk.length) continue
+    const rest = raw.slice(i).replace(/^[，,、\s]*(?:并且|同时|而且|并|且|也|还|又|及|和|与|以及)?/, '').replace(/[，,、\s]+$/, '')
+    if (rest.length >= 4) return rest
+  }
+  return ''
+}
+
+/** 一条记录要点里还没被现有证明覆盖的部分：已覆盖的分句剥掉；整条是某分句的扩写（「查询结果正确并支持导出」对「查询结果正确」）时只留扩写的尾巴；没有则空串。
+ *  strict = 实测数据：只有整句照抄过才算覆盖（指标与实测值不是一回事，「上下行并发最大传输速率不小于50Mbps」盖不住「…为291Mbps」） */
+function uncovered(extra: string, pieces: string[], strict: boolean): string {
+  const k = coverKey(extra)
+  const all = coverKey(pieces.join(''))
+  if (all.includes(k)) return ''
+  const k2 = k.replace(/均|都|全部|所有|各|每/g, '')
+  if (k2 !== k && all.includes(k2)) return ''
+  if (strict) return extra
+  const clauses = pieces.flatMap(p => p.split(/[，,：:]/))
+  const parts = extra.split(/[，,]/)
+  const kept = parts.filter(c => !clauseCovered(c, clauses))
+  if (kept.length === parts.length) return extra
+  if (kept.length > 0) return kept.join('，')
+  for (const p of clauses) {
+    const pk = coverKey(p)
+    if (pk.length < 4 || !k.includes(pk) || k.length - pk.length < 4) continue
+    const rest = tailAfter(extra, pk)
+    if (rest !== '' && NO_VERB_RE.test(rest) && !clauseCovered(rest, clauses)) return rest
+  }
+  return ''
+}
+
+/** 按子项顺序取没被现有证明覆盖的记录要点（先期望、后实测数据），全行最多 MAX_EXTRA 条（absorbed = 已并进操作枚举/异常归并的要点） */
 function pickExtras(subs: ProofSub[], pieces: string[], absorbed: string[] = []): Array<{ sub: number; text: string }> {
   const out: Array<{ sub: number; text: string }> = []
   for (let i = 0; i < subs.length && out.length < MAX_EXTRA; i++) {
-    for (const e of expectPoints(subs[i].expects[0])) {
-      if (out.length >= MAX_EXTRA) break
-      if (isCovered(e, pieces) || absorbed.some(a => isCovered(e, [a])) || out.some(p => isDuplicate(e, p.text))) continue
-      out.push({ sub: i, text: e })
+    for (const [points, strict] of [[recordPoints(subs[i].expects[0], false), false], [recordPoints(subs[i].actuals, true), true]] as const) {
+      for (const e of points) {
+        if (out.length >= MAX_EXTRA) break
+        const u = uncovered(e, pieces, strict)
+        if (u === '' || absorbed.some(a => uncovered(u, [a], strict) === '') || out.some(o => isDuplicate(u, o.text))) continue
+        out.push({ sub: i, text: u })
+      }
     }
   }
   return out
@@ -451,7 +688,7 @@ function pickExtras(subs: ProofSub[], pieces: string[], absorbed: string[] = [])
 /** 共有前缀合并：同一「主体 + 正确接收到/正确显示/成功导出/正确生成」后面跟不同的短对象（名词，无标点无连词）时，
  *  对象并成顿号列举（被测软件正确接收到 A、B、C）；对象共有的前缀只留第一项，剥完不足 4 字的还原；对象互相包含的不合并 */
 const PREFIX_MERGE_RE = /^(.*(?:正确接收到|正确显示|成功导出|正确生成))([^，,。；;、并|且|或|及|和|与]{2,16})$/
-function mergeByPrefix(lines: string[]): string[] {
+function mergeByPrefix(lines: string[], dedupe = true): string[] {
   const groups = new Map<string, string[]>()
   for (const l of lines) {
     const m = PREFIX_MERGE_RE.exec(l)
@@ -464,7 +701,8 @@ function mergeByPrefix(lines: string[]): string[] {
     if (objs.length < 2) continue
     let pre = ''
     const minLen = Math.min(...objs.map(o => o.length))
-    for (let len = 2; len < minLen; len++) if (objs.every(o => o.startsWith(objs[0].slice(0, len)))) pre = objs[0].slice(0, len)
+    // 对象里带数字（实测值）时不剥公共前缀：142Mbps 与 149Mbps 会剥成「142Mbps、9Mbps」（2026-12-29）
+    if (!objs.some(o => /[0-9０-９]/.test(o))) for (let len = 2; len < minLen; len++) if (objs.every(o => o.startsWith(objs[0].slice(0, len)))) pre = objs[0].slice(0, len)
     const out = objs.map((o, i) => (i === 0 || pre === '' || !o.startsWith(pre) || o.length - pre.length < 4) ? o : o.slice(pre.length))
     if (out.some((o, i) => out.some((u, j) => j !== i && (u.includes(o) || o.includes(u))))) continue
     const text = prefix + out.join('、')
@@ -473,7 +711,7 @@ function mergeByPrefix(lines: string[]): string[] {
   const res: string[] = []
   for (const l of lines) {
     const t = merged.get(l) ?? l
-    if (!res.includes(t)) res.push(t)
+    if (!dedupe || !res.includes(t)) res.push(t)
   }
   return res
 }
@@ -481,8 +719,10 @@ function mergeByPrefix(lines: string[]): string[] {
 /** 通用结论型要点：整句只是「对象 + 正确/成功/正常（+ 记录日志/入库…）」，操作本身要靠子项名说明 */
 const GENERIC_RE = /^(.{0,10}?)(?:正确|成功|正常)?(并记录日志|入库并记录日志|记录日志|并入库|入库|并保存|保存)$/
 const GENERIC_END_RE = /^(.{0,10}?)(?:正确|成功|正常)(?:显示)?$/
-const GENERIC3_RE = /^(成功|正确|正常)(.{0,10})$/
-const GENERIC_BAD_RE = /[，,、。；;未不无非]|失败|错误|异常|正确|成功|正常/
+/** 只留「正确/成功/正常 + 轻动词」的光杆结论；「正确拒绝保存」「正确生成相应的指令码」有具体动作，不算通用结论（2026-12-29） */
+const GENERIC3_RE = /^(成功|正确|正常)(?:显示|执行|完成|响应|保存|入库|记录)?$/
+/** 否定/拦截词进黑名单：「软件拒绝保存」不是「保存成功」，并成「均正确保存」意思就反了（2026-12-29） */
+const GENERIC_BAD_RE = /[，,、。；;未不无非]|失败|错误|异常|正确|成功|正常|拒绝|阻止|拦截|终止|禁止|丢弃|取消/
 
 function genericTail(claim: string): string | null {
   if (/[，,]/.test(claim)) return null
@@ -497,30 +737,38 @@ function genericTail(claim: string): string | null {
 
 /** 子项名枚举：取「-」后的具体操作；多数共有的前缀只留在第一项（参数新增、修改、删除），
  *  剥完与别的项重名或互含的还原（指令删除、模板删除不能并成「删除、模板删除」）。去重后不足两项返回 null（「均」要有并列项） */
-function enumNames(names: string[]): string | null {
-  const list = names.map(n => { const i = n.lastIndexOf('-'); return (i >= 0 ? n.slice(i + 1) : n).replace(/模版/g, '模板') })
+function enumNames(names: string[]): string[] | null {
+  const list = names.map(n => {
+    const i = n.lastIndexOf('-')
+    const tail = i >= 0 ? n.slice(i + 1) : n
+    // 「-正常功能」「-异常」不是操作名，用整名
+    return (/^(?:正常|异常)(?:功能)?$/.test(tail) ? n : tail).replace(/模版/g, '模板')
+  })
+  if (list.some(n => n === '')) return null
   const count = new Map<string, number>()
-  for (const n of list) for (let len = 2; len < n.length; len++) { const p = n.slice(0, len); count.set(p, (count.get(p) ?? 0) + 1) }
+  // 前缀按「含整个名字」计：否则「日志查询 + 日志查询导出」只认到「日志查」，剥出「询导出」（2026-12-29）
+  for (const n of list) for (let len = 2; len <= n.length; len++) { const p = n.slice(0, len); count.set(p, (count.get(p) ?? 0) + 1) }
   let prefix = ''
   for (const [p, c] of count) if (c >= 2 && c * 3 >= list.length * 2 && p.length > prefix.length) prefix = p
   const out = list.map((n, i) => (i === 0 || prefix === '' || !n.startsWith(prefix)) ? n : n.slice(prefix.length))
   for (let i = 1; i < out.length; i++) {
-    if (out[i] !== list[i] && out.some((u, j) => j !== i && (u.includes(out[i]) || out[i].includes(u)))) out[i] = list[i]
+    // 剥完只剩一个字或以数字开头（通道1 / 通道2）、与别的项重名或互含的还原
+    if (out[i] !== list[i] && (out[i].length < 2 || /^[0-9０-９]/.test(out[i]) || out.some((u, j) => j !== i && (u.includes(out[i]) || out[i].includes(u))))) out[i] = list[i]
   }
-  const uniq = [...new Set(out)]
-  return uniq.length >= 2 ? uniq.join('、') : null
+  return new Set(out).size >= 2 ? out : null
 }
 
 /** 同一子项内的并列分句先做同骨架合并（软件提示输入非法并拒绝保存，软件提示输入超长并拒绝保存 → 软件提示输入非法、超长并拒绝保存） */
 function mergeClauses(claim: string): string {
   const parts = claim.split('，')
   if (parts.length < 2) return claim
-  return mergeLines(parts.map(c => ({ names: [], claim: c }))).map(m => m.claim).join('，')
+  return mergeLines(parts.map(c => ({ names: [], claim: c })), true).map(m => m.claim).join('，')
 }
 
 /** 异常场景类：子项名带「异常/边界」，且要点是「操作未生效/被拒绝」的单句 */
 const ABNORMAL_NAME_RE = /异常|边界/
-const BLOCK_RE = /拒绝|阻止|拦截|终止|不入库|未入库|未保存|未创建|未删除|未修改|未新增|未添加|失败|不能|无法|停止/
+/** 被拦截/未生效类结果。「无法」「停止」不算拦截（「软件无法连接服务器」「软件停止发送并恢复正常」写成「被正确拦截」是改意思，2026-12-29） */
+const BLOCK_RE = /拒绝|阻止|拦截|终止|不入库|未入库|未保存|未创建|未删除|未修改|未新增|未添加|失败|不能/
 const NO_RESULT_RE = /未查询到|查询不到|无查询结果/
 const ABNORMAL_CUE_RE = /提示|拒绝|阻止|拦截|终止|不入库|未入库|未保存|未创建|未删除|未修改|未新增|未添加|失败|不能|无法|停止|未查询到|查询不到/
 const NEGATIVE_RE = /失败|未(?!出现|发生)|不能|无法/
@@ -536,14 +784,29 @@ const IFACE_NOTE = '异常场景下也能正确丢弃或处理'
 function mergedText(subs: ProofSub[], ifaceNote = false): string {
   const items = subs.map(s => ({ ...s, claim: mergedClaim(s), abnormal: ABNORMAL_NAME_RE.test(s.rawName) }))
   const generic = items.filter(x => !x.abnormal && genericTail(x.claim) !== null)
-  const abnSum = items.filter(x => x.abnormal && !/[，,]/.test(x.claim) && x.claim.length <= 24 && (BLOCK_RE.test(x.claim) || NO_RESULT_RE.test(x.claim)))
+  // 异常要点可归并：整句有「被拒绝/未生效」类结果，且每个分句都是这类结果或错误提示（带逗号、超过 24 字的也算；
+  // 「软件停止发送数据并恢复正常」这种含恢复行为的不是）
+  const ABNORMAL_CLAUSE_RE = new RegExp(BLOCK_RE.source + '|' + NO_RESULT_RE.source + '|提示|错误|非法|无效|超长|越界|为空|不合法|不存在|异常')
+  const abnSum = items.filter(x => x.abnormal && (BLOCK_RE.test(x.claim) || NO_RESULT_RE.test(x.claim)) && x.claim.split(/[，,]/).every(c => ABNORMAL_CLAUSE_RE.test(c)))
   let enumText: string | null = null
   if (generic.length >= 2) {
-    const tails = new Set(generic.map(g => genericTail(g.claim) ?? ''))
-    const tail = tails.size === 1 && !tails.has('') ? [...tails][0] : ''
     const verdict = generic.every(g => g.claim.includes('成功')) ? '均成功' : '均正确'
-    const names = enumNames(generic.map(g => g.name))
-    enumText = names === null ? null : names + verdict + tail
+    const short = enumNames(generic.map(g => g.name))
+    if (short !== null) {
+      // 尾巴（并记录日志/并入库…）都相同就直接接在后面；不同则按子项名单列，不丢掉（2026-12-29）
+      const byTail = new Map<string, string[]>()
+      generic.forEach((g, i) => {
+        const t = genericTail(g.claim) ?? ''
+        if (t === '') return
+        if (!byTail.has(t)) byTail.set(t, [])
+        if (!byTail.get(t)!.includes(short[i])) byTail.get(t)!.push(short[i])
+      })
+      const tails = [...byTail]
+      const tail = tails.length === 0 ? '' : tails.length === 1 && byTail.get(tails[0][0])!.length === new Set(generic.map(g => g.name)).size
+        ? tails[0][0]
+        : '，其中' + tails.map(([t, ns]) => ns.join('、') + t).join('，')
+      enumText = [...new Set(short)].join('、') + verdict + tail
+    }
   }
   const listed = enumText !== null
   let enumPos = -1
@@ -583,17 +846,17 @@ function mergedText(subs: ProofSub[], ifaceNote = false): string {
     }
     return text
   }
-  const assemble = (looseNormal: string[], abnExtra: Map<number, string[]>, byName: Map<string, string>): string[] => {
+  const assemble = (looseNormal: string[], abnExtra: Map<number, string[]>, byName: Map<string, string[]>): string[] => {
     const out: string[] = []
     const push = (text: string): void => {
       if (!out.some(x => x.replace(/^软件/, '') === text.replace(/^软件/, ''))) out.push(text)
     }
     // 补充要点接在各自子项的要点后面（合并成一条的子项接在合并后的要点后面）
     const withExtra = (grp: ProofLine): string => {
-      const ex = grp.names.map(n => byName.get(n)).filter((t): t is string => t !== undefined).join('，')
+      // 聚类归并的句子只接代表句自己的补充要点；同名的子项各取各的，重复的只留一份
+      const ex = [...new Set((grp.own ?? grp.names).flatMap(n => byName.get(n) ?? []))].join('，')
       return textOf(grp).replace(/[，,。.；;、]+$/, '') + (ex === '' ? '' : '，' + ex)
     }
-    const cut = listed ? enumPos : rest.length
     for (const grp of mergeLines(rest.slice(0, cut))) push(withExtra(grp))
     if (enumText !== null) push(enumText)
     for (const grp of mergeLines(rest.slice(cut))) push(withExtra(grp))
@@ -608,22 +871,25 @@ function mergedText(subs: ProofSub[], ifaceNote = false): string {
     }
     return out
   }
+  const cut = listed ? enumPos : rest.length
+  // 被同骨架合并/聚类吸收的原句：补内容时不要再把原句补回来（合并句「…日志、告警信息，其中告警查询未保存」已经说了）
+  const mergedSrc = [...mergeLines(rest.slice(0, cut)), ...mergeLines(rest.slice(cut))].flatMap(g => g.src ?? []).map(claim => ({ claim }))
   let pieces = assemble([], new Map(), new Map())
   // 偏薄的行补内容：整格字数（含结论）不到 80 字时，从记录期望里取没被覆盖的要点，全行最多 3 条；
   // 接在各自子项的要点后面（已并进操作枚举或已归并成一句的异常子项不补）
   if (joinPieces(pieces).length + 10 < THIN_LEN) {
-    const absorbed = [...(listed ? generic : []), ...(abnMerged ? abnSum : [])].map(x => x.claim)
+    const absorbed = [...(listed ? generic : []), ...(abnMerged ? abnSum : []), ...mergedSrc].map(x => x.claim)
     const bySub = new Map<number, string[]>()
     for (const p of pickExtras(subs, pieces, absorbed)) {
       if (!bySub.has(p.sub)) bySub.set(p.sub, [])
       bySub.get(p.sub)!.push(p.text)
     }
-    const byName = new Map<string, string>()
+    const byName = new Map<string, string[]>()
     const looseNormal: string[] = []
     const abnExtra = new Map<number, string[]>()
     for (const [sub, list] of bySub) {
       const text = mergeByPrefix(list).join('，')
-      if (restSub.includes(sub)) byName.set(subs[sub].name, text)
+      if (restSub.includes(sub)) byName.set(subs[sub].name, [...(byName.get(subs[sub].name) ?? []), text])
       else if (abnOtherSubs.includes(sub)) abnExtra.set(sub, [text])
       else if (!items[sub].abnormal) looseNormal.push(text)
     }

@@ -56,9 +56,24 @@ describe('表38 列4 结论不留编号', () => {
     expect(conclusionOf(['a）新增 b）修改 均成功'])).toBe('用例乙：新增、修改均成功' + END)
   })
 
-  test('括号编号连排只去括号；版本号与正常句子不动', () => {
-    expect(stripClaimMarks('（1）、（2）均正确显示')).toBe('1、2均正确显示')
-    expect(stripClaimMarks('软件支持 A.1 格式，3.5 秒内响应')).toBe('软件支持 A.1 格式，3.5 秒内响应')
+  test('同一格里连写的步骤编号全部剥掉；夹在文字中间带冒号的换成逗号断开', () => {
+    expect(conclusionOf(['步骤一：点击新增，提示成功步骤二：点击修改，提示成功步骤三：点击删除，提示成功']))
+      .toBe('用例乙：点击新增，提示成功，点击修改，提示成功，点击删除，提示成功' + END)
+  })
+
+  test('中英文冒号、逗号跟在编号后都剥干净；「步骤一般」「第一步骤」这类正常词不碰', () => {
+    expect(stripClaimMarks('步骤三: 软件正确显示')).toBe('软件正确显示')
+    expect(stripClaimMarks('步骤二，软件正确显示')).toBe('软件正确显示')
+    expect(stripClaimMarks('（步骤三：软件正确显示）')).toBe('（软件正确显示）')
+    expect(stripClaimMarks('步骤：软件正确显示')).toBe('软件正确显示')
+    expect(stripClaimMarks('步骤一般流程正确')).toBe('步骤一般流程正确')
+    expect(stripClaimMarks('第一步骤完成后软件正确显示')).toBe('第一步骤完成后软件正确显示')
+  })
+
+  test('括号数字编号连排整段删掉、字母编号保留作并列项；版本号不剥（数字字母旁的空格去掉）', () => {
+    expect(stripClaimMarks('（1）、（2）均正确显示')).toBe('均正确显示')
+    expect(stripClaimMarks('（A）、（B）两种模式均支持')).toBe('A、B两种模式均支持')
+    expect(stripClaimMarks('软件支持 A.1 格式，3.5 秒内响应')).toBe('软件支持A.1格式，3.5秒内响应')
     expect(stripClaimMarks('步骤一完成后软件正确显示')).toBe('步骤一完成后软件正确显示')
   })
 })

@@ -195,6 +195,41 @@ export function recordGenerated(hash: string): void {
   saveProjectFile(id, f)
 }
 
+/** 报告人工编辑（V2 预览页）：一组输入（大纲 + 首轮记录）一份，行键 → 列3 / 列4 覆盖文本 */
+export interface ReportRowEdit {
+  c3?: string
+  c4?: string
+}
+
+export interface ReportEdits {
+  version: 1
+  /** 编辑组键（大纲项目 id + 首轮记录项目 id）→ 行键 → 覆盖文本 */
+  sets: Record<string, Record<string, ReportRowEdit>>
+}
+
+function reportEditsFile(id: string): string {
+  return join(projectDir(id), '报告编辑.json')
+}
+
+/** 读报告人工编辑；不存在 / 损坏 / 版本不符按无编辑处理 */
+export function loadReportEdits(outlineId: string): ReportEdits {
+  try {
+    const f = JSON.parse(readFileSync(reportEditsFile(outlineId), 'utf8')) as ReportEdits
+    if (f && f.version === 1 && f.sets !== null && typeof f.sets === 'object') return f
+  } catch {
+    // 同 loadProject：损坏/不存在按无编辑处理（06）
+  }
+  return { version: 1, sets: {} }
+}
+
+/** 写报告人工编辑（先写临时文件再改名，同 项目.json） */
+export function saveReportEdits(outlineId: string, edits: ReportEdits): void {
+  mkdirSync(projectDir(outlineId), { recursive: true })
+  const tmp = reportEditsFile(outlineId) + '.tmp'
+  writeFileSync(tmp, JSON.stringify(edits), 'utf8')
+  renameSync(tmp, reportEditsFile(outlineId))
+}
+
 /** 启动时执行一次：旧 数据/编辑记录/*.json 迁入项目（无源副本），导入成功后删除旧文件 */
 export function migrateLegacyEdits(): void {
   const legacyDir = join(dataRoot(), '编辑记录')

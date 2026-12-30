@@ -13,7 +13,7 @@ import { apiParse, parseAndRestore, saveEdits } from './api/parse.ts'
 import { apiGenerate } from './api/generate.ts'
 import { apiTraceParse, apiTraceOpen, apiTraceGenerate } from './api/trace.ts'
 import { apiRegressParse, apiRegressGenerate } from './api/regress.ts'
-import { apiReportGenerate } from './api/report.ts'
+import { apiReportGenerate, apiReportPrecheck, apiReportEdits, apiReportExport } from './api/report.ts'
 import { apiToolsConvert, apiToolsCells, apiToolsCheckup, apiToolsCleanup, apiToolsStats } from './api/tools.ts'
 
 export async function handleApi(req: Request, url: URL): Promise<Response> {
@@ -60,6 +60,15 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
     // 工具四：报告统计与需求符合性（14）
     if (url.pathname === '/api/report/generate' && req.method === 'POST') {
       return await apiReportGenerate(req)
+    }
+    if (url.pathname === '/api/report/precheck' && req.method === 'POST') {
+      return await apiReportPrecheck(req)
+    }
+    if (url.pathname === '/api/report/edits' && req.method === 'POST') {
+      return await apiReportEdits(req)
+    }
+    if (url.pathname === '/api/report/export' && req.method === 'POST') {
+      return await apiReportExport(req)
     }
     // 小工具集合（工具五，15-小工具集合）：说明↔记录转换 + 单元格填充/清空/提取
     if (url.pathname === '/api/tools/spec2rec' && req.method === 'POST') {

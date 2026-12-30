@@ -137,8 +137,8 @@ function trackGlow(e: MouseEvent): void {
 
    布局（2026-12-17 主次分区）：主流程工具用大卡，小工具用小卡网格，
    入口条退役——写死文字会被截断、工具多了只能堆第二条 bar。
-   两块都用 auto-fill 栅格：卡片最小宽固定，列数随宽度自适应，
-   末行不足时卡片左对齐不拉伸（不预留空卡位）。 */
+   两块都用栅格：主流程四卡固定 4 / 2×2 / 单列三档，小工具用 auto-fill
+   （七张卡末行不足时左对齐不拉伸，不预留空卡位）。 */
 .wrap {
   position: relative;
   min-height: calc(100vh - 64px);
@@ -152,8 +152,9 @@ function trackGlow(e: MouseEvent): void {
   background-image: radial-gradient(rgba(110, 153, 195, 0.12) 0.6px, transparent 0.8px);
 }
 
-/* ---- 标题区：左对齐工作台式（去居中营销式 hero） ---- */
-.head { max-width: 1240px; margin: 64px auto 0; text-align: left; }
+/* ---- 标题区：左对齐工作台式（去居中营销式 hero）----
+   width:100% 必写：.wrap 是纵向 flex 容器，子项只给 margin:auto 会被收缩成内容宽并居中 */
+.head { width: 100%; max-width: 1240px; margin: 64px auto 0; text-align: left; }
 .kicker {
   display: inline-flex; align-items: center; gap: 8px; margin-bottom: 14px;
   color: var(--cn-accent); font-family: var(--cn-font-mono);
@@ -205,8 +206,11 @@ function trackGlow(e: MouseEvent): void {
 /* ---- 主流程工具卡片 ---- */
 .grid {
   display: grid; gap: 18px;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  /* 四卡只走 4 / 2×2 / 单列三种形态：auto-fill 在中等宽度会排成 3+1（第四张孤零零掉到第二行） */
+  grid-template-columns: repeat(4, 1fr);
 }
+@media (max-width: 1180px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
 
 .card {
   --mx: 70%; --my: 10%;

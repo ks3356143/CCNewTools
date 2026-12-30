@@ -12,6 +12,7 @@ import TraceScreen2 from './screens/TraceScreen2.vue'
 import RegressScreen1 from './screens/RegressScreen1.vue'
 import RegressScreen2 from './screens/RegressScreen2.vue'
 import ReportScreen1 from './screens/ReportScreen1.vue'
+import ReportScreen2 from './screens/ReportScreen2.vue'
 import ToolsScreen from './screens/ToolsScreen.vue'
 import GenProgress from './components/GenProgress.vue'
 import { Toaster, toast as ding } from '@yusufceng1z/ding-vue'
@@ -26,14 +27,14 @@ const STEPS = {
   convert: ['选择大纲', '核对与编辑', '生成文档'],
   trace: ['选大纲', '生成文档'],
   regress: ['选大纲与记录', '生成文档'],
-  report: ['选输入并生成']
+  report: ['选输入并生成', '表38 预览与编辑']
 } as const
 // 使用说明对话框（08 交付物：内置界面，顶栏 ? 打开）
 const about = ref(false)
 
 /** 当前工具的步骤名与当前步（顶栏居中 stepper；首页态无 stepper） */
 const curSteps = computed(() => (store.view === 'trace' ? STEPS.trace : store.view === 'regress' ? STEPS.regress : store.view === 'report' ? STEPS.report : STEPS.convert))
-const curStep = computed(() => (store.view === 'trace' ? store.traceScreen : store.view === 'regress' ? store.regressScreen : store.view === 'report' ? 1 : store.screen))
+const curStep = computed(() => (store.view === 'trace' ? store.traceScreen : store.view === 'regress' ? store.regressScreen : store.view === 'report' ? store.reportScreen : store.screen))
 
 onMounted(async () => {
   try {
@@ -68,8 +69,15 @@ function toggleTheme(): void {
 
 /** stepper 点击守卫（工具一守卫原样保留；工具二/工具三同构） */
 function stepClick(n: number): void {
-  // 工具四单屏无步进，点到不切
-  if (store.view === 'report') return
+  // 工具四：第 1 页选输入并生成，第 2 页表38 预览与人工编辑（没生成过不让进）
+  if (store.view === 'report') {
+    if (n === 2 && store.reportResult === null) {
+      showToast('请先生成报告')
+      return
+    }
+    store.reportScreen = n as 1 | 2
+    return
+  }
   if (store.view === 'trace') {
     if (n === 1) {
       store.traceScreen = 1
@@ -171,7 +179,11 @@ function stepClick(n: number): void {
         <Screen3 v-else-if="store.view === 'convert'" />
         <RegressScreen1 v-else-if="store.view === 'regress' && store.regressScreen === 1" />
         <RegressScreen2 v-else-if="store.view === 'regress'" />
-        <ReportScreen1 v-else-if="store.view === 'report'" />
+        <!-- 工具四两页：第 1 页常驻（v-show），切到第 2 页再回来输入与已上传文件都还在 -->
+        <div v-else-if="store.view === 'report'">
+          <ReportScreen1 v-show="store.reportScreen === 1" />
+          <ReportScreen2 v-if="store.reportScreen === 2" />
+        </div>
         <ToolsScreen v-else-if="store.view === 'tools'" />
         <TraceScreen1 v-else-if="store.traceScreen === 1" />
         <TraceScreen2 v-else />

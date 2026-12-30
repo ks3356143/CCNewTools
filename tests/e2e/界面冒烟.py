@@ -135,8 +135,9 @@ def 回首页(page):
 
 
 def 选文件(page, 路径):
+    # 2026-12-29 上传区统一后是 UploadZone（.uz-zone）：选完进入完成态，标题变「已选择文件」
     page.locator('input[type=file]').first.set_input_files(str(路径))
-    等待(page, "document.querySelector('.drop-copy h3').textContent.trim() === '已选择文件'")
+    等待(page, "document.querySelector('.uz-zone .uz-title')?.textContent.trim() === '已选择文件'")
 
 
 def 切tab(page, 名称, 主按钮):
@@ -230,15 +231,15 @@ def 场景2_小工具集合(page, R, 夹具):
     切tab(page, '记录交付体检', '开始体检')
     选文件(page, 夹具)
     R.断言(场景, '选文件后显示文件名', 夹具.name,
-          page.locator('.drop-copy p').first.inner_text().strip())
-    R.断言(场景, '选文件后图标转已选态', 1, page.locator('.upload-icon.ok').count())
+          page.locator('.uz-hint b').first.inner_text().strip())
+    R.断言(场景, '选文件后图标转已选态', 1, page.locator('.uz-icon.ok').count())
     切tab(page, '提取右侧内容', '提取')
     R.断言(场景, '换 tab 后回到未选态', '拖入文件，或点击选择',
-          page.locator('.drop-copy h3').first.inner_text().strip())
-    R.断言(场景, '换 tab 后已选图标消失', 0, page.locator('.upload-icon.ok').count())
+          page.locator('.uz-zone .uz-title').first.inner_text().strip())
+    R.断言(场景, '换 tab 后已选图标消失', 0, page.locator('.uz-icon.ok').count())
     R.断言(场景, '换 tab 后文件名已清空', f'不含「{夹具.name}」',
-          page.locator('.drop-copy p').first.inner_text().strip(),
-          条件=(夹具.name not in page.locator('.drop-copy p').first.inner_text()))
+          page.locator('.uz-zone').first.inner_text().strip(),
+          条件=(夹具.name not in page.locator('.uz-zone').first.inner_text()))
 
 
 def 场景3_记录交付体检(page, R, 夹具):
