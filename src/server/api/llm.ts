@@ -99,23 +99,123 @@ export async function listModels(baseUrl: string, apiKey: string): Promise<strin
 
 export interface ChatMessage { role: string; content: string }
 
-/** 对话补全：POST {baseUrl}/chat/completions。单次上限 10 分钟（内网模型慢）；signal 供「停止」中断 */
-export async function chat(baseUrl: string, apiKey: string, model: string, messages: ChatMessage[], signal?: AbortSignal): Promise<string> {
+/** 一次对话补全的原始返回信息（诊断用）：耗时、首字耗时、状态码、finish_reason、模型原文、token 用量、是否流式 */
+export interface ChatMeta {
+  ms: number
+  firstTokenMs: number
+  status: number
+  finishReason: string
+  content: string
+  promptTokens: number | null
+  completionTokens: number | null
+  streamed: boolean
+}
+
+interface StreamChunk {
+  choices?: Array<{ delta?: { content?: unknown }; finish_reason?: unknown }>
+  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown }
+  error?: unknown
+}
+
+/** 对话补全：POST {baseUrl}/chat/completions。单次上限 10 分钟（内网模型慢）；signal 供「停止」中断；
+ *  onMeta 在拿到返回（含 HTTP 错误）时回调，给诊断记录用。
+ *  走流式（2026-12-31 内网诊断：模型生成慢，nginx 网关 60 秒读超时把整段返回切成 504；流式只要不断有字就不会超时）。
+ *  服务端不支持流式时照旧返回整段 JSON，按普通返回解析。 */
+export async function chat(
+  baseUrl: string, apiKey: string, model: string, messages: ChatMessage[], signal?: AbortSignal, onMeta?: (m: ChatMeta) => void
+): Promise<string> {
   const url = await assertInternalUrl(baseUrl)
   const timeout = AbortSignal.timeout(600000)
+  const t0 = Date.now()
   const res = await fetch(endpoint(url, '/chat/completions'), {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...authHeaders(apiKey) },
-    body: JSON.stringify({ model: model, messages: messages, temperature: 0.2, stream: false }),
+    body: JSON.stringify({ model: model, messages: messages, temperature: 0.2, stream: true }),
     signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout])
   }).catch((e: unknown) => {
     if (timeout.aborted) throw new Error('模型响应超时（10 分钟）')
     if (signal?.aborted === true) throw new Error('已停止')
     throw e
   })
-  const j = await readJson(res)
-  const content = (j as { choices?: Array<{ message?: { content?: unknown } }> })?.choices?.[0]?.message?.content
-  if (typeof content !== 'string' || content.trim() === '') throw new Error('模型没有返回内容')
+  if (!res.ok) {
+    const errText = await res.text()
+    onMeta?.({ ms: Date.now() - t0, firstTokenMs: 0, status: res.status, finishReason: '', content: '', promptTokens: null, completionTokens: null, streamed: false })
+    throw new Error('HTTP ' + res.status + (errText !== '' ? '：' + errText.replace(/\s+/g, ' ').slice(0, 200) : ''))
+  }
+  if ((res.headers.get('content-type') ?? '').includes('text/event-stream') && res.body !== null) {
+    const reader = res.body.getReader()
+    const dec = new TextDecoder()
+    let buf = ''
+    let content = ''
+    let finishReason = ''
+    let firstTokenMs = 0
+    let promptTokens: number | null = null
+    let completionTokens: number | null = null
+    let errText = ''
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        let nl = buf.indexOf('\n')
+        while (nl >= 0) {
+          const line = buf.slice(0, nl).trim()
+          buf = buf.slice(nl + 1)
+          nl = buf.indexOf('\n')
+          if (!line.startsWith('data:')) continue
+          const payload = line.slice(5).trim()
+          if (payload === '' || payload === '[DONE]') continue
+          try {
+            const j = JSON.parse(payload) as StreamChunk
+            const ch = j.choices?.[0]
+            const d = ch?.delta?.content
+            if (typeof d === 'string' && d !== '') {
+              if (firstTokenMs === 0) firstTokenMs = Date.now() - t0
+              content += d
+            }
+            if (ch?.finish_reason !== undefined && ch?.finish_reason !== null) finishReason = String(ch.finish_reason)
+            if (typeof j.usage?.prompt_tokens === 'number') promptTokens = j.usage.prompt_tokens
+            if (typeof j.usage?.completion_tokens === 'number') completionTokens = j.usage.completion_tokens
+            if (j.error !== undefined) errText = JSON.stringify(j.error).slice(0, 200)
+          } catch {
+            // 解析不了的行跳过
+          }
+        }
+      }
+    } catch (e) {
+      if (timeout.aborted) throw new Error('模型响应超时（10 分钟）')
+      if (signal?.aborted === true) throw new Error('已停止')
+      throw e
+    }
+    onMeta?.({ ms: Date.now() - t0, firstTokenMs: firstTokenMs, status: res.status, finishReason: finishReason, content: content, promptTokens: promptTokens, completionTokens: completionTokens, streamed: true })
+    if (content.trim() === '') {
+      throw new Error(errText !== '' ? '模型返回错误：' + errText : '模型没有返回内容' + (finishReason !== '' ? '（finish_reason=' + finishReason + '）' : ''))
+    }
+    return content
+  }
+  // 服务端不支持流式：整段 JSON
+  const text = await res.text()
+  const ms = Date.now() - t0
+  let j: unknown
+  try {
+    j = JSON.parse(text)
+  } catch {
+    throw new Error('返回的不是 JSON：' + text.slice(0, 200))
+  }
+  const choice = (j as { choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }> })?.choices?.[0]
+  const content = choice?.message?.content
+  const usage = (j as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } })?.usage
+  const meta: ChatMeta = {
+    ms: ms, firstTokenMs: ms, status: res.status, finishReason: String(choice?.finish_reason ?? ''),
+    content: typeof content === 'string' ? content : '',
+    promptTokens: typeof usage?.prompt_tokens === 'number' ? usage.prompt_tokens : null,
+    completionTokens: typeof usage?.completion_tokens === 'number' ? usage.completion_tokens : null,
+    streamed: false
+  }
+  onMeta?.(meta)
+  if (typeof content !== 'string' || content.trim() === '') {
+    throw new Error('模型没有返回内容' + (meta.finishReason !== '' ? '（finish_reason=' + meta.finishReason + '）' : ''))
+  }
   return content
 }
 
@@ -204,10 +304,23 @@ export const METRIC_SYSTEM =
   '你是软件测评报告的编辑。下面是一段软件需求描述，请摘出其中概括需求的那句话或那几句话（一般在第一段），作为测评报告「功能性能指标」列的内容。\n' +
   '要求：①只用原文的表述，不改写、不新增；②必须是完整的句子，不要在句子中间截断，也不要为了凑字数删掉后半句；③不写「详见……」「已省略……」这类说明，也不写省略号；④不写序号、标题或 Markdown；⑤尽量不超过 120 字；⑥只输出摘出的正文。'
 
+/** 列3 总结提示词（2026-12-31 用户：需求描述写「/」的隐含需求项，大模型应根据测试子项内容总结出明确的指标，而不是留「/」） */
+export const METRIC_SUM_SYSTEM =
+  '你是软件测评报告的编辑。下面的测试项没有写需求描述（追踪关系是隐含需求），请根据测试项名称和各测试子项的描述，总结出这条需求要求软件做到什么，作为测评报告「功能性能指标」列的内容。\n' +
+  '要求：①只依据给定内容归纳，不新增事实；②多个子项归纳成一句或几句，重复的说法合并；③写需求口吻（「软件应支持…」「…应正确」），不写测试口吻（不写「测试」「通过」「能否」「是否」「进行测试」「验证…正确性」「查看…是否」「通过人工」这类测试用语）；④不写序号、标题、解释或 Markdown，不写省略号；⑤尽量不超过 120 字；⑥只输出总结出的正文。'
+
+export function metricSummaryMessages(item: ConfEvidence['item']): ChatMessage[] {
+  const subs = item.desc.split('\n').map(s => s.trim()).filter(s => s !== '').slice(0, 40).map(s => cap(s, 600)).join('\n')
+  return [
+    { role: 'system', content: METRIC_SUM_SYSTEM },
+    { role: 'user', content: '测试项名称：' + item.name + '\n追踪关系：' + item.trace + '\n各测试子项的描述：\n' + subs }
+  ]
+}
+
 /** 列3 摘录清理：剥代码围栏、说明性前缀与整段引号；模型若写了「……（详见…）」这类说明也剥掉 */
 export function cleanMetric(raw: string): string {
-  let t = raw.replace(/^```[^\n]*\n?/gm, '').replace(/```$/gm, '').trim()
-  t = t.replace(/^(?:摘录|摘出|功能性能指标|需求描述)[：:]\s*/, '')
+  let t = stripThink(raw).replace(/^```[^\n]*\n?/gm, '').replace(/```$/gm, '').trim()
+  t = t.replace(/^(?:摘录|摘出|总结|指标|功能性能指标|需求描述)[：:]\s*/, '')
   const wrapped = /^[「“"]([\s\S]*)[」”"]$/.exec(t)
   if (wrapped !== null) t = wrapped[1].trim()
   t = t.replace(/[ \t]*\n?……[ \t]*[（(][^（）()]{0,40}[）)]/g, '').replace(/……+\s*$/, '').trim()
@@ -238,10 +351,13 @@ export function polishMessages(metric: string, draft: string, evidence?: ConfEvi
   ]
 }
 
+/** 推理型模型把思考过程放在 <think>…</think> 里（没闭合的到结尾）：正文前先剥掉 */
+const stripThink = (raw: string): string => raw.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+
 /** 模型输出清理：剥代码围栏、说明性前缀与整段引号；结尾按固定顺序收尾——
  *  接口固定句（底稿里有才留）在前、结论「经过测试，符合需求」在最后。模型漏掉、放错位置都由代码纠正（硬性口径，不靠模型自觉）。 */
 export function cleanPolish(raw: string, proofMode: 'lines' | 'merged', draft = ''): string {
-  let t = raw.replace(/^```[^\n]*\n?/gm, '').replace(/```$/gm, '').trim()
+  let t = stripThink(raw).replace(/^```[^\n]*\n?/gm, '').replace(/```$/gm, '').trim()
   t = t.replace(/^(?:改写后|修改后|润色后|测评结果及符合情况|测评结果)[：:]\s*/, '')
   const wrapped = /^[「“"]([\s\S]*)[」”"]$/.exec(t)
   if (wrapped !== null) t = wrapped[1].trim()
@@ -300,4 +416,68 @@ export async function apiLlmModels(req: Request): Promise<Response> {
   } catch (e) {
     return bad('获取模型失败：' + errMsg(e))
   }
+}
+
+/** 探针的一步：发了什么、结果如何 */
+export interface ProbeStep { name: string; chars: number; ok: boolean; ms: number; firstTokenMs: number; streamed: boolean; reply: string; finishReason: string; error: string }
+
+/** POST /api/llm/probe { baseUrl?, apiKey?, model?, long? }：探针（2026-12-31 用户：内网大模型很多行一直失败、原因不明）。
+ *  先发一条极短的请求，看模型是否正常应答、耗时与返回形状；long=true 再发几条纯虚构的长文本，看多长的提示词会失败（上下文上限）。
+ *  探针内容不含任何文档内容。 */
+export async function apiLlmProbe(req: Request): Promise<Response> {
+  let body: { baseUrl?: unknown; apiKey?: unknown; model?: unknown; long?: unknown }
+  try {
+    body = (await req.json()) as typeof body
+  } catch {
+    return bad('请求格式错误')
+  }
+  const saved = loadLlmConfig()
+  const baseUrl = String(body.baseUrl ?? '').trim() || saved.baseUrl
+  const key = typeof body.apiKey === 'string' && body.apiKey.trim() !== '' ? body.apiKey.trim() : saved.apiKey
+  const model = String(body.model ?? '').trim() || saved.model
+  if (baseUrl === '' || model === '') return bad('请先填写 Base URL、获取模型并选中模型')
+  try {
+    await assertInternalUrl(baseUrl)
+  } catch (e) {
+    return bad(errMsg(e))
+  }
+  const steps: ProbeStep[] = []
+  const run = async (name: string, content: string): Promise<void> => {
+    const box: { meta: ChatMeta | null } = { meta: null }
+    try {
+      const reply = await chat(baseUrl, key, model, [{ role: 'user', content: content }], undefined, m => { box.meta = m })
+      steps.push({ name: name, chars: content.length, ok: true, ms: box.meta?.ms ?? 0, firstTokenMs: box.meta?.firstTokenMs ?? 0, streamed: box.meta?.streamed ?? false, reply: reply.replace(/\s+/g, ' ').slice(0, 80), finishReason: box.meta?.finishReason ?? '', error: '' })
+    } catch (e) {
+      steps.push({ name: name, chars: content.length, ok: false, ms: box.meta?.ms ?? 0, firstTokenMs: box.meta?.firstTokenMs ?? 0, streamed: box.meta?.streamed ?? false, reply: '', finishReason: box.meta?.finishReason ?? '', error: errMsg(e) })
+    }
+  }
+  try {
+    await run('短探针', '请只回复两个字：正常')
+    if (body.long === true) {
+      for (const n of [6000, 20000, 60000]) {
+        await run('长度探针 ' + n + ' 字', '下面是一段虚构的测试文本，请只回复两个字：正常。\n' + '这是一段用于测试长度的虚构文本。'.repeat(Math.ceil(n / 16)))
+      }
+    }
+  } catch (e) {
+    return bad('探针失败：' + errMsg(e))
+  }
+  appendLog('大模型探针：' + baseUrl + '，模型 ' + model + '，' + steps.map(s => s.name + (s.ok ? '正常' : '失败')).join('，'))
+  return Response.json({ ok: true, baseUrl: baseUrl, model: model, steps: steps })
+}
+
+/** POST /api/llm/diag/save { text }：把诊断报告存到 数据/大模型诊断.txt（拷出来排查用） */
+export async function apiLlmDiagSave(req: Request): Promise<Response> {
+  let body: { text?: unknown }
+  try {
+    body = (await req.json()) as typeof body
+  } catch {
+    return bad('请求格式错误')
+  }
+  const text = typeof body.text === 'string' ? body.text : ''
+  if (text.trim() === '') return bad('诊断报告为空')
+  mkdirSync(dataRoot(), { recursive: true })
+  const file = join(dataRoot(), '大模型诊断.txt')
+  writeFileSync(file, text, 'utf8')
+  appendLog('保存大模型诊断报告：' + file)
+  return Response.json({ ok: true, path: file })
 }

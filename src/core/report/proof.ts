@@ -62,6 +62,13 @@ const CLAIM_MARK_RE = new RegExp(
       '|[①-⑫⑴-⒇]' +
     ')' +
   ')', 'g')
+/** 步骤位置短语（「在第1步中，」「第3步时，」「在步骤2中，」「在第1步，」）：列4 写符合情况，不写流水（2026-12-31 用户）。
+ *  必须带「中 / 时 / 里 / 内」或「在 / 于」开头，「第1步完成后」这类正常表述不碰 */
+const STEP_PLACE_RE = new RegExp(
+  '(?:(?:在|于)\\s*)?第\\s*' + STEP_NO + '\\s*步(?:骤)?\\s*[中时里内]\\s*[，,、：:；;]?\\s*' +
+  '|(?:在|于)\\s*第\\s*' + STEP_NO + '\\s*步(?:骤)?\\s*[，,、：:；;]\\s*' +
+  '|(?:在|于)\\s*步骤\\s*' + STEP_NO + '\\s*(?:[中时里内]\\s*[，,、：:；;]?|[，,、：:；;])\\s*', 'g')
+
 /** 括号编号连排（（1）、（2）/（a）（b））：数字编号整段删掉；字母编号只去括号、编号作并列项保留（（A）、（B）两种模式） */
 const PAREN_ONE_RE = /[（(][ \t]*([a-zA-Z]|[0-9０-９]{1,2})[ \t]*[）)]/g
 const PAREN_RUN_RE = /(?:[（(][ \t]*(?:[a-zA-Z]|[0-9０-９]{1,2})[ \t]*[）)][ \t]*[、,，]?[ \t]*){2,}/g
@@ -86,6 +93,7 @@ export function stripClaimMarks(t: string): string {
       const items = [...m.matchAll(PAREN_ONE_RE)].map(x => x[1])
       return /[0-9０-９]/.test(items[0]) ? '' : items.join('、')
     })
+    .replace(STEP_PLACE_RE, '')
     .replace(STEP_MARK_RE, (_m: string, off: number, str: string) => markOut(off, str))
     .replace(CLAIM_MARK_RE, (_m: string, off: number, str: string) => markOut(off, str))
     // 括号里的图片/备注/附件引用（（见图3）、（如图 2 所示）、（图片见备注1）、（见备注2）、（详见附件1））：表38 不含图也不含备注，留在结论里读不通
@@ -288,7 +296,7 @@ const T_DANGLING_RE = /(?:为|是|记录|显示|生成|保存|发送|接收|提�
  *  骨架 = 全体共有的最长子串 S（≥6 字、各串唯一出现）+ 余下部分的共有子串 T（≥2 字）；
  *  差异片段（对象）不得含标点、≤12 字、不得含动词/谓词/否定词（VARIANT_BLOCK_RE），且已由子项名说明的不再重复；尾部附加语不同则按子项名如实单列。
  *  任何一条不满足就放弃合并（宁可不合并，也不能把没验证的说成验证了）。 */
-function mergeSkeleton(lines: ProofLine[]): ProofLine | null {
+function mergeSkeleton(lines: ProofLine[], strict = false): ProofLine | null {
   const claims = lines.map(l => l.claim)
   const names = lines.flatMap(l => l.names)
   const S = lcsAll(claims)
@@ -302,6 +310,8 @@ function mergeSkeleton(lines: ProofLine[]): ProofLine | null {
   if (S.length + T.length < 6 || S.length + T.length < Math.min(...claims.map(c => c.length)) * 0.5) return null
   if (/^[0-9０-９]/.test(T)) return null   // 骨架尾巴以数字开头（A142 / B142）会读成「B142」
   const variants = [...heads, ...objs]
+  // 严格模式（分句级归纳）：差异片段只认短对象，并列连词说明差异不在对象上（「发送程序和接收」对「接收程序和发送」），不合并
+  if (strict && variants.some(v => v !== '' && (v.length > 8 || /[和与及或]/.test(v)))) return null
   if (variants.some(v => v !== '' && (v.length > 12 || /[，,。；;、\s]/.test(v) || VARIANT_BLOCK_RE.test(v)))) return null
   // 差异片段是数字（实测值、中文数字）时不合并：142Mbps 与 149Mbps 会被拼成「142、9Mbps」，一条与两条日志会被拼成「一、两条日志」（2026-12-29）
   if ([...variants, ...tails].some(v => /[0-9０-９一二三四五六七八九十两]/.test(v))) return null
@@ -412,7 +422,7 @@ function clusterSimilar(lines: ProofLine[], adjacentOnly = false): ProofLine[] {
 }
 
 /** 合并成段：先同骨架合并（原序贪心），剩下的再做相近要点聚类 */
-function mergeLines(lines: ProofLine[], adjacentOnly = false): ProofLine[] {
+function mergeLines(lines: ProofLine[], adjacentOnly = false, strict = false): ProofLine[] {
   const used = new Array<boolean>(lines.length).fill(false)
   const step1: ProofLine[] = []
   for (let i = 0; i < lines.length; i++) {
@@ -421,7 +431,7 @@ function mergeLines(lines: ProofLine[], adjacentOnly = false): ProofLine[] {
     let merged: ProofLine | null = null
     for (let j = i + 1; j < lines.length; j++) {
       if (used[j] || lines[j].claim === '' || lines[i].claim === '') continue
-      const m = mergeSkeleton([...group, lines[j]])
+      const m = mergeSkeleton([...group, lines[j]], strict)
       if (m !== null) { group = [...group, lines[j]]; merged = m; used[j] = true }
     }
     if (merged !== null) { used[i] = true; step1.push(merged) } else step1.push(lines[i])
@@ -459,6 +469,55 @@ function quantCells(actuals: string[], expects: string[]): string[] {
   return out
 }
 
+/** 同一句式的多次实测（≥3 条、只有数字不同）并成一条：句式留一次，最后一个实测值列出全部
+ *  （2026-12-31 用户：「起始时刻t1为…t2为…t2-t1的值为2ms」重复十几遍 → 「…t2-t1的值分别为2ms、2ms、1ms、…」） */
+function condenseQuant(cells: string[]): string[] {
+  // 标识里的数字（t1、t2、A3）不算数值位
+  const NUM_RE = /(?<![A-Za-z])[0-9０-９]+(?:[.．][0-9０-９]+)?/g
+  /** 数值后面的单位（长的在前） */
+  const UNIT_RE = /^(?:毫秒|分钟|小时|千米|公斤|字节|Kbps|Mbps|Gbps|kHz|MHz|GHz|KB|MB|GB|TB|bps|ms|us|ns|min|Hz|秒|兆|米|克|%|％|°C|℃|‰|s|h|m)+/
+  const shapeOf = (t: string): string => t.replace(NUM_RE, '#')
+  const groups = new Map<string, number[]>()
+  cells.forEach((c, i) => { const g = groups.get(shapeOf(c)); if (g === undefined) groups.set(shapeOf(c), [i]); else g.push(i) })
+  const out: string[] = []
+  const used = new Set<number>()
+  for (let i = 0; i < cells.length; i++) {
+    if (used.has(i)) continue
+    const idx = groups.get(shapeOf(cells[i])) as number[]
+    const first = cells[idx[0]]
+    const nums = [...first.matchAll(NUM_RE)]
+    if (idx.length < 3 || nums.length === 0) { out.push(cells[i]); continue }
+    const last = nums[nums.length - 1]
+    const lastStart = last.index ?? 0
+    let prefix = first.slice(0, lastStart).replace(/[为是等于=:：]\s*$/, '')
+    if (nums.length >= 2) {
+      // 前缀只留结果短语：上一个数值（连同单位）之后、最后一个数值之前的文字（「…t2-t1的值」）；
+      // 跨了分句的不缩（上一个数值是另一句的结果，如「最大值为5Mbps，最小值为3Mbps」）
+      const prev = nums[nums.length - 2]
+      const prevStart = prev.index ?? 0
+      const prevEnd = prevStart + prev[0].length
+      const unit = UNIT_RE.exec(first.slice(prevEnd, lastStart))
+      let from = prevEnd + (unit !== null ? unit[0].length : 0)
+      if (first[prevStart - 1] === '第') {
+        const mw = /^(?:次|个|条|项|步|遍|回|轮)/.exec(first.slice(from, lastStart))
+        if (mw !== null) from += mw[0].length
+      }
+      const between = first.slice(from, lastStart).trim()
+      const short = between.replace(/[为是等于=:：]\s*$/, '')
+      if (short.length >= 2 && !/^[，,。；;、：:]/.test(between)) prefix = short
+    }
+    const values = idx.map(k => {
+      const ms = [...cells[k].matchAll(NUM_RE)]
+      const m = ms[ms.length - 1]
+      const u = /^[A-Za-z%％°℃‰]+/.exec(cells[k].slice((m.index ?? 0) + m[0].length))?.[0] ?? ''
+      return m[0] + u
+    })
+    out.push(prefix + '分别为' + values.join('、'))
+    for (const k of idx) used.add(k)
+  }
+  return out
+}
+
 /** 性能类列4：逐子项「子项名：量化实测」；量化取不到时按 测试项描述 → 记录期望 → 大纲步骤 兜底；没匹配到记录的按大纲子项描述写出 */
 function quantText(it: TestItem, myRows: CaseRow[], key: string, f: ProofEvidence, mode: ProofMode): string {
   const passed = f.passedCases.get(key) ?? new Set<string>()
@@ -477,7 +536,7 @@ function quantText(it: TestItem, myRows: CaseRow[], key: string, f: ProofEvidenc
       const sub: ProofSub = { name: name, rawName: r.mingcheng, desc: desc, expects: [rec?.expects ?? [], r.steps.map(st => st.expect)], actuals: [] }
       // 首轮有不通过步骤的子项：实测结果是失败那一轮的数据，不写进「符合需求」的结论
       const cells = rec !== undefined && rec.fail === 0 ? quantCells(rec.actuals, rec.expects) : []
-      const base = cells.length > 0 ? cells.join('，') : mergedClaim(sub)
+      const base = cells.length > 0 ? condenseQuant(cells).join('，') : mergedClaim(sub)
       body = cells.length > 0 ? base : [base, ...pickExtras([sub], [base]).map(p => p.text)].join('，')
       // 取不到任何要点：只写子项名（与功能行一致，不重复成「子项名：子项名测试已执行」）
       if (body === '') { lines.push(name + '测试已执行'); continue }
@@ -485,6 +544,112 @@ function quantText(it: TestItem, myRows: CaseRow[], key: string, f: ProofEvidenc
     lines.push(name === '' ? body : name + '：' + body)
   }
   return [...new Set(lines)].join(mode === 'merged' ? '；' : '\n')
+}
+
+/** 用例特别复杂、特别多的阈值（2026-12-31 用户口径）：有记录的子项 ≥5 个，或记录步骤行 ≥20 行。
+ *  这类行不从记录逐条拼要点，优先用测试项描述归纳成一段。 */
+const COMPLEX_SUBS = 5
+const COMPLEX_STEPS = 20
+/** 操作分句总字数上限：超过就只留结果（「通过人工在…点击…设置…并保存」这类过程太细） */
+const OP_MAX = 24
+/** 跨子项归纳后操作分句的总字数上限：超过就不写操作，只留结果 */
+const OPS_TOTAL_MAX = 48
+/** 操作分句里的界面点击路径（点击 / 勾选 / 选择 / 页面 / 弹窗 / 输入框…）是过程细节，不进归纳 */
+const UI_STEP_RE = /点击|双击|右键|拖动|勾选|选中|按下|选择|打开|进入|切换|返回|按钮|菜单|下拉框|页面|界面|弹窗|窗口|对话框|输入框|搜索栏|工具栏|tab页/i
+
+/** 合并重复说词：「A和B」两项末尾共有的词（≥2 字）只留后一项的 ——「甲通道信息和乙通道信息」→「甲通道和乙通道信息」。
+ *  sort = 并列两项按字序排（只用于比对：同一组并列项换个顺序算同一条） */
+function reducePairs(c: string, sort = false): string {
+  return c.replace(/([^，,。；;、和与及]+)([和与及])([^，,。；;、和与及]+)/g, (m: string, a: string, sep: string, b: string) => {
+    let k = 0
+    while (k < a.length && k < b.length && a[a.length - 1 - k] === b[b.length - 1 - k]) k++
+    if (k < 2 || k >= a.length) return m
+    const pa = a.slice(0, a.length - k)
+    const pb = b.slice(0, b.length - k)
+    return (sort && pb < pa ? pb + sep + pa : pa + sep + pb) + a.slice(a.length - k)
+  })
+}
+
+/** 子项描述 → 归纳用的「操作 + 结果」分句：剥「通过 / 查看…是否 / 验证…正确性」外壳；
+ *  验证从句之前的是操作分句（不剥「是否」——可能是字段名），短的保留、长的丢掉；描述里没有验证从句时返回 null，交给记录 */
+function condenseDesc(summary: string): { ops: string[]; res: string[] } | null {
+  const s = stripClaimMarks(summary).replace(/\s+/g, ' ').trim()
+    .replace(/^通过人工/, '').replace(/^通过/, '')
+    .replace(/[，,。；;]\s*验证[^，,。；;]*?正确性[。.；;]*/g, '')
+    .replace(/[。.；;]+$/, '')
+  const clauses = s.split(/[，,；;]/).map(c => c.trim()).filter(c => c !== '')
+  const from = clauses.findIndex(c => CLAIM_LEAD_RE.test(c))
+  if (from < 0) return null
+  const res = claimOf(summary)
+  if (res === '') return null
+  const ops = clauses.slice(0, from).filter(c => !isFigureRef(c) && !UI_STEP_RE.test(c))
+    // 「配置正常的信息」读着别扭：被配置的内容用「正确」（2026-12-31 用户样例）
+    .map(c => c.replace(/(配置|设置|填写|输入)正常的/g, '$1正确的'))
+  return { ops: ops.join('').length <= OP_MAX ? ops : [], res: res.split('，').filter(c => c !== '') }
+}
+
+/** 两条分句是不是同一条：现有 sameText；或去掉两句共有的开头后，并列两项按字序排完相同（同一组并列项换个顺序算同一条：
+ *  「…配置正确的甲通道信息和乙通道信息」与「…配置正确的乙通道信息和甲通道信息」） */
+function sameClause(x: string, y: string): boolean {
+  if (sameText(x, y)) return true
+  let p = 0
+  while (p < x.length && p < y.length && x[p] === y[p]) p++
+  return reducePairs(x.slice(p), true) === reducePairs(y.slice(p), true)
+}
+
+/** 归纳一组分句：合并重复说词 → 重复的只留一条（并列两项换个顺序算同一条）→ 同骨架的并成一条（严格：差异片段只认短对象） */
+function foldClauses(list: string[]): string[] {
+  const out: string[] = []    // 展示用（已合并重复说词）
+  const raws: string[] = []   // 原始分句（比对用：合并前才看得出并列两项共有的尾词）
+  for (const raw of list) {
+    const at = raws.findIndex(o => sameClause(o, raw))
+    const text = reducePairs(raw)
+    if (at < 0) { raws.push(raw); out.push(text) }
+    else if (text.length > out[at].length) out[at] = text
+  }
+  return mergeLines(out.map(c => ({ names: [], claim: c })), false, true).map(m => m.claim).filter(c => c !== '')
+}
+
+/** 需求描述为空（「/」「--」）时列3 的兜底：把各子项描述稍微总结一下（2026-12-31 用户：不能留「/」，没有大模型也要稍微总结）。
+ *  指标列写需求口吻：剥掉「通过（人工/测试）」「能否/是否」「测试/验证/检查…」「对…进行测试」这类测试用语与界面点击过程，重复的并成一条；
+ *  没有子项描述时用共用描述 */
+export function subItemSummary(summaries: string[], shared: string): string {
+  const parts: string[] = []
+  for (const raw of summaries) {
+    const s = stripClaimMarks(raw).replace(/\s+/g, ' ').trim()
+      .replace(/^通过人工/, '').replace(/^通过/, '')
+      .replace(/[，,。；;]\s*验证[^，,。；;]*?正确性[。.；;]*/g, '')
+      .replace(/[。.；;]+$/, '')
+    for (const c of s.split(/[，,；;]/).map(x => x.trim()).filter(x => x !== '' && !isFigureRef(x) && !UI_STEP_RE.test(x))) {
+      const t = c.replace(/被测软件/g, '软件')
+        .replace(/^通过(?:测试|验证|检查)?/, '')            // 「通过测试软件…」→「软件…」
+        .replace(/通过(?:测试|验证|检查)/g, '')
+        .replace(/^(?:测试|验证|检查|确认|查看|观察)/, '')   // 「测试软件是否…」「验证X的正确性」→ 去掉开头的测试动词
+        .replace(/是否(?!定)|能否(?!认)/g, '')
+        .trim()
+      // 句尾的「（进行）测试 / 验证 / 检查」是测试过程：「对…进行测试」整句不要，「X功能测试」留「X功能」
+      const noTest = t.replace(/(?:进行|开展|实施|执行)?(?:测试|验证|检查|核对)$/, '').trim()
+      if (noTest === '' || (noTest !== t && /^(?:对|针对|按照|依据)/.test(t))) continue
+      parts.push(noTest)
+    }
+  }
+  const out = foldClauses(parts).join('，')
+  return out !== '' ? out + '。' : shared.trim()
+}
+
+/** 复杂行的列4：测试项描述里的操作分句跨子项归纳后写在前面（重复的只留一条、同骨架的并成一条），
+ *  结果部分照「合并成段」的归并（描述优先，通用结论并成操作枚举、异常归并），不再从记录补要点。
+ *  描述给不出要点的子项仍按记录取；分句间标点按 GB/T 15834：分句内有逗号就用分号隔 */
+function complexText(subs: ProofSub[], ifaceNote: boolean): string {
+  const ops: string[] = []
+  for (const s of subs) {
+    const c = condenseDesc(s.desc)
+    if (c !== null) ops.push(...c.ops)
+  }
+  const body = mergedText(subs, ifaceNote, true, true)
+  if (body === '') return ''
+  const head = foldClauses(ops).join('，')
+  return head === '' || head.length > OPS_TOTAL_MAX ? body : head + '，' + body
 }
 
 /** 列4 证明正文（2026-12-25 韩总口径：语义重点=测试项描述的子项描述）：
@@ -499,6 +664,8 @@ export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: Proof
   const descById = new Map(it.description.entries.map(e => [e.itemId.toUpperCase(), e.summary]))
   const subs: ProofSub[] = []
   const noRec: ProofSub[] = []
+  /** 有记录的子项的记录步骤行数（判断「用例特别复杂」用） */
+  let recSteps = 0
   /** 按大纲顺序排的子项（含没匹配到记录的）：逐子项一行时按这个顺序输出，不因「有无记录」重排 */
   const entries: Array<{ sub: ProofSub; rec: boolean }> = []
   for (const r of myRows) {
@@ -514,7 +681,7 @@ export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: Proof
     }
     const hasRec = passed.has(r.caseId) || failed.has(r.caseId)
     entries.push({ sub, rec: hasRec })
-    if (hasRec) subs.push(sub); else noRec.push(sub)
+    if (hasRec) { subs.push(sub); recSteps += rec?.exec ?? 0 } else noRec.push(sub)
   }
   // 没匹配到记录的子项：子项名 + 大纲子项描述原文；描述也没有的填「/」（空不留白）；合并成段时重复行去重
   const noRecDesc = (s: ProofSub): string => {
@@ -526,6 +693,11 @@ export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: Proof
   // 接口测试固定口径：说明异常场景下也能正确丢弃或处理（2026-12-25 用户口径；大纲里已有异常子项时不重复——
   // 没匹配到记录的异常子项也算，否则会写进一句没有记录支撑的断言）；一个子项都没匹配到记录时不加
   const ifaceNote = subs.length > 0 && it.typeName === '接口测试' && !entries.some(e => ABNORMAL_NAME_RE.test(e.sub.rawName))
+  // 用例特别复杂、特别多：优先用测试项描述归纳成一段，不再从记录逐条补要点（2026-12-31 用户口径）
+  if (subs.length >= COMPLEX_SUBS || recSteps >= COMPLEX_STEPS) {
+    const head = complexText(subs, ifaceNote)
+    if (head !== '') return noRecText.length === 0 ? head : head + (mode === 'merged' ? '；' : '\n') + noRecText.join(mode === 'merged' ? '；' : '\n')
+  }
   if (mode === 'lines') {
     const claims = subs.map(s => mergedClaim(s))
     const base = subs.map((s, i) => lineOf([s.name], claims[i]))
@@ -816,10 +988,10 @@ function enumNames(names: string[]): string[] | null {
 }
 
 /** 同一子项内的并列分句先做同骨架合并（软件提示输入非法并拒绝保存，软件提示输入超长并拒绝保存 → 软件提示输入非法、超长并拒绝保存） */
-function mergeClauses(claim: string): string {
+function mergeClauses(claim: string, strict = false): string {
   const parts = claim.split('，')
   if (parts.length < 2) return claim
-  return mergeLines(parts.map(c => ({ names: [], claim: c })), true).map(m => m.claim).join('，')
+  return mergeLines(parts.map(c => ({ names: [], claim: c })), true, strict).map(m => m.claim).join('，')
 }
 
 /** 异常场景类：子项名带「异常/边界」，且要点是「操作未生效/被拒绝」的单句 */
@@ -838,7 +1010,7 @@ export const IFACE_NOTE = '异常场景下也能正确丢弃或处理'
  *  3. 异常场景要点不写「新增失败并弹出错误提示」这类像故障的话，统一成「异常操作均被正确拦截（并给出错误提示）」，
  *     混有「未查询到结果」这类没有被拦截的预期结果时用「异常操作均得到正确处理」；
  *  4. 其余具体要点同骨架合并 + 相近聚类后，按 GB/T 15834 标点层次连成一段。 */
-function mergedText(subs: ProofSub[], ifaceNote = false): string {
+function mergedText(subs: ProofSub[], ifaceNote = false, noExtra = false, strict = false): string {
   const items = subs.map(s => ({ ...s, claim: mergedClaim(s), abnormal: ABNORMAL_NAME_RE.test(s.rawName) }))
   const generic = items.filter(x => !x.abnormal && genericTail(x.claim) !== null)
   // 异常要点可归并：整句有「被拒绝/未生效」类结果，且每个分句都是这类结果或错误提示（带逗号、超过 24 字的也算；
@@ -887,7 +1059,7 @@ function mergedText(subs: ProofSub[], ifaceNote = false): string {
     }
     // 「具备…」没有主语（省略不当即主语残缺）→ 补上子项名
     const claim = /^(?:具备|具有|支持)/.test(x.claim) ? x.name + x.claim : x.claim
-    rest.push({ names: [x.name], claim: mergeClauses(claim) })
+    rest.push({ names: [x.name], claim: mergeClauses(claim, strict) })
     restSub.push(i)
   })
   // 一个要点都取不到的子项只写子项名（保证每格都有实质内容，不只剩结论）
@@ -914,9 +1086,9 @@ function mergedText(subs: ProofSub[], ifaceNote = false): string {
       const ex = [...new Set((grp.own ?? grp.names).flatMap(n => byName.get(n) ?? []))].join('，')
       return textOf(grp).replace(/[，,。.；;、]+$/, '') + (ex === '' ? '' : '，' + ex)
     }
-    for (const grp of mergeLines(rest.slice(0, cut))) push(withExtra(grp))
+    for (const grp of mergeLines(rest.slice(0, cut), false, strict)) push(withExtra(grp))
     if (enumText !== null) push(enumText)
-    for (const grp of mergeLines(rest.slice(cut))) push(withExtra(grp))
+    for (const grp of mergeLines(rest.slice(cut), false, strict)) push(withExtra(grp))
     out.push(...looseNormal)
     out.push(...abnOthers.map((t, i) => { const ex = abnExtra.get(abnOtherSubs[i]); return ex !== undefined ? t + '，' + ex.join('，') : t }))
     if (ifaceNote && abnSum.length === 0 && abnOthers.length === 0) out.push(IFACE_NOTE)
@@ -930,11 +1102,11 @@ function mergedText(subs: ProofSub[], ifaceNote = false): string {
   }
   const cut = listed ? enumPos : rest.length
   // 被同骨架合并/聚类吸收的原句：补内容时不要再把原句补回来（合并句「…日志、告警信息，其中告警查询未保存」已经说了）
-  const mergedSrc = [...mergeLines(rest.slice(0, cut)), ...mergeLines(rest.slice(cut))].flatMap(g => g.src ?? []).map(claim => ({ claim }))
+  const mergedSrc = [...mergeLines(rest.slice(0, cut), false, strict), ...mergeLines(rest.slice(cut), false, strict)].flatMap(g => g.src ?? []).map(claim => ({ claim }))
   let pieces = assemble([], new Map(), new Map())
   // 偏薄的行补内容：整格字数（含结论）不到 80 字时，从记录期望里取没被覆盖的要点，全行最多 3 条；
-  // 接在各自子项的要点后面（已并进操作枚举或已归并成一句的异常子项不补）
-  if (joinPieces(pieces).length + 10 < THIN_LEN) {
+  // 接在各自子项的要点后面（已并进操作枚举或已归并成一句的异常子项不补）；复杂行优先用描述，不补（noExtra）
+  if (!noExtra && joinPieces(pieces).length + 10 < THIN_LEN) {
     const absorbed = [...(listed ? generic : []), ...(abnMerged ? abnSum : []), ...mergedSrc].map(x => x.claim)
     const bySub = new Map<number, string[]>()
     for (const p of pickExtras(subs, pieces, absorbed)) {

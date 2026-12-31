@@ -14,7 +14,7 @@ import { apiGenerate } from './api/generate.ts'
 import { apiTraceParse, apiTraceOpen, apiTraceGenerate } from './api/trace.ts'
 import { apiRegressParse, apiRegressGenerate } from './api/regress.ts'
 import { apiReportGenerate, apiReportPrecheck, apiReportEdits, apiReportExport, apiReportLlm, apiReportLlmStatus, apiReportLlmCancel } from './api/report.ts'
-import { apiLlmConfigGet, apiLlmConfigSave, apiLlmModels } from './api/llm.ts'
+import { apiLlmConfigGet, apiLlmConfigSave, apiLlmModels, apiLlmProbe, apiLlmDiagSave } from './api/llm.ts'
 import { apiToolsConvert, apiToolsCells, apiToolsCheckup, apiToolsCleanup, apiToolsStats } from './api/tools.ts'
 
 export async function handleApi(req: Request, url: URL): Promise<Response> {
@@ -89,6 +89,13 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
     }
     if (url.pathname === '/api/llm/models' && req.method === 'POST') {
       return await apiLlmModels(req)
+    }
+    // 探针与诊断报告（内网大模型失败排查）
+    if (url.pathname === '/api/llm/probe' && req.method === 'POST') {
+      return await apiLlmProbe(req)
+    }
+    if (url.pathname === '/api/llm/diag/save' && req.method === 'POST') {
+      return await apiLlmDiagSave(req)
     }
     // 小工具集合（工具五，15-小工具集合）：说明↔记录转换 + 单元格填充/清空/提取
     if (url.pathname === '/api/tools/spec2rec' && req.method === 'POST') {

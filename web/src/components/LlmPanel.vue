@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { store, showToast } from '../store.ts'
-import { llmGetConfig, llmSaveConfig, llmModels, reportLlmStart, reportLlmStatus, reportLlmCancel, reportEditsSettled } from '../api.ts'
+import { llmGetConfig, llmSaveConfig, llmModels, llmProbe, llmDiagSave, reportLlmStart, reportLlmStatus, reportLlmCancel, reportEditsSettled, type LlmProbeStep, type ReportLlmStatus } from '../api.ts'
 
 /** 内网大模型（只用于需求符合性列3 / 列4 生成）：悬浮按钮 + 配置表单（Vuetify 对话框）。
  *  密钥只存服务端、不回前端；生成结果按人工编辑落盘，可逐格恢复规则版。
  *  生成是后台任务：起任务后每秒轮询进度，完成的行实时刷进表格，可随时停止（已完成的行保留）。
- *  有失败项时给「只重试失败的 N 项」：只把失败清单里的项重发一次，已成功的行不动。 */
+ *  有失败项时给「只重试失败的 N 项」：只把失败清单里的项重发一次，已成功的行不动。
+ *  探针与诊断报告（2026-12-31 用户：内网大模型很多行一直失败、原因不明）：连接探针 / 长度探针 + 每个生成项的提示词长度、耗时、错误。 */
 const running = defineModel<boolean>('running', { default: false })
 const emit = defineEmits<{ flush: []; done: [] }>()
 
@@ -29,7 +30,82 @@ const done = ref(0)
 const failedCount = ref(0)
 /** 失败清单（行键 + 列）：任务结束后可只重试这些项 */
 const failedItems = ref<Array<{ key: string; col: number }>>([])
+/** 探针结果与最近一次生成的逐项诊断（诊断报告用） */
+const probing = ref(false)
+const probeSteps = ref<LlmProbeStep[]>([])
+const diag = ref<NonNullable<ReportLlmStatus['diag']>>([])
 const pct = computed(() => total.value === 0 ? 0 : Math.round(((done.value + failedCount.value) / total.value) * 100))
+const showReport = computed(() => probeSteps.value.length > 0 || diag.value.length > 0)
+/** 诊断报告：配置 + 探针结果 + 最近一次生成每个失败项的提示词长度、耗时、错误与模型输出开头 */
+const report = computed(() => {
+  const lines: string[] = []
+  lines.push('CCNewTools 大模型诊断　' + new Date().toLocaleString('zh-CN'))
+  lines.push('Base URL：' + (baseUrl.value || '（未填）') + '　模型：' + (model.value || '（未选）') + '　密钥：' + (hasKey.value ? '已配置' : '未配置'))
+  if (probeSteps.value.length > 0) {
+    lines.push('—— 探针 ——')
+    for (const s of probeSteps.value) {
+      lines.push(s.name + '（' + s.chars + ' 字）：' + (s.ok ? '正常，' + s.ms + 'ms，返回「' + s.reply + '」' : '失败，' + s.ms + 'ms，' + s.error) +
+        '，' + (s.streamed ? '流式' : '非流式') + '，首字 ' + s.firstTokenMs + 'ms' + (s.finishReason !== '' ? '，finish_reason=' + s.finishReason : ''))
+    }
+  }
+  if (diag.value.length > 0) {
+    const ok = diag.value.filter(d => d.ok)
+    const bad = diag.value.filter(d => !d.ok)
+    lines.push('—— 最近一次生成：共 ' + diag.value.length + ' 项，成功 ' + ok.length + '，失败 ' + bad.length + ' ——')
+    for (const d of bad) {
+      lines.push('行 ' + d.no + ' 列' + d.col + '：提示词 ' + d.promptChars + ' 字，耗时 ' + d.ms + 'ms，首字 ' + d.firstTokenMs + 'ms，' + (d.streamed ? '流式' : '非流式') +
+        '，输出 ' + d.outChars + ' 字' + (d.finishReason !== '' ? '，finish_reason=' + d.finishReason : '') + '，错误：' + d.error + (d.excerpt !== '' ? '；模型输出开头：' + d.excerpt : ''))
+    }
+    if (ok.length > 0) {
+      const ms = ok.map(d => d.ms)
+      const pc = ok.map(d => d.promptChars)
+      lines.push('成功项：耗时 ' + Math.min(...ms) + '～' + Math.max(...ms) + 'ms，提示词 ' + Math.min(...pc) + '～' + Math.max(...pc) + ' 字，输出最长 ' + Math.max(...ok.map(d => d.outChars)) + ' 字，流式 ' + (ok.every(d => d.streamed) ? '是' : ok.some(d => d.streamed) ? '部分' : '否'))
+    }
+  }
+  return lines.join('\n')
+})
+
+/** 探针：短探针看模型是否正常应答；long=true 再发几条纯虚构的长文本看多长的提示词会失败 */
+async function probe(long: boolean): Promise<void> {
+  if (probing.value || running.value) return
+  probing.value = true
+  say('')
+  try {
+    const r = await llmProbe({ baseUrl: baseUrl.value, apiKey: apiKey.value, model: model.value, long: long })
+    if (!r.ok || r.steps === undefined) {
+      say(r.error ?? '探针失败', 'error')
+      return
+    }
+    probeSteps.value = r.steps
+    const bad = r.steps.filter(s => !s.ok).length
+    say(bad === 0 ? '探针完成：' + r.steps.length + ' 步都正常' : '探针完成：' + bad + ' 步失败，详见下方诊断报告', bad === 0 ? 'success' : 'error')
+  } catch {
+    say('探针失败：网络中断或服务未响应', 'error')
+  } finally {
+    probing.value = false
+  }
+}
+
+async function copyReport(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(report.value)
+    showToast('诊断报告已复制')
+  } catch {
+    say('浏览器不允许自动复制，请全选下方文本框内容手动复制', 'info')
+  }
+}
+
+async function saveReport(): Promise<void> {
+  try {
+    const r = await llmDiagSave(report.value)
+    if (r.ok) {
+      say('诊断报告已保存到 ' + r.path, 'success')
+      showToast('诊断报告已保存')
+    } else say(r.error ?? '保存失败', 'error')
+  } catch {
+    say('保存失败：网络中断或服务未响应', 'error')
+  }
+}
 
 function say(text: string, type: 'error' | 'success' | 'info' = 'info'): void {
   msg.value = text
@@ -129,6 +205,7 @@ async function poll(): Promise<void> {
     total.value = s.total ?? total.value
     failedCount.value = s.failed?.length ?? 0
     failedItems.value = (s.failed ?? []).map(f => ({ key: f.key, col: f.col }))
+    diag.value = s.diag ?? []
     if (changed) emit('done')   // 行文字变了：让表格文本框重新自适应高度
     if (s.finished === true) {
       stopPolling()
@@ -241,6 +318,14 @@ onBeforeUnmount(stopPolling)
             />
           </div>
         </v-form>
+        <div class="llm-row mt-3">
+          <v-btn variant="tonal" :loading="probing" :disabled="running" @click="probe(false)">连接探针</v-btn>
+          <v-btn variant="tonal" :loading="probing" :disabled="running" @click="probe(true)">长度探针</v-btn>
+          <v-btn variant="text" :disabled="running" @click="copyReport">复制诊断报告</v-btn>
+          <v-btn variant="text" :disabled="running" @click="saveReport">保存到数据目录</v-btn>
+        </div>
+        <v-textarea v-if="showReport" :model-value="report" label="诊断报告" variant="outlined" density="compact" readonly rows="8" class="mt-2" hide-details />
+        <p v-if="showReport" class="llm-hint mt-1">失败项会带出模型输出的开头 60 字（来自文档内容），外发前请看一眼。</p>
         <template v-if="running && total > 0">
           <v-progress-linear :model-value="pct" height="8" rounded class="mt-4" />
           <div class="llm-prog">

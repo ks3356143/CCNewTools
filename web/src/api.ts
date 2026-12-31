@@ -363,6 +363,17 @@ export function reportLlmStart(editKey: string, parallel: number, only?: Array<{
   return post('/api/report/llm', only === undefined ? { editKey, parallel } : { editKey, parallel, only })
 }
 
+/** 探针的一步：发了什么、结果如何 */
+export interface LlmProbeStep { name: string; chars: number; ok: boolean; ms: number; firstTokenMs: number; streamed: boolean; reply: string; finishReason: string; error: string }
+/** 探针（内网大模型失败排查）：短探针看模型是否正常应答；long=true 再发几条纯虚构的长文本看长度上限。内容不含文档 */
+export function llmProbe(c: { baseUrl: string; apiKey: string; model: string; long: boolean }): Promise<{ ok: boolean; error?: string; steps?: LlmProbeStep[] }> {
+  return post('/api/llm/probe', c)
+}
+/** 把诊断报告存到 数据/大模型诊断.txt */
+export function llmDiagSave(text: string): Promise<{ ok: boolean; error?: string; path?: string }> {
+  return post('/api/llm/diag/save', { text })
+}
+
 /** 任务进度与当前预览行（已完成的行已带大模型初稿；规则版原文仍在 rule3 / rule4，可逐格恢复） */
 export interface ReportLlmStatus {
   ok: boolean
@@ -373,6 +384,8 @@ export interface ReportLlmStatus {
   total?: number
   done?: number
   failed?: Array<{ no: number; key: string; col: 3 | 4; error: string }>
+  /** 每个生成项的诊断记录：提示词长度、耗时、首字耗时、是否流式、输出长度、finish_reason、错误、模型输出开头 */
+  diag?: Array<{ no: number; col: number; ok: boolean; ms: number; promptChars: number; outChars: number; firstTokenMs: number; streamed: boolean; finishReason: string; error: string; excerpt: string }>
   rows?: ReportPreviewRow[]
 }
 export function reportLlmStatus(jobId: string): Promise<ReportLlmStatus> {

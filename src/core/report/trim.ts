@@ -158,9 +158,25 @@ function smartTrim(text: string): string {
 const ENUM_MARK_RE = /(^|[\n。；;！？!?，,:：])[ \t　]*(?:[（(][ \t　]*(?:[a-zA-Z]{1,3}|[0-9]{1,2})[ \t　]*[）)](?!、)|[a-zA-Z]{1,3}[ \t　]*(?:[）)]|[.．](?![0-9])|、(?=[\u4e00-\u9fa5]))|[0-9]{1,2}[ \t　]*[）)、]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]|[一二三四五六七八九十]{1,3}、)[ \t　]*/g
 export const stripEnumMarks = (t: string): string => t.replace(ENUM_MARK_RE, '$1')
 
+/** 列3 开头的出处前缀（「软件需求规格说明3.2.1.1节」「需求规格说明3.2.1.1」）：功能性能指标只留指标内容（2026-12-31 用户口径：
+ *  同事写需求描述喜欢在前面加上出处）。只剥开头的出处 + 章节号（可带「节」和分隔标点）；剥完没有内容就原样保留，不产出空格。 */
+const REF_PREFIX_RE = /^[ \t　]*(?:《[^》\n]{0,40}需求规格说明》|(?:软件)?需求规格说明)[ \t　]*[0-9０-９]+(?:[.．][0-9０-９]+)*[ \t　]*节?[ \t　]*[、，,：:；;。.]?[ \t　]*/
+export function stripRefPrefix(raw: string): string {
+  const m = REF_PREFIX_RE.exec(raw)
+  if (m === null) return raw
+  const rest = raw.slice(m[0].length)
+  return rest.trim() === '' ? raw : rest
+}
+
+/** 需求描述为空的各种写法：空串、「--」、「/」（2026-12-31 用户：同事写「隐含需求」时需求描述常写「/」） */
+export function isEmptyDesc(raw: string): boolean {
+  const t = raw.trim()
+  return t === '' || t === '--' || t === '/' || t === '／'
+}
+
 /** 表38 列3 取文（按模式）：'--' 占位与空串一律置空 */
 export function metricOf(raw: string, mode: DescMode): string {
-  const t = stripEnumMarks(raw === '--' ? '' : raw)
+  const t = stripEnumMarks(stripRefPrefix(isEmptyDesc(raw) ? '' : raw))
   if (mode === 'full') return t.trim() === '' ? '' : t
   const out = mode === 'brief' ? briefTrim(t) : mode === 'smart' ? smartTrim(t) : clipLong(t)
   // 被截断的文本结尾停在分句标点上（；，、：）时换成句号收口，不留悬空的标点

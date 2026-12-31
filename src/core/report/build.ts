@@ -11,9 +11,9 @@ import { IssueCollector, STATIC_TYPES } from '../domain.ts'
 import { convertToTemplateData } from '../convert/index.ts'
 import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
-import { FAIL_RE, matchRow, newMatchCursor, rowKeyOf, segDropVariants, nameHit, normId, expandRangeIds } from '../regress/build.ts'
-import { metricOf, stripEnumMarks, type DescMode } from './trim.ts'
-import { proofText, shortSubName, type ProofMode } from './proof.ts'
+import { FAIL_RE, matchRow, newMatchCursor, rowKeyOf, segDropVariants, softNameHit, nameHit, normId, expandRangeIds } from '../regress/build.ts'
+import { metricOf, stripEnumMarks, stripRefPrefix, isEmptyDesc, type DescMode } from './trim.ts'
+import { proofText, shortSubName, subItemSummary, type ProofMode } from './proof.ts'
 
 /** 图片引用识别（2026-11-24 用户反馈"大纲/记录常引用如图，报告无图导致文字不符合逻辑"）：
  *  如图 / 见图 / 下图 / 示图 / 截图 / 图+编号（图3-1、（图2）） */
@@ -79,8 +79,8 @@ export interface UntestedDiag {
 
 /** 大模型生成列4 的依据材料（2026-12-30 用户口径：依据大纲测试项表格、测试记录和回归记录，先对应再精炼） */
 export interface ConfEvidence {
-  /** 大纲测试项表格原文 */
-  item: { name: string; itemId: string; typeName: string; trace: string; reqDesc: string; desc: string; method: string; criteria: string; trimmed: boolean }
+  /** 大纲测试项表格原文；reqEmpty = 需求描述为空（「/」「--」），列3 由测试子项内容总结 */
+  item: { name: string; itemId: string; typeName: string; trace: string; reqDesc: string; desc: string; method: string; criteria: string; trimmed: boolean; reqEmpty?: boolean }
   /** 各子项的记录证据（没匹配到记录的子项 expects / actuals 为空）；reg = 回归记录，有才有 */
   cases: Array<{ name: string; caseId: string; expects: string[]; actuals: string[]; fail: number; reg?: { expects: string[]; actuals: string[]; fail: number } }>
 }
@@ -239,7 +239,7 @@ function aggregate(
     }
     agg.matched++
     agg.rowOfRec.set(recIdx, row)
-    if (m.near) {
+    if (m.near && m.softName !== true) {
       issues.info('REPORT_ID_NEAR', '记录表 ' + rec.caseId + '（' + rec.caseName + '）的标识与大纲「' + (m.nearOf ?? row.caseId) + '」只差子项号段的字母（记录少写），已按近似匹配，请人工核对', rec.caseName)
     }
     // 异常处理（2026-12-26 复查）：整表没有判定、或执行状态不是「已执行」的记录不能算通过——
@@ -386,7 +386,7 @@ function diagnoseUntested(it: TestItem, myRows: CaseRow[], records: RecordCase[]
       add('大纲用例「' + r.mingcheng + '」：记录里有同名用例，' + diff + '；记录追踪项「' + (rec.traceItemName || '空') + '」（' + (rec.traceItemId || '空') + '），' + where(i))
     }
     if (byName.length > 0) continue
-    const sameBase = all.filter(x => base(x.rec.caseId) === base(r.caseId) || segDropVariants(base(x.rec.caseId)).some(v => v.variant === base(r.caseId)))
+    const sameBase = all.filter(x => base(x.rec.caseId) === base(r.caseId) || segDropVariants(base(x.rec.caseId)).some(v => v.variant === base(r.caseId) || (v.index > 0 && softNameHit(v.variant, base(r.caseId)))) || softNameHit(base(x.rec.caseId), base(r.caseId)))
     for (const { rec, i } of sameBase.slice(0, 2)) {
       add('大纲用例「' + r.mingcheng + '」（' + r.caseId + '）：记录里有同基形用例 ' + rec.caseId + '「' + rec.caseName + '」，但用例名不同，' + where(i))
     }
@@ -606,20 +606,21 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
       if (myRows.length > passed.size) noRecord.push(it.name + '（' + (myRows.length - passed.size) + ' 例未见记录）')
     }
     // 列3 功能性能指标 = 需求描述精简（批注59 口径不变；记录证明进列4 不进列3）；
-    // 需求描述为空（「--」）时兜底取测试项描述（2026-12-30 用户口径：兜底是测试项描述）
-    const rawDesc = it.reqDesc.trim() === '' || it.reqDesc.trim() === '--'
-      ? [...new Set(it.description.entries.map(e => e.summary.trim()).filter(s => s !== ''))].join('\n') || (it.description.shared ?? '').trim()
+    // 需求描述为空（「--」「/」）时兜底：把测试项描述的各子项稍微总结一下（2026-12-30 兜底取测试项描述；12-31 用户：不能留「/」，没有大模型也要稍微总结）
+    const emptyDesc = isEmptyDesc(it.reqDesc)
+    const rawDesc = emptyDesc
+      ? subItemSummary(it.description.entries.map(e => e.summary), it.description.shared ?? '')
       : it.reqDesc
     const metric = metricOf(rawDesc, descMode)
-    /** 列3 被规则精简过（描述太多）：大模型生成时给这一行摘出概括句 */
-    const trimmed = descMode !== 'full' && metric !== normDesc(stripEnumMarks(rawDesc))
+    /** 列3 被规则精简过（描述太多）：大模型生成时给这一行摘出概括句（剥掉的出处前缀不算精简；空描述的兜底总结也不算） */
+    const trimmed = !emptyDesc && descMode !== 'full' && metric !== normDesc(stripEnumMarks(stripRefPrefix(rawDesc)))
     if (trimmed) {
       changedDescs.push({ name: it.name, len: rawDesc.length })
     }
     evidence.set(rowKey, {
       item: {
         name: it.name, itemId: it.itemId, typeName: it.typeName, trace: it.traceRaw,
-        reqDesc: it.reqDesc, desc: it.descRaw, method: it.methodRaw, criteria: it.criteriaRaw, trimmed: trimmed
+        reqDesc: it.reqDesc, desc: it.descRaw, method: it.methodRaw, criteria: it.criteriaRaw, trimmed: trimmed, reqEmpty: emptyDesc
       },
       cases: myRows.map(r => {
         const rec = f.caseRecs.get(key + '\u0001' + r.caseId)

@@ -67,6 +67,15 @@ describe('M34 列4 整表测试回归', () => {
     expect(stripClaimMarks('第一步骤完成后软件正确显示')).toBe('第一步骤完成后软件正确显示')
   })
 
+  test('步骤位置短语剥掉：在第1步中 / 第3步中 / 在步骤2中 / 在第1步；句中夹着的「软件在步骤1点击…」与正常表述不碰（2026-12-31 用户）', () => {
+    expect(stripClaimMarks('软件正确显示，在第1步中，软件提示异常信息')).toBe('软件正确显示，软件提示异常信息')
+    expect(stripClaimMarks('在第1步中，在第3步中，软件正确调用发布函数')).toBe('软件正确调用发布函数')
+    expect(stripClaimMarks('在步骤2中，软件正确显示')).toBe('软件正确显示')
+    expect(stripClaimMarks('软件在步骤1点击新增后提示成功')).toBe('软件在步骤1点击新增后提示成功')
+    expect(stripClaimMarks('在第1步，软件正确显示')).toBe('软件正确显示')
+    expect(stripClaimMarks('第一步骤完成后软件正确显示')).toBe('第一步骤完成后软件正确显示')
+  })
+
   test('性能类措辞：可以查看到 → 可查看；告警 / 报警不并成「告、报警信息」（2026-12-30）', () => {
     expect(proofOf('性能测试', [{ name: '用例甲', expects: ['软件可以查看到 CPU 使用率'] }]).lines).toBe('用例甲：软件可查看CPU使用率')
     const r = proofOf('功能测试', [

@@ -4,6 +4,7 @@ import { extractOutline } from '../src/core/parse/outline.ts'
 import { extractRecordCases } from '../src/core/parse/record.ts'
 import { convertToTemplateData } from '../src/core/convert/index.ts'
 import { matchRow, newMatchCursor, type MatchResult } from '../src/core/regress/build.ts'
+import { matchCaseTitle } from '../src/core/parse/cases.ts'
 import { buildConfData } from '../src/core/report/build.ts'
 import { IssueCollector, DEFAULT_PARAMS } from '../src/core/domain.ts'
 
@@ -103,6 +104,78 @@ const VARIANTS: Variant[] = [
   { 写法: '名称过短', id: 'YL_ZZ_OTHER_1', name: '导出', want: null },
   { 写法: '标识、追踪、名称都无关', id: 'YL_ZZ_OTHER_1', name: '完全不同的用例', want: null }
 ]
+
+/** 软件名段写法（2026-12-31 用户）：需求标识写 XQ+软件名+_项码（XQABC_DT），记录用例写 YL_项码（YL_DT）；
+ *  子项号另起一段并带范围（需求 XQABC_SU_DEMO_SU01 ↔ 用例 YL_SU_DEMO_SU01-001~037） */
+const softSpec = (): DocSpec => ({
+  content: [
+    { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+    { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+    {
+      kind: 'tbl',
+      rows: itemTable('数据校验', 'XQABC_DT', [
+        [{ text: '追踪关系' }, { text: '隐含需求' }],
+        [{ text: '需求描述' }, { text: '/' }],
+        [DESC, '1.数据校验（XQABC_DT_DT01）\n数据校验综述。'],
+        [METHOD, '1.数据校验（XQABC_DT_DT01）\n1）执行操作，查看结果是否正确；']
+      ])
+    },
+    {
+      kind: 'tbl',
+      rows: itemTable('事件登记功能测试', 'XQABC_SU_DEMO', [
+        [{ text: '追踪关系' }, { text: '隐含需求' }],
+        [{ text: '需求描述' }, { text: '/' }],
+        [DESC, '1.事件登记功能测试（XQABC_SU_DEMO_SU01）\n事件登记综述。'],
+        [METHOD, '1.事件登记功能测试（XQABC_SU_DEMO_SU01）\n1）执行操作，查看结果是否正确；']
+      ])
+    }
+  ]
+})
+
+describe('M24 软件名段写法（需求 XQABC_DT ↔ 用例 YL_DT）', () => {
+  test('基线：大纲用例 YLABC_DT_001 / YLABC_SU_DEMO_001；子项标题（软件名粘在前缀后）能认出来', () => {
+    expect(rowsOf(softSpec()).map(r => r.caseId)).toEqual(['YLABC_DT_001', 'YLABC_SU_DEMO_001'])
+    expect(matchCaseTitle('1.配置文件数据校验（XQABC_DT_DT01）')).toEqual({ name: '配置文件数据校验', itemId: 'XQABC_DT_DT01' })
+    expect(matchCaseTitle('1.事件登记功能测试（XQABC_SU_DEMO_SU01）')).toEqual({ name: '事件登记功能测试', itemId: 'XQABC_SU_DEMO_SU01' })
+    expect(matchCaseTitle('1.指令正常功能测试（XQ_KZ_SU01）')).toEqual({ name: '指令正常功能测试', itemId: 'XQ_KZ_SU01' })
+    expect(matchCaseTitle('验证配置文件数据的完整性和格式正确性。')).toBeNull()
+  })
+
+  test('记录 YL_DT（不带尾号）与 YL_DT-001 → 数据校验；YL_SU_DEMO_SU01-001~037 与 -002 → 事件登记（多一段子项号 + 范围）', () => {
+    const rows = rowsOf(softSpec())
+    const recs = recOf([
+      recTable('YL_DT', '数据校验', ''),
+      recTable('YL_DT-001', '数据校验', ''),
+      recTable('YL_SU_DEMO_SU01-001~037', '事件登记功能测试', ''),
+      recTable('YL_SU_DEMO_SU01-002', '事件登记功能测试', '')
+    ])
+    for (const rec of recs) {
+      const m = matchRow(rows, rec)
+      expect(m?.row.caseId).toBe(rec.caseId.startsWith('YL_DT') ? 'YLABC_DT_001' : 'YLABC_SU_DEMO_001')
+      expect(m?.softName).toBe(true)
+    }
+  })
+
+  test('不误伤：第一段不是 YL / XQ 的不认（YLXX_DT_001 对 YLABC_DT_001）', () => {
+    const rows = rowsOf(softSpec())
+    expect(matchRow(rows, recOf([recTable('YLXX_DT_001', '别的名字', '')])[0])).toBeNull()
+  })
+
+  test('端到端：两个测试项都脱离「未测试」；软件名段匹配不出提示（2026-12-31 用户：只有一位同事这样写，能识别就行）', () => {
+    const outline = extractOutline(buildDocx(softSpec()), new IssueCollector())
+    const recs = extractRecordCases(buildDocx({
+      content: [
+        { kind: 'p', para: { text: '测试记录', heading: 1 } },
+        recTable('YL_DT', '数据校验', ''),
+        recTable('YL_SU_DEMO_SU01-001~037', '事件登记功能测试', '')
+      ]
+    }), new IssueCollector())
+    const data = buildConfData(outline, recs, [], DEFAULT_PARAMS)
+    expect(data.stats.untested).toBe(0)
+    expect(data.stats.firstPass).toBe(2)
+    expect(data.issues.some(i => i.code === 'REPORT_SOFT_NAME')).toBe(false)
+  })
+})
 
 describe('M24 匹配写法矩阵：三子项测试项', () => {
   const rows = rowsOf(multiSpec())

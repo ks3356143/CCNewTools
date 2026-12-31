@@ -3,7 +3,8 @@ import type { RawCase, IssueCollector } from '../domain.ts'
 
 /**
  * 用例标题行：n.名称（标识）——02 第六节。
- * 标识形如 XQ_SU_ZLPA_SU01（两个大写字母开头 + 下划线）。
+ * 标识形如 XQ_SU_ZLPA_SU01（两个大写字母开头 + 下划线）；软件名粘在前缀后面的也认
+ * （XQABC_DT_DT01、XQABC_SU_DEMO_SU01，2026-12-31 用户：原来不认，整格被当成一个用例）。
  * 容错（实测 A星大纲 V1.10）：编号后允许省略「.」「、」分隔符
  * （如「8宏动作与模板映射修改异常功能（XQ_SU_HHZM_SU08）」）；
  * 但编号后紧跟「）」的是普通步骤（m）开头），不作为标题。
@@ -12,7 +13,7 @@ import type { RawCase, IssueCollector } from '../domain.ts'
  * 行尾须恰为「（标识）」：正文句（综述/步骤）的标识后面还有内容，不会误命中。
  */
 export function matchCaseTitle(t: string): { name: string; itemId: string } | null {
-  const m = /^(?:\d{1,3}\s*)?(.+?)\s*[（(]\s*([A-Za-z]{2}_[A-Za-z0-9_]+)\s*[)）]\s*$/.exec(t)
+  const m = /^(?:\d{1,3}\s*)?(.+?)\s*[（(]\s*([A-Za-z]{2}[A-Za-z0-9]*_[A-Za-z0-9_]+)\s*[)）]\s*$/.exec(t)
   if (m === null) return null
   let name = m[1].trim()
   name = name.replace(/^[.、]\s*/, '')

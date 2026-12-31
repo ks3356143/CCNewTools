@@ -125,11 +125,17 @@ describe('M39 模型输出清理', () => {
 })
 
 /** 假的 OpenAI 兼容服务（127.0.0.1）：/v1/models 要 Bearer sk-test，/v1/chat/completions 按 chatMode 回 */
-let chatMode: 'ok' | 'fail' | 'long' | 'long-short' | 'long-fail' | 'long-dropnum' | 'col4-fail' = 'ok'
+let chatMode: 'ok' | 'fail' | 'long' | 'long-short' | 'long-fail' | 'long-dropnum' | 'col4-fail' | 'gw504' = 'ok'
+/** 假服务按 SSE 流式返回（服务端支持流式） */
+let mockStream = false
+/** 下一次对话请求回一次 504（网关超时），之后恢复正常 */
+let gw504Once = false
 /** 假服务每行慢这么久才回（测「停止」用） */
 let chatDelayMs = 0
 let chatCalls = 0
 let lastChat: any = null
+/** 假服务收到的全部对话请求（按系统提示词找列3 总结请求用） */
+const seenChats: any[] = []
 const mock = Bun.serve({
   port: 0,
   hostname: '127.0.0.1',
@@ -143,25 +149,41 @@ const mock = Bun.serve({
       const b = (await req.json()) as any
       chatCalls++
       lastChat = b
+      seenChats.push(b)
+      // 列3 请求：摘录（系统提示词带「摘出」）或空描述的总结（带「总结出」）
+      const sys = String(b.messages?.[0]?.content ?? '')
+      const col3 = sys.includes('摘出') || sys.includes('总结出')
       if (chatDelayMs > 0) await Bun.sleep(chatDelayMs)
       if (chatMode === 'fail') return new Response('boom', { status: 500 })
-      if (chatMode === 'col4-fail' && !String(b.messages?.[0]?.content ?? '').includes('摘出')) return new Response('boom', { status: 500 })
+      if (chatMode === 'gw504') return new Response('<html><head><title>504 Gateway Time-out</title></head></html>', { status: 504 })
+      if (gw504Once) { gw504Once = false; return new Response('<html><head><title>504 Gateway Time-out</title></head></html>', { status: 504 }) }
+      if (chatMode === 'col4-fail' && !col3) return new Response('boom', { status: 500 })
       if (chatMode === 'long') return Response.json({ choices: [{ message: { content: '长'.repeat(5000) } }] })
       const draft = String(b.messages?.[1]?.content ?? '')
       if (chatMode.startsWith('long-')) {
         // 第一遍给一段超长文字（含实测值 0.5s），第二遍（压缩请求）按 chatMode 回
-        if (!String(b.messages?.[0]?.content ?? '').includes('压缩')) {
+        if (!sys.includes('压缩')) {
           return Response.json({ choices: [{ message: { content: '长'.repeat(400) + '，响应时间0.5s；经过测试，符合需求' } }] })
         }
         if (chatMode === 'long-fail') return new Response('boom', { status: 500 })
         if (chatMode === 'long-dropnum') return Response.json({ choices: [{ message: { content: '压缩后要点；经过测试，符合需求' } }] })
         return Response.json({ choices: [{ message: { content: '压缩后要点，响应时间0.5s；经过测试，符合需求' } }] })
       }
-      // 列3 摘录请求（系统提示词里带「摘出」）
-      if (String(b.messages?.[0]?.content ?? '').includes('摘出')) {
-        return Response.json({ choices: [{ message: { content: '摘出的概括句。' } }] })
-      }
-      return Response.json({ choices: [{ message: { content: '模型改写：' + (draft.includes('项乙') ? '项乙要点' : '项丁要点') + '；经过测试，符合需求' } }] })
+      const reply = sys.includes('摘出') ? '摘出的概括句。'
+        : sys.includes('总结出') ? '总结出的指标。'
+          : '模型改写：' + (draft.includes('项乙') ? '项乙要点' : '项丁要点') + '；经过测试，符合需求'
+      if (!mockStream) return Response.json({ choices: [{ message: { content: reply } }] })
+      // 流式：分两块吐出，第二块带 finish_reason 与用量，最后 [DONE]
+      const enc = new TextEncoder()
+      const sse = (o: unknown): Uint8Array => enc.encode('data: ' + JSON.stringify(o) + '\n\n')
+      return new Response(new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(sse({ choices: [{ delta: { content: reply.slice(0, 3) } }] }))
+          c.enqueue(sse({ choices: [{ delta: { content: reply.slice(3) }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5 } }))
+          c.enqueue(enc.encode('data: [DONE]\n\n'))
+          c.close()
+        }
+      }), { headers: { 'content-type': 'text/event-stream' } })
     }
     return new Response('not found', { status: 404 })
   }
@@ -206,6 +228,24 @@ describe('M39 配置与模型列表接口（不依赖报告模板）', () => {
   test('生成列4：编辑标识非法 400；合法但无缓存 409', async () => {
     expect((await post('/api/report/llm', { editKey: 'nope' })).status).toBe(400)
     expect((await post('/api/report/llm', { editKey: '0'.repeat(12) + '-' + '1'.repeat(12) })).status).toBe(400)
+  })
+
+  test('探针：短探针 1 步、长度探针 4 步；公网地址被拒；诊断报告可存到数据目录', async () => {
+    const short = await post('/api/llm/probe', {})
+    expect(short.status).toBe(200)
+    expect(short.body.steps.map((s: any) => s.name)).toEqual(['短探针'])
+    expect(short.body.steps[0].ok).toBe(true)
+    expect(short.body.steps[0].reply).toContain('模型改写')
+    const long = await post('/api/llm/probe', { long: true })
+    expect(long.body.steps.map((s: any) => s.name)).toEqual(['短探针', '长度探针 6000 字', '长度探针 20000 字', '长度探针 60000 字'])
+    expect(long.body.steps.every((s: any) => s.ok && s.chars > 0)).toBe(true)
+    const pub = await post('/api/llm/probe', { baseUrl: 'http://8.8.8.8/v1' })
+    expect(pub.status).toBe(400)
+    expect(pub.body.error).toMatch(/公网/)
+    expect((await post('/api/llm/diag/save', { text: '  ' })).status).toBe(400)
+    const save = await post('/api/llm/diag/save', { text: '诊断报告内容' })
+    expect(save.body.ok).toBe(true)
+    expect(readFileSync(join(DATA, '大模型诊断.txt'), 'utf8')).toBe('诊断报告内容')
   })
 })
 
@@ -266,6 +306,24 @@ const OUTLINE_LONG = buildDocxBuffer({
     },
     { kind: 'p', para: { text: '性能测试', heading: 4, numId: 1, ilvl: 3 } },
     { kind: 'tbl', rows: itemTableRows('项丁', 'XQ_D') }
+  ]
+} as DocSpec)
+
+/** 大纲（项乙的需求描述写「/」、追踪关系隐含需求）：列3 规则版取子项内容的小结，大模型按子项内容总结出指标 */
+const OUTLINE_SLASH = buildDocxBuffer({
+  content: [
+    { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
+    { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
+    {
+      kind: 'tbl',
+      rows: [
+        [{ text: '测试项名称' }, { text: '项乙' }, { text: '测试项标识' }, { text: 'XQ_B' }, { text: '优先级' }, { text: '高' }],
+        [{ text: '追踪关系' }, { text: '隐含需求' }],
+        [{ text: '需求描述' }, { text: '/' }],
+        [DESC, '1.用例乙（XQ_B001）\n验证配置文件数据的完整性和格式正确性。'],
+        [METHOD, '1.用例乙（XQ_B001）\n1）执行操作，查看结果是否正确；']
+      ] as Cell[][]
+    }
   ]
 } as DocSpec)
 
@@ -505,6 +563,60 @@ describe.skipIf(!HAS_REPORT_TPL)('M39 大模型生成列3 / 列4（需报告模�
     expect(final.rows[0].col3).toBe('摘出的概括句。')
     await post('/api/report/edits', { editKey: g.editKey, clearAll: true })
   })
+
+  test('需求描述写「/」的隐含需求项：规则版列3 是子项内容的小结；大模型按子项内容总结出指标；逐项诊断可查', async () => {
+    chatMode = 'ok'
+    const g = await gen(OUTLINE_SLASH)
+    expect(g.rows[0].col3).toBe('配置文件数据的完整性和格式正确性。')
+    seenChats.length = 0
+    const { start, final } = await runJob(g.editKey)
+    expect(start.body.total).toBe(2)   // 列3 总结 + 列4
+    expect(final.done).toBe(2)
+    expect(final.rows[0].col3).toBe('总结出的指标。')
+    expect(final.rows[0].llm3).toBe('qwen-72b')
+    const sum = seenChats.find(c => String(c.messages?.[0]?.content ?? '').includes('总结出'))
+    expect(sum).toBeDefined()
+    expect(sum.messages[0].content).toContain('没有写需求描述')
+    expect(sum.messages[1].content).toContain('测试项名称：项乙')
+    expect(sum.messages[1].content).toContain('验证配置文件数据的完整性和格式正确性')
+    expect(final.diag.length).toBe(2)
+    expect(final.diag.every((d: any) => d.ok && d.promptChars > 0 && d.outChars > 0)).toBe(true)
+    await post('/api/report/edits', { editKey: g.editKey, clearAll: true })
+  })
+
+  test('流式返回：服务端按 SSE 逐块返回时拼出完整正文，诊断记流式与 finish_reason', async () => {
+    chatMode = 'ok'
+    mockStream = true
+    const g = await gen()
+    await post('/api/report/edits', { editKey: g.editKey, clearAll: true })
+    const { final } = await runJob(g.editKey)
+    expect(final.done).toBe(1)
+    expect(final.rows[0].col4).toBe('模型改写：项乙要点\n经过测试，符合需求')
+    expect(final.diag[0].streamed).toBe(true)
+    expect(final.diag[0].finishReason).toBe('stop')
+    mockStream = false
+    await post('/api/report/edits', { editKey: g.editKey, clearAll: true })
+  })
+
+  test('网关 504：隔 3 秒自动再试一次，第二次成功则该项算成功；两次都 504 才记失败', async () => {
+    chatMode = 'ok'
+    const g = await gen()
+    await post('/api/report/edits', { editKey: g.editKey, clearAll: true })
+    gw504Once = true
+    chatCalls = 0
+    const ok = await runJob(g.editKey)
+    expect(ok.final.done).toBe(1)
+    expect(ok.final.failed).toEqual([])
+    expect(chatCalls).toBe(2)
+    chatMode = 'gw504'
+    const bad = await runJob(g.editKey)
+    expect(bad.final.done).toBe(0)
+    expect(bad.final.failed.length).toBe(1)
+    expect(bad.final.failed[0].error).toMatch(/HTTP 504/)
+    expect(bad.final.diag[0].ok).toBe(false)
+    chatMode = 'ok'
+    await post('/api/report/edits', { editKey: g.editKey, clearAll: true })
+  }, 20000)   // 两次自动重试各等 3 秒，超过默认 5 秒超时
 
   test('模型服务不可用或输出离谱时规则版原样保留', async () => {
     const g = await gen()

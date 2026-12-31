@@ -86,17 +86,31 @@ export interface MatchResult {
   /** 近似匹配（记录子项号段少写末尾字母）；nearOf = 近似到的大纲侧标识，调用方点名请人工核对 */
   near?: boolean
   nearOf?: string
+  /** 记录用例标识没带软件名段（需求 XQABC_DT ↔ 用例 YL_DT），按去掉软件名匹配；调用方点名请人工核对 */
+  softName?: boolean
 }
 
 /** base 的段级变体（2026-11-27 同事揭晓的未匹配根因）：记录用例标识常比大纲多一段子项号
  *  （YL_SU_STJS_SU01_001 ↔ 大纲 YL_SU_STJS_001），精确/去尾号都够不着——删任一段后相等才认。
  *  工具二追踪对齐同款（导出共用）。 */
-export function segDropVariants(base: string): Array<{ variant: string; dropped: string }> {
+export function segDropVariants(base: string): Array<{ variant: string; dropped: string; index: number }> {
   const segs = base.split('_')
   if (segs.length < 3) return []
-  const out: Array<{ variant: string; dropped: string }> = []
-  for (let i = 0; i < segs.length; i++) out.push({ variant: segs.filter((_, k) => k !== i).join('_'), dropped: segs[i] })
+  const out: Array<{ variant: string; dropped: string; index: number }> = []
+  for (let i = 0; i < segs.length; i++) out.push({ variant: segs.filter((_, k) => k !== i).join('_'), dropped: segs[i], index: i })
   return out
+}
+
+/** 软件名段容错（2026-12-31 用户：需求标识写 XQ+软件名+_项码，记录用例写 YL_项码，如 XQABC_DT ↔ YL_DT）：
+ *  段数相同、其余段全等，第一段短的一方是 YL / XQ、长的一方是它后面多出 ≥2 位字母（软件名） */
+export function softNameHit(rec: string, row: string): boolean {
+  const a = rec.split('_')
+  const b = row.split('_')
+  if (a.length !== b.length || a.length < 2) return false
+  if (a.slice(1).join('_') !== b.slice(1).join('_')) return false
+  const short = a[0].length < b[0].length ? a[0] : b[0]
+  const long = a[0].length < b[0].length ? b[0] : a[0]
+  return (short === 'YL' || short === 'XQ') && /^[A-Z]+$/.test(long) && long.startsWith(short) && long.length - short.length >= 2
 }
 
 /** 段内字母缩写容错（2026-12-29 用户内网实测：记录子项号段比大纲少写末尾字母，GUI01 → GU01）：
@@ -220,10 +234,10 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
   }
   // 近似：记录子项号段少写末尾字母（GUI01 → GU01）；唯一命中或用例名能消歧才认，歧义不猜
   const near = rows.filter(r => idNear(recId, normId(r.caseId)))
-  if (near.length === 1) return { row: near[0], byName: false, kind: 'exact', baseCount: 1, near: true, nearOf: normId(near[0].caseId) }
+  if (near.length === 1) return { row: near[0], byName: false, kind: 'exact', baseCount: 1, near: true, nearOf: normId(near[0].caseId), softName: softNameHit(baseId(recId), baseId(normId(near[0].caseId))) }
   if (near.length > 1 && rec.caseName.trim() !== '') {
     const hit = near.find(r => looseName(r.mingcheng) === looseName(rec.caseName))
-    if (hit !== undefined) return { row: hit, byName: true, kind: 'exact', baseCount: near.length, near: true, nearOf: normId(hit.caseId) }
+    if (hit !== undefined) return { row: hit, byName: true, kind: 'exact', baseCount: near.length, near: true, nearOf: normId(hit.caseId), softName: softNameHit(baseId(recId), baseId(normId(hit.caseId))) }
   }
   const b = baseId(recId)
   if (b !== '') {
@@ -232,6 +246,12 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
       const p = pickByName(same, rec, cursor, 'b:' + b)
       return p.row === null ? null : { row: p.row, byName: p.byName, kind: 'base', baseCount: same.length }
     }
+    // 软件名段：记录 YL_项码 ↔ 大纲 YL+软件名+_项码（2026-12-31 用户）；其余段全等才认
+    const soft = rows.filter(r => softNameHit(b, baseId(normId(r.caseId))))
+    if (soft.length > 0) {
+      const p = pickByName(soft, rec, cursor, 'n:' + b)
+      return p.row === null ? null : { row: p.row, byName: p.byName, kind: 'base', baseCount: soft.length, softName: true }
+    }
     // 段级对齐：记录标识多一段子项号（YL_IO_RWGL_IO01_001 ↔ 大纲 YL_IO_RWGL_001）。
     // 删段候选必须全落同一个大纲基形（跨多个基形 = 歧义不猜）。落位优先级：
     // 用例级子项标识硬键（大纲标题（XQ_IO_RWGL_IO01）派生）→ 用例名 → 剥尾部序号用例名 → 子项号序数
@@ -239,11 +259,16 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
     // 记录追踪行的测试项名称收窄到唯一项。
     const cands: CaseRow[] = []
     let droppedSeg = ''
-    for (const { variant, dropped } of segDropVariants(b)) {
-      const es = rows.filter(r => baseId(normId(r.caseId)) === variant)
+    let softHit = false
+    for (const { variant, dropped, index } of segDropVariants(b)) {
+      // 软件名段只认「第一段保留为 YL / XQ」的变体：把记录第一段整个删掉再补软件名会把不同的软件名配到一起
+      const es = rows.filter(r => { const rb = baseId(normId(r.caseId)); return rb === variant || (index > 0 && softNameHit(variant, rb)) })
       if (es.length === 0) continue
       if (droppedSeg === '') droppedSeg = dropped
-      for (const e of es) if (!cands.includes(e)) cands.push(e)
+      for (const e of es) {
+        if (!cands.includes(e)) cands.push(e)
+        if (baseId(normId(e.caseId)) !== variant) softHit = true
+      }
     }
     if (cands.length > 0 && new Set(cands.map(r => baseId(normId(r.caseId)))).size === 1) {
       let pool = cands
@@ -259,24 +284,24 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
       }
       if (pool.length > 0) {
         const hardKey = (r: CaseRow): string => 'YL_' + normId(r.itemId).replace(/^XQ_/, '')
-        const hard = pool.filter(r => hardKey(r) === b)
-        if (hard.length === 1) return { row: hard[0], byName: true, kind: 'segdrop', baseCount: 1, segNote: droppedSeg }
+        const hard = pool.filter(r => hardKey(r) === b || softNameHit(b, hardKey(r)))   // 子项标识硬键也认软件名段
+        if (hard.length === 1) return { row: hard[0], byName: true, kind: 'segdrop', baseCount: 1, segNote: droppedSeg, softName: softHit || hardKey(hard[0]) !== b }
         const hardNear = pool.filter(r => idNear(b, hardKey(r)))
-        if (hardNear.length === 1) return { row: hardNear[0], byName: true, kind: 'segdrop', baseCount: 1, segNote: droppedSeg, near: true, nearOf: hardKey(hardNear[0]) }
+        if (hardNear.length === 1) return { row: hardNear[0], byName: true, kind: 'segdrop', baseCount: 1, segNote: droppedSeg, near: true, nearOf: hardKey(hardNear[0]), softName: softHit }
         const p = pickByName(pool, rec, cursor, 's:' + b)
         if (p.row === null) return null
-        if (p.byName || pool.length === 1) return { row: p.row, byName: p.byName, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
+        if (p.byName || pool.length === 1) return { row: p.row, byName: p.byName, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg, softName: softHit }
         const st = pool.filter(r => looseName(r.mingcheng) === stripTailNum(looseName(rec.caseName)))
-        if (st.length === 1) return { row: st[0], byName: true, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
+        if (st.length === 1) return { row: st[0], byName: true, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg, softName: softHit }
         // 用例名对不上 → 子项号序数兜底：序数段须有尾号数字、候选全落同一测试项同章节，
         // 序数在范围内才认（猜测性落位，调用方点名告警）
         const ordN = parseInt(/(\d{1,3})$/.exec(droppedSeg)?.[1] ?? '0', 10)
         const itemKeys = new Set(pool.map(r => r.itemItemId + '\0' + r.chapter))
         if (ordN >= 1 && ordN <= pool.length && itemKeys.size === 1) {
-        return { row: pool[ordN - 1], byName: false, kind: 'segdrop', baseCount: pool.length, segOrdinal: ordN, segNote: droppedSeg }
+        return { row: pool[ordN - 1], byName: false, kind: 'segdrop', baseCount: pool.length, segOrdinal: ordN, segNote: droppedSeg, softName: softHit }
         }
         // 序数也不成立：按出现顺序取（游标已在上方 pickByName 里推进过一轮，这里取回同一候选）
-        return { row: p.row, byName: false, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg }
+        return { row: p.row, byName: false, kind: 'segdrop', baseCount: pool.length, segNote: droppedSeg, softName: softHit }
       }
   }
   }
