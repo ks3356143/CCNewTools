@@ -7,7 +7,7 @@ import type { Issue } from '../types.ts'
  * 告警上千条时全量渲染会让第一屏明显卡顿（合成大纲 1500 条告警实测），信息不丢、点开即看全部。
  */
 const props = withDefaults(defineProps<{ issues: Issue[]; limit?: number; clickable?: boolean }>(), {
-  limit: 20, clickable: false
+  limit: 50, clickable: false
 })
 const emit = defineEmits<{ pick: [issue: Issue] }>()
 

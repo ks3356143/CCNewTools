@@ -334,6 +334,11 @@ describe('M42 列表折叠', () => {
     expect(f.shown.value).toEqual([9])
     expect(f.hidden.value).toBe(0)
   })
+
+  test('告警清单超过 50 行才折叠（用户 2026-12-31 拍板的阈值）', () => {
+    const sfc = readFileSync(join(import.meta.dir, '../web/src/components/IssueList.vue'), 'utf8')
+    expect(Number(/limit:\s*(\d+)/.exec(sfc)![1])).toBe(50)
+  })
 })
 
 describe('M42 保存失败不再静默', () => {
