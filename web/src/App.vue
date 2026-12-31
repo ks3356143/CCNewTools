@@ -15,6 +15,7 @@ import ReportScreen1 from './screens/ReportScreen1.vue'
 import ReportScreen2 from './screens/ReportScreen2.vue'
 import ToolsScreen from './screens/ToolsScreen.vue'
 import GenProgress from './components/GenProgress.vue'
+import Changelog from './components/Changelog.vue'
 import { Toaster, toast as ding } from '@yusufceng1z/ding-vue'
 
 // vite define 注入（来源根 package.json）；必须先绑到局部常量——模板里直接写裸标识符
@@ -161,6 +162,7 @@ function stepClick(n: number): void {
         </template>
       </nav>
       <div class="spacer" />
+      <Changelog v-if="store.view === 'home'" />
       <button class="icon-btn" title="使用说明" aria-label="使用说明" @click="about = true">
         <v-icon size="17">mdi-help-circle-outline</v-icon>
       </button>

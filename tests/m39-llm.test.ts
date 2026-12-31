@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll } from 'bun:test'
-import { mkdtempSync, existsSync, readFileSync } from 'node:fs'
+import { mkdtempSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import PizZip from 'pizzip'
@@ -8,7 +8,7 @@ import { handle } from '../src/server/app.ts'
 import { assertInternalUrl, cleanPolish, polishMessages, condenseMessages, cleanMetric, metricMessages, LEN_MAX } from '../src/server/api/llm.ts'
 import type { ConfEvidence } from '../src/core/report/build.ts'
 
-/** M39 内网大模型（只服务需求符合性列4 生成）：地址校验、输出清理、配置与模型列表接口、逐行生成与回退 */
+/** M39 内网大模型（只服务需求符合性列3 / 列4 生成）：地址校验、输出清理、配置（多条可切换）与模型列表接口、逐行生成与回退 */
 
 const DATA = mkdtempSync(join(tmpdir(), 'cc-m39-'))
 beforeAll(() => {
@@ -66,6 +66,9 @@ describe('M39 模型输出清理', () => {
     expect(m[0].content).toContain('摘出其中概括需求的那句话')
     expect(m[0].content).toContain('一般在第一段')
     expect(m[1].content).toContain('需求描述原文')
+    // 2026-12-31 用户：列3 大模型初稿里几句重复的话要合并成一句
+    expect(m[0].content).toContain('合并成一句')
+    expect(m[0].content).toContain('分别用于')
   })
 
   test('压缩提示词：压到字数上限以内，数值原样保留', () => {
@@ -141,7 +144,7 @@ const mock = Bun.serve({
   hostname: '127.0.0.1',
   async fetch(req) {
     const u = new URL(req.url)
-    if (u.pathname === '/v1/models') {
+    if (u.pathname.endsWith('/models')) {
       if (req.headers.get('authorization') !== 'Bearer sk-test') return new Response('unauthorized', { status: 401 })
       return Response.json({ data: [{ id: 'qwen-72b' }, { id: 'llama-3' }] })
     }
@@ -195,9 +198,12 @@ describe('M39 配置与模型列表接口（不依赖报告模板）', () => {
   const base = server.url.toString().replace(/\/$/, '')
   const post = (path: string, body: unknown): Promise<JsonResult> => postJson(base, path, body)
 
-  test('未配置时为空；公网地址不能保存', async () => {
+  test('新机器自带三套内置配置（当前是第一条）；公网地址不能保存', async () => {
     const r = await (await fetch(base + '/api/llm/config')).json() as any
-    expect(r).toEqual({ ok: true, baseUrl: '', model: '', hasKey: false })
+    expect(r.ok).toBe(true)
+    expect(r.active).toBe(1)
+    expect(r.profiles.map((p: any) => p.preset)).toEqual([true, true, true])
+    expect(r.profiles.map((p: any) => p.baseUrl)).toEqual(['http://192.168.0.63:11434/v1', 'http://192.168.0.63:8090/v1', 'http://192.168.0.63:8000/v1'])
     const pub = await post('/api/llm/config', { baseUrl: 'http://8.8.8.8/v1', apiKey: 'k', model: 'm' })
     expect(pub.status).toBe(400)
     expect(pub.body.error).toMatch(/公网/)
@@ -205,24 +211,67 @@ describe('M39 配置与模型列表接口（不依赖报告模板）', () => {
     expect((await post('/api/llm/config', '{不是 JSON')).status).toBe(400)
   })
 
-  test('保存后密钥不回前端；留空沿用已保存的密钥', async () => {
-    const save = await post('/api/llm/config', { baseUrl: MOCK + '/', apiKey: 'sk-test', model: '' })
-    expect(save.status).toBe(200)
-    expect(save.body).toEqual({ ok: true, baseUrl: MOCK, model: '', hasKey: true })
+  test('保存自己的配置并切换：密钥不回前端；更新时留空沿用这一条的密钥；切换只改当前项', async () => {
+    const two = MOCK.replace('/v1', '/v2')
+    const a = await post('/api/llm/config', { baseUrl: MOCK + '/', apiKey: 'sk-test', model: 'qwen-72b' })
+    expect(a.status).toBe(200)
+    expect(a.body.active).toBe(101)
+    expect(a.body.profiles.filter((p: any) => !p.preset)).toEqual([{ id: 101, baseUrl: MOCK, model: 'qwen-72b', hasKey: true, preset: false }])
+    const b = await post('/api/llm/config', { baseUrl: two, apiKey: 'sk-two', model: 'llama-3' })
+    expect(b.body.active).toBe(102)
+    expect(b.body.profiles.filter((p: any) => !p.preset).map((p: any) => p.id)).toEqual([101, 102])
     const text = await (await fetch(base + '/api/llm/config')).text()
     expect(text).not.toContain('sk-test')
-    expect(JSON.parse(readFileSync(join(DATA, '大模型配置.json'), 'utf8')).apiKey).toBe('sk-test')
-    const keep = await post('/api/llm/config', { baseUrl: MOCK, apiKey: '', model: 'qwen-72b' })
-    expect(keep.body).toEqual({ ok: true, baseUrl: MOCK, model: 'qwen-72b', hasKey: true })
+    expect(text).not.toContain('sk-two')
+    const keys = (): string[] => JSON.parse(readFileSync(join(DATA, '大模型配置.json'), 'utf8')).profiles.filter((p: any) => p.id >= 101).map((p: any) => p.apiKey)
+    expect(keys()).toEqual(['sk-test', 'sk-two'])
+    // 更新第二条：密钥留空沿用这一条的
+    const keep = await post('/api/llm/config', { id: 102, baseUrl: two, apiKey: '', model: 'llama-3.1' })
+    expect(keep.body.active).toBe(102)
+    expect(keep.body.profiles.find((p: any) => p.id === 102)).toEqual({ id: 102, baseUrl: two, model: 'llama-3.1', hasKey: true, preset: false })
+    expect(keys()).toEqual(['sk-test', 'sk-two'])
+    // 切换到第一条：当前项变、清单和密钥不变；不存在的 id 拒绝
+    const act = await post('/api/llm/config/activate', { id: 101 })
+    expect(act.body.active).toBe(101)
+    expect(act.body.profiles.filter((p: any) => !p.preset).map((p: any) => p.id)).toEqual([101, 102])
+    expect(keys()).toEqual(['sk-test', 'sk-two'])
+    expect((await post('/api/llm/config/activate', { id: 99 })).status).toBe(400)
   })
 
-  test('获取模型：密钥错报错；留空用已保存的；公网地址拒绝', async () => {
+  test('获取模型：密钥错报错；留空用当前配置的；表单地址不是当前配置时不带已保存的密钥；公网地址拒绝', async () => {
     const wrong = await post('/api/llm/models', { baseUrl: MOCK, apiKey: 'wrong' })
     expect(wrong.status).toBe(400)
     expect(wrong.body.error).toMatch(/获取模型失败.*401/)
     const ok = await post('/api/llm/models', {})
     expect(ok.body).toEqual({ ok: true, models: ['qwen-72b', 'llama-3'] })
+    // 当前配置是第一条；表单填的是另一条地址且没填密钥：不能把第一条的密钥发过去
+    const two = MOCK.replace('/v1', '/v2')
+    expect((await post('/api/llm/models', { baseUrl: two, apiKey: '' })).body.error).toMatch(/获取模型失败.*401/)
+    expect((await post('/api/llm/models', { baseUrl: two, apiKey: 'sk-test' })).body.ok).toBe(true)
     expect((await post('/api/llm/models', { baseUrl: 'http://8.8.8.8/v1' })).body.error).toMatch(/公网/)
+  })
+
+  test('旧版单条配置自动当作用户的第一条（内置三套仍在）', async () => {
+    writeFileSync(join(DATA, '大模型配置.json'), JSON.stringify({ baseUrl: MOCK, apiKey: 'sk-test', model: 'qwen-72b' }), 'utf8')
+    const r = await (await fetch(base + '/api/llm/config')).json() as any
+    expect(r.active).toBe(101)
+    expect(r.profiles.find((p: any) => p.id === 101)).toEqual({ id: 101, baseUrl: MOCK, model: 'qwen-72b', hasKey: true, preset: false })
+    expect(r.profiles.filter((p: any) => p.preset).length).toBe(3)
+    expect((await post('/api/llm/models', {})).body.ok).toBe(true)
+  })
+
+  test('内置配置：地址和密钥固定（改了也不生效、不落盘），只记模型；可切换', async () => {
+    const save = await post('/api/llm/config', { id: 2, baseUrl: 'http://example.com/v1', apiKey: 'sk-x', model: 'qwen-72b' })
+    expect(save.status).toBe(200)
+    expect(save.body.active).toBe(2)
+    expect(save.body.profiles.find((p: any) => p.id === 2)).toEqual({ id: 2, baseUrl: 'http://192.168.0.63:8090/v1', model: 'qwen-72b', hasKey: true, preset: true })
+    const file = JSON.parse(readFileSync(join(DATA, '大模型配置.json'), 'utf8'))
+    expect(file.profiles.filter((p: any) => p.id === 2)).toEqual([{ id: 2, baseUrl: '', apiKey: '', model: 'qwen-72b' }])
+    const text = await (await fetch(base + '/api/llm/config')).text()
+    expect(text).not.toContain('sk-x')
+    const act = await post('/api/llm/config/activate', { id: 1 })
+    expect(act.body.active).toBe(1)
+    expect(act.body.profiles.find((p: any) => p.id === 2).model).toBe('qwen-72b')
   })
 
   test('生成列4：编辑标识非法 400；合法但无缓存 409', async () => {
@@ -230,23 +279,6 @@ describe('M39 配置与模型列表接口（不依赖报告模板）', () => {
     expect((await post('/api/report/llm', { editKey: '0'.repeat(12) + '-' + '1'.repeat(12) })).status).toBe(400)
   })
 
-  test('探针：短探针 1 步、长度探针 4 步；公网地址被拒；诊断报告可存到数据目录', async () => {
-    const short = await post('/api/llm/probe', {})
-    expect(short.status).toBe(200)
-    expect(short.body.steps.map((s: any) => s.name)).toEqual(['短探针'])
-    expect(short.body.steps[0].ok).toBe(true)
-    expect(short.body.steps[0].reply).toContain('模型改写')
-    const long = await post('/api/llm/probe', { long: true })
-    expect(long.body.steps.map((s: any) => s.name)).toEqual(['短探针', '长度探针 6000 字', '长度探针 20000 字', '长度探针 60000 字'])
-    expect(long.body.steps.every((s: any) => s.ok && s.chars > 0)).toBe(true)
-    const pub = await post('/api/llm/probe', { baseUrl: 'http://8.8.8.8/v1' })
-    expect(pub.status).toBe(400)
-    expect(pub.body.error).toMatch(/公网/)
-    expect((await post('/api/llm/diag/save', { text: '  ' })).status).toBe(400)
-    const save = await post('/api/llm/diag/save', { text: '诊断报告内容' })
-    expect(save.body.ok).toBe(true)
-    expect(readFileSync(join(DATA, '大模型诊断.txt'), 'utf8')).toBe('诊断报告内容')
-  })
 })
 
 function itemTableRows(name: string, itemId: string): Cell[][] {
@@ -367,7 +399,7 @@ describe.skipIf(!HAS_REPORT_TPL)('M39 大模型生成列3 / 列4（需报告模�
     const g = await gen()
     const r = await post('/api/report/llm', { editKey: g.editKey })
     expect(r.status).toBe(400)
-    expect(r.body.error).toMatch(/请先填写/)
+    expect(r.body.error).toMatch(/获取模型/)
     await post('/api/llm/config', { baseUrl: MOCK, apiKey: 'sk-test', model: 'qwen-72b' })
   })
 
@@ -579,12 +611,10 @@ describe.skipIf(!HAS_REPORT_TPL)('M39 大模型生成列3 / 列4（需报告模�
     expect(sum.messages[0].content).toContain('没有写需求描述')
     expect(sum.messages[1].content).toContain('测试项名称：项乙')
     expect(sum.messages[1].content).toContain('验证配置文件数据的完整性和格式正确性')
-    expect(final.diag.length).toBe(2)
-    expect(final.diag.every((d: any) => d.ok && d.promptChars > 0 && d.outChars > 0)).toBe(true)
     await post('/api/report/edits', { editKey: g.editKey, clearAll: true })
   })
 
-  test('流式返回：服务端按 SSE 逐块返回时拼出完整正文，诊断记流式与 finish_reason', async () => {
+  test('流式返回：服务端按 SSE 逐块返回时拼出完整正文', async () => {
     chatMode = 'ok'
     mockStream = true
     const g = await gen()
@@ -592,8 +622,6 @@ describe.skipIf(!HAS_REPORT_TPL)('M39 大模型生成列3 / 列4（需报告模�
     const { final } = await runJob(g.editKey)
     expect(final.done).toBe(1)
     expect(final.rows[0].col4).toBe('模型改写：项乙要点\n经过测试，符合需求')
-    expect(final.diag[0].streamed).toBe(true)
-    expect(final.diag[0].finishReason).toBe('stop')
     mockStream = false
     await post('/api/report/edits', { editKey: g.editKey, clearAll: true })
   })
@@ -613,7 +641,6 @@ describe.skipIf(!HAS_REPORT_TPL)('M39 大模型生成列3 / 列4（需报告模�
     expect(bad.final.done).toBe(0)
     expect(bad.final.failed.length).toBe(1)
     expect(bad.final.failed[0].error).toMatch(/HTTP 504/)
-    expect(bad.final.diag[0].ok).toBe(false)
     chatMode = 'ok'
     await post('/api/report/edits', { editKey: g.editKey, clearAll: true })
   }, 20000)   // 两次自动重试各等 3 秒，超过默认 5 秒超时

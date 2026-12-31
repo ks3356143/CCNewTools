@@ -77,6 +77,15 @@ const PAREN_RUN_RE = /(?:[（(][ \t]*(?:[a-zA-Z]|[0-9０-９]{1,2})[ \t]*[）)][
 const REF_IN_RE = /(?:如|见|详见|参见|另见|参照|附).{0,6}?(?:图|截图|照片|影像|备注|附件|附图|附表)/
 const REF_TAG_RE = /^(?:图片|图|截图|照片|影像|备注|附件|附图|附表)\s*[0-9０-９一二三四五六七八九十\-—~～.．]*$/
 
+/** 「槽 2、槽 4、槽 5、槽 6」这种「名词 + 编号」的并列：编号是名字的一部分，不是条目编号
+ *  （2026-12-31 用户：被剥成「槽，槽，槽，槽6」）——编号前后是同一个名词就原样保留 */
+function isNameNumber(str: string, off: number, len: number): boolean {
+  const run = /^[一-龥]+/.exec(str.slice(off + len))?.[0] ?? ''
+  const before = str.slice(0, off).replace(/[ \t　]+$/, '')
+  for (let n = 1; n <= Math.min(6, run.length); n++) if (before.endsWith(run.slice(0, n))) return true
+  return false
+}
+
 /** 编号夹在文字中间时：前面是「支持/包括…」这类动词就当没编号（直接删），否则换成逗号把前后断开 */
 const AFTER_VERB_RE = /(?:支持|包括|包含|具有|具备|提供|含|为|是|有|按|对|及|和|与|或|等|共)$/
 function markOut(off: number, str: string): string {
@@ -95,7 +104,7 @@ export function stripClaimMarks(t: string): string {
     })
     .replace(STEP_PLACE_RE, '')
     .replace(STEP_MARK_RE, (_m: string, off: number, str: string) => markOut(off, str))
-    .replace(CLAIM_MARK_RE, (_m: string, off: number, str: string) => markOut(off, str))
+    .replace(CLAIM_MARK_RE, (_m: string, off: number, str: string) => isNameNumber(str, off, _m.length) ? _m : markOut(off, str))
     // 括号里的图片/备注/附件引用（（见图3）、（如图 2 所示）、（图片见备注1）、（见备注2）、（详见附件1））：表38 不含图也不含备注，留在结论里读不通
     .replace(/[（(][^（）()]{0,30}[）)]/g, m => REF_IN_RE.test(m.slice(1, -1)) || REF_TAG_RE.test(m.slice(1, -1)) ? '' : m)
     // 数字、字母旁边的空格去掉（610 Mbps → 610Mbps，CPU 占用率 35% → CPU占用率35%，3.5 秒 → 3.5秒）；~ 号前后不留空格（001 ~ 005 → 001~005）；
@@ -170,8 +179,31 @@ function claimOf(summary: string): string {
 
 /** 句子切分（句号、分号、问号、叹号、换行） */
 const SENT_SPLIT = /[。；;？?！!\n]/
-/** 两条要点是不是同一条：相等；或互为子串且数字、否定词个数相同（「软件未保存数据」不是「软件保存数据」，2026-12-29） */
-const sameText = (a: string, b: string): boolean => a === b || ((a.includes(b) || b.includes(a)) && polarityOf(a) === polarityOf(b) && numbersOf(a) === numbersOf(b))
+/** 按句切分。引号没闭合时的换行是引文里的折行（「并提示"\n数据校验失败"（对象2）」），不是句子边界——
+ *  照切会把一句话切成两半残片（2026-12-31 用户实测：列4 出现「并提示"（对象2」这种残缺的引号）。 */
+function splitSentences(text: string): string[] {
+  const out: string[] = []
+  let buf = ''
+  let quotes = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '"' || ch === '“' || ch === '”') quotes++
+    if (ch === '\n' && quotes % 2 !== 0) {
+      // 引文里的折行：直接接上（英文单词之间才留一个空格）
+      if (/[A-Za-z0-9]$/.test(buf) && /^[A-Za-z0-9]/.test(text.slice(i + 1))) buf += ' '
+      continue
+    }
+    if (SENT_SPLIT.test(ch)) {
+      if (buf.trim() !== '') out.push(buf)
+      buf = ''
+    } else buf += ch
+  }
+  if (buf.trim() !== '') out.push(buf)
+  return out
+}
+/** 两条要点是不是同一条：相等；或互为子串（短的那条至少 6 字）且数字、否定词个数相同（「软件未保存数据」不是「软件保存数据」，2026-12-29） */
+const sameText = (a: string, b: string): boolean => a === b ||
+  (Math.min(a.length, b.length) >= 6 && (a.includes(b) || b.includes(a)) && polarityOf(a) === polarityOf(b) && numbersOf(a) === numbersOf(b))
 
 /** 记录期望 → 结果要点：取前两条不重复的期望句（描述格给不出子项要点时用）。
  *  整句只说操作（「进入…界面，点击新增」）的不是要点；去重按「去掉句首软件与句尾标点」后的文本算，互为子串算同一条并取更完整的那条 */
@@ -179,7 +211,7 @@ function claimFromExpects(expects: string[]): string {
   const out: string[] = []
   const keyOf = (t: string): string => t.replace(/^软件/, '').replace(/[，,。.；;、\s]+$/, '')
   for (const e of expects) {
-    for (const c of e.split(SENT_SPLIT).map(s => stripClaimMarks(s).trim()).filter(s => keyOf(s) !== '')) {
+    for (const c of splitSentences(e).map(s => stripClaimMarks(s).trim()).filter(s => keyOf(s) !== '')) {
       const all = c.split(/[，,]/).map(x => x.trim()).filter(x => x !== '')
       if (all.every(x => isActionOnly(x) || isOperation(x))) continue
       // 「与期望结果一致」这类套话不进结论——但剩下的分句里得还有结果（「点击新增，提示成功」剔了只剩操作）
@@ -456,11 +488,75 @@ function lineOf(names: string[], claim: string, extra = ''): string {
 /** 性能类测试项（2026-12-30 用户口径）：列4 把记录实测结果里的量化内容全部写出；取不到量化内容的子项按测试项描述兜底 */
 const QUANT_TYPES: ReadonlySet<string> = new Set(['性能测试', '余量测试', '强度测试'])
 
+/** 公式（1-（954.16/1000/8）*100%=88.07300%、1-7.57134%=92.42866%）只留等号后的结果；小数末尾的 0 去掉（值不变） */
+function formulaResult(v: string): string {
+  const eq = /=\s*(-?[0-9０-９]+(?:[.．][0-9０-９]+)?\s*[%％A-Za-zμµΩ°℃‰]*)\s*$/.exec(v)
+  const t = (eq !== null ? eq[1] : v).trim()
+  return t.replace(/([.．]\d*?[1-9])0+(?=\D|$)/g, '$1').replace(/[.．]0+(?=\D|$)/, '')
+}
+/** 行文里的公式（「余量为1-7.57134%=92.42866%」「余量：1-（…）*100%=88.07%」）：等号左边带运算符才认，只留结果 */
+const INLINE_FORMULA_RE = /((?:为|是|等于|[：:]|^)\s*)[^\s，,。；;：:]{0,30}?[+\-*/×÷）)][^\s，,。；;：:]{0,30}?=\s*(-?[0-9０-９]+(?:[.．][0-9０-９]+)?\s*[%％A-Za-zμµΩ°℃‰]*)(?=$|[，,。；;：:\s])/g
+const DUMP_DATA_RE = /^([^：:，。；;]{1,24})[：:]\s*(.+)$/
+const DUMP_NUM_RE = /[0-9０-９]+(?:[.．][0-9０-９]+)?/g
+
+/** 性能类实测结果整格是「说明行 + 多行「名称：数值」」的流水时（2026-12-31 用户：列4 直接把整格粘出来，
+ *  「954.16mcore槽4」粘成一行、公式也照抄）：按说明行分段，同句式的多行数值并成「…分别为…、…」，
+ *  公式只留等号后的结果；说明行里已经列了这些名称就不再重复 */
+function tidyDump(raw: string): string {
+  const lines = raw.split('\n').map(l => l.trim()).filter(l => l !== '')
+  const isData = (l: string): boolean => {
+    const m = DUMP_DATA_RE.exec(l)
+    return m !== null && /[0-9０-９]/.test(m[2]) && m[2].length <= 60
+  }
+  if (lines.length < 3 || lines.filter(isData).length < 2) return raw
+  const out: string[] = []
+  let lead = ''
+  let parts: string[] = []
+  const flush = (): void => {
+    if (parts.length === 0) { if (lead !== '') out.push(lead) } else out.push(lead + parts.join('，'))
+    lead = ''
+    parts = []
+  }
+  let i = 0
+  while (i < lines.length) {
+    const l = lines[i]
+    if (!isData(l)) {
+      flush()
+      lead = l.replace(/如下(?:所示)?[：:]?$/, '')
+      i++
+      continue
+    }
+    const groups = new Map<string, Array<{ label: string; value: string }>>()
+    while (i < lines.length && isData(lines[i])) {
+      const m = DUMP_DATA_RE.exec(lines[i]) as RegExpExecArray
+      const v = formulaResult(m[2])
+      const shape = v.replace(DUMP_NUM_RE, '#')
+      if (!groups.has(shape)) groups.set(shape, [])
+      groups.get(shape)!.push({ label: m[1].trim(), value: v })
+      i++
+    }
+    for (const g of groups.values()) {
+      if (g.length < 2) { parts.push(g[0].label + '：' + g[0].value); continue }
+      const labels = [...new Set(g.map(b => b.label))].join('、')
+      const values = g.map(b => b.value).join('、')
+      // 说明行里已经列了这些名称：直接接「分别为」；短说明（「余量」）写成「各名称的余量分别为」；长的用冒号隔开
+      const told = g.every(b => lead.includes(b.label))
+      if (parts.length > 0 || lead === '') parts.push((told ? '' : labels) + '分别为' + values)
+      else if (told) parts.push('分别为' + values)
+      else if (lead.length <= 8) { parts.push(labels + '的' + lead + '分别为' + values); lead = '' }
+      else parts.push('：' + labels + '分别为' + values)
+    }
+  }
+  flush()
+  return out.join('，')
+}
+
 /** 实测结果整格文字里带数字（日期不算）才算量化；与期望原文相同的只是复述，不算实测 */
 function quantCells(actuals: string[], expects: string[]): string[] {
   const out: string[] = []
   for (const a of actuals) {
-    const t = affirmative(stripClaimMarks(a).split(/[，,]/).filter(c => !isFigureRef(c)).join('，').replace(/\s+/g, ' ').trim()).replace(/[，,。.；;]+$/, '')
+    const t = affirmative(tidyDump(stripClaimMarks(a)).replace(INLINE_FORMULA_RE, (_m: string, pre: string, res: string) => pre + formulaResult(res))
+      .split(/[，,]/).filter(c => !isFigureRef(c)).join('，').replace(/\s+/g, ' ').trim()).replace(/[，,。.；;]+$/, '')
     if (t === '' || !/[0-9０-９]/.test(t.replace(/[0-9]{4}年[0-9]{1,2}月([0-9]{1,2}日)?/g, ''))) continue
     const k = coverKey(t)
     if (expects.some(e => coverKey(e) === k) || out.some(o => coverKey(o) === k)) continue
@@ -805,7 +901,7 @@ function recordPoints(texts: string[], measured: boolean): string[] {
   const seen: string[] = []
   const out: string[] = []
   for (const e of texts) {
-    for (const s of e.split(SENT_SPLIT).map(x => stripClaimMarks(x).trim())) {
+    for (const s of splitSentences(e).map(x => stripClaimMarks(x).trim())) {
       const cs = s.split(/[，,]/).map(x => x.trim())
         .filter(x => x !== '' && !isActionOnly(x) && !isOperation(x) && !isFigureRef(x) && !BOILERPLATE_RE.test(x) && !META_RE.test(x) && (!measured || (/[0-9０-９]/.test(x) && !/^[0-9]{4}年[0-9]{1,2}月/.test(x))))
       if (cs.length === 0) continue
@@ -830,8 +926,10 @@ function isDuplicate(a: string, b: string): boolean {
   const k = coverKey(a)
   const pk = coverKey(b)
   const same = polarityOf(a) === polarityOf(b) && numbersOf(a) === numbersOf(b)
-  // 互含也要数字、否定词个数相同：「软件未通过测试」去掉句首「软件」后含「通过测试」，但不是同一条
-  if (same && (k.includes(pk) || pk.includes(k))) return true
+  if (same && k === pk) return true
+  // 互含也要数字、否定词个数相同：「软件未通过测试」去掉句首「软件」后含「通过测试」，但不是同一条；
+  // 短的那条至少 6 字——四五个字的片段（子项名这类）被长句包含不算同一条（2026-12-31：否则「并提示"数据校验」被「数据校验」吞掉，只剩半句）
+  if (same && Math.min(k.length, pk.length) >= 6 && (k.includes(pk) || pk.includes(k))) return true
   if (!same) return false
   if (jaccard(bigrams(a.replace(/^软件/, '')), bigrams(b.replace(/^软件/, ''))) < 0.5) return false
   let cp = 0
@@ -878,22 +976,26 @@ function tailAfter(raw: string, pk: string): string {
 /** 一条记录要点里还没被现有证明覆盖的部分：已覆盖的分句剥掉；整条是某分句的扩写（「查询结果正确并支持导出」对「查询结果正确」）时只留扩写的尾巴；没有则空串。
  *  strict = 实测数据：只有整句照抄过才算覆盖（指标与实测值不是一回事，「上下行并发最大传输速率不小于50Mbps」盖不住「…为291Mbps」） */
 function uncovered(extra: string, pieces: string[], strict: boolean): string {
+  /** 补充要点得是完整的一句：引号、括号不成对的残片（「并提示"」「失败"（对象2）」）和没有结果的括号标注（「（对象2）」）不进结论 */
+  const intact = (t: string): string =>
+    (t.match(/["“”]/g) ?? []).length % 2 === 0 && (t.match(/[（(]/g) ?? []).length === (t.match(/[）)]/g) ?? []).length ? t : ''
+  const keep = (t: string): string => hasResult(t) ? intact(t) : ''
   const k = coverKey(extra)
   const all = coverKey(pieces.join(''))
   if (all.includes(k)) return ''
   const k2 = k.replace(/均|都|全部|所有|各|每/g, '')
   if (k2 !== k && all.includes(k2)) return ''
-  if (strict) return extra
+  if (strict) return intact(extra)
   const clauses = pieces.flatMap(p => p.split(/[，,：:]/))
   const parts = extra.split(/[，,]/)
   const kept = parts.filter(c => !clauseCovered(c, clauses))
-  if (kept.length === parts.length) return extra
-  if (kept.length > 0) return kept.join('，')
+  if (kept.length === parts.length) return keep(extra)
+  if (kept.length > 0) return keep(kept.join('，'))
   for (const p of clauses) {
     const pk = coverKey(p)
     if (pk.length < 4 || !k.includes(pk) || k.length - pk.length < 4) continue
     const rest = tailAfter(extra, pk)
-    if (rest !== '' && NO_VERB_RE.test(rest) && !clauseCovered(rest, clauses)) return rest
+    if (rest !== '' && NO_VERB_RE.test(rest) && !clauseCovered(rest, clauses)) return intact(rest)
   }
   return ''
 }

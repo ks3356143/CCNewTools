@@ -16,7 +16,7 @@ import { recordParse, recordGenerated, projectId, readProjectSource, loadProject
 import { appendLog } from '../log.ts'
 import { templateFile, logUploadStart, errMsg, readUpload, trySaveGenerated } from './shared.ts'
 import { resolveOutlineForRegress } from './regress.ts'
-import { loadLlmConfig, chat, polishMessages, cleanPolish, condense, metricMessages, metricSummaryMessages, cleanMetric, LEN_MAX, type LlmConfig, type ChatMeta, type ChatMessage } from './llm.ts'
+import { activeLlm, chat, polishMessages, cleanPolish, condense, metricMessages, metricSummaryMessages, cleanMetric, LEN_MAX, type LlmProfile, type ChatMessage } from './llm.ts'
 
 /** 工具四选文件预检（遗留复查）：选完立刻用现有解析能力识别文档类型，选错就地报错，不必等点「生成」。只读不落盘。
  *  expect=outline → 大纲解析（没有「测试项及方法」章节即不是大纲）；
@@ -322,22 +322,6 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
 
 // —— 大模型生成列4：后台任务 + 进度轮询（2026-12-30 内网反馈：一次请求等几分钟，看不到进度）——
 
-/** 每个生成项的诊断记录（2026-12-31 用户：内网大模型很多行一直失败、原因不明）：
- *  提示词长度、耗时、首字耗时、是否流式、输出长度、finish_reason、错误、模型输出开头（60 字） */
-export interface LlmDiag {
-  no: number
-  col: 3 | 4
-  ok: boolean
-  ms: number
-  promptChars: number
-  outChars: number
-  firstTokenMs: number
-  streamed: boolean
-  finishReason: string
-  error: string
-  excerpt: string
-}
-
 interface LlmJob {
   id: string
   editKey: string
@@ -345,7 +329,6 @@ interface LlmJob {
   total: number
   done: number
   failed: Array<{ no: number; key: string; col: 3 | 4; error: string }>
-  diag: LlmDiag[]
   finished: boolean
   cancelled: boolean
   controllers: Set<AbortController>
@@ -356,7 +339,7 @@ interface LlmTask { r: PreviewRow; col: 3 | 4 }
 
 async function runLlmJob(
   job: LlmJob, cached: CachedBuild, tasks: LlmTask[],
-  all: ReportEdits, set: Record<string, ReportRowEdit>, cfg: LlmConfig, parallel: number
+  all: ReportEdits, set: Record<string, ReportRowEdit>, cfg: Omit<LlmProfile, 'id'>, parallel: number
 ): Promise<void> {
   const queue = [...tasks]
   const worker = async (): Promise<void> => {
@@ -364,27 +347,21 @@ async function runLlmJob(
       const { r, col } = queue.shift() as LlmTask
       const ac = new AbortController()
       job.controllers.add(ac)
-      const t0 = Date.now()
-      const box: { meta: ChatMeta | null } = { meta: null }
-      const onMeta = (m: ChatMeta): void => { box.meta = m }
       /** 发给模型；网关超时（502 / 503 / 504）是暂时性的，隔 3 秒再试一次（2026-12-31 内网诊断：nginx 60 秒读超时） */
       const ask = async (msgs: ChatMessage[]): Promise<string> => {
         for (let attempt = 1; ; attempt++) {
           try {
-            return await chat(cfg.baseUrl, cfg.apiKey, cfg.model, msgs, ac.signal, onMeta)
+            return await chat(cfg.baseUrl, cfg.apiKey, cfg.model, msgs, ac.signal)
           } catch (e) {
             if (attempt >= 2 || job.cancelled || !/HTTP (?:502|503|504)\b/.test(errMsg(e))) throw e
             await Bun.sleep(3000)
           }
         }
       }
-      let promptChars = 0
-      let outChars = 0
       try {
         const at = new Date().toISOString()
         if (col === 4) {
           const msgs = polishMessages(r.col3, r.rule4, cached.data.evidence.get(r.key))
-          promptChars = msgs.reduce((a, m) => a + m.content.length, 0)
           let text = cleanPolish(await ask(msgs), cached.proofMode, r.rule4)
           // 超过字数上限再精炼一遍（内网反馈「有些非常长」）；第二遍失败或没变短就保留第一遍
           if (text.length > LEN_MAX) {
@@ -395,31 +372,22 @@ async function runLlmJob(
             }
           }
           if (text.length > 1500) throw new Error('模型输出过长（超过 1500 字），疑似异常，已丢弃')
-          outChars = text.length
           set[r.key] = { ...set[r.key], c4: text, llm: { model: cfg.model, at: at } }
         } else {
           // 需求描述为空（「/」「--」）的行：按测试子项内容总结出指标；描述太多的行：摘出概括句
           const ev = cached.data.evidence.get(r.key)
           const msgs = ev?.item.reqEmpty === true ? metricSummaryMessages(ev.item) : metricMessages(ev?.item.reqDesc ?? '')
-          promptChars = msgs.reduce((a, m) => a + m.content.length, 0)
           const text = cleanMetric(await ask(msgs))
           if (text.length > 400) throw new Error('模型摘出的需求描述过长（超过 400 字），已丢弃')
-          outChars = text.length
           set[r.key] = { ...set[r.key], c3: text, llm3: { model: cfg.model, at: at } }
         }
         all.sets[job.editKey] = set
         saveReportEdits(job.outlineId, all)   // 逐行落盘：中途停止或服务重启，已完成的行不丢
         job.done++
-        job.diag.push({ no: r.no, col: col, ok: true, ms: Date.now() - t0, promptChars: promptChars, outChars: outChars, firstTokenMs: box.meta?.firstTokenMs ?? 0, streamed: box.meta?.streamed ?? false, finishReason: box.meta?.finishReason ?? '', error: '', excerpt: '' })
       } catch (e) {
         if (!job.cancelled) {
           const msg = errMsg(e)
           job.failed.push({ no: r.no, key: r.key, col: col, error: (col === 3 ? '列3：' : '') + msg })
-          job.diag.push({
-            no: r.no, col: col, ok: false, ms: Date.now() - t0, promptChars: promptChars, outChars: box.meta?.content.length ?? 0,
-            firstTokenMs: box.meta?.firstTokenMs ?? 0, streamed: box.meta?.streamed ?? false,
-            finishReason: box.meta?.finishReason ?? '', error: msg, excerpt: (box.meta?.content ?? '').replace(/\s+/g, ' ').slice(0, 60)
-          })
         }
       } finally {
         job.controllers.delete(ac)
@@ -457,9 +425,9 @@ export async function apiReportLlm(req: Request): Promise<Response> {
   if (llmJob !== null && !llmJob.finished) {
     return Response.json({ ok: false, error: '正在生成中，请等它结束或先点「停止」' }, { status: 409 })
   }
-  const cfg = loadLlmConfig()
+  const cfg = activeLlm()
   if (cfg.baseUrl === '' || cfg.model === '') {
-    return Response.json({ ok: false, error: '请先填写 Base URL、获取模型并选中模型' }, { status: 400 })
+    return Response.json({ ok: false, error: '请先点「获取模型」并选中模型' }, { status: 400 })
   }
   const rows = withEdits(cached.data, editKey)
   const all = loadReportEdits(outlineId)
@@ -489,7 +457,7 @@ export async function apiReportLlm(req: Request): Promise<Response> {
   const parallel = Math.min(8, Math.max(1, Math.round(Number(body.parallel) || 3)))
   const job: LlmJob = {
     id: crypto.randomUUID(), editKey: editKey, outlineId: outlineId, total: picked.length,
-    done: 0, failed: [], diag: [], finished: false, cancelled: false, controllers: new Set()
+    done: 0, failed: [], finished: false, cancelled: false, controllers: new Set()
   }
   llmJob = job
   void runLlmJob(job, cached, picked, all, set, cfg, parallel)
@@ -508,7 +476,7 @@ export function apiReportLlmStatus(url: URL): Response {
   }
   const rows = withEdits(cached.data, job.editKey)
   return Response.json({
-    ok: true, finished: job.finished, cancelled: job.cancelled, total: job.total, done: job.done, failed: job.failed, diag: job.diag,
+    ok: true, finished: job.finished, cancelled: job.cancelled, total: job.total, done: job.done, failed: job.failed,
     rows: rows, edited: editedCount(rows)
   })
 }

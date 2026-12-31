@@ -11,31 +11,67 @@ import { errMsg } from './shared.ts'
 import type { ConfEvidence } from '../../core/report/build.ts'
 import { IFACE_NOTE } from '../../core/report/proof.ts'
 
-export interface LlmConfig {
-  baseUrl: string
-  apiKey: string
-  model: string
-}
+/** 一条模型服务配置（2026-12-31 用户：有 3 个 Base URL / 密钥，要能保存并切换） */
+export interface LlmProfile { id: number; baseUrl: string; apiKey: string; model: string }
+/** 全部配置（内置的在前）+ 当前使用的那条 id */
+export interface LlmConfig { profiles: LlmProfile[]; active: number }
+
+/** 内网固定的三套模型服务（2026-12-31 用户：地址和密钥写死在软件里，同事不用再填）。
+ *  地址和密钥不随保存改动、不落盘，只记住各自选中的模型。 */
+const PRESETS: ReadonlyArray<Readonly<LlmProfile>> = [
+  { id: 1, baseUrl: 'http://192.168.0.63:11434/v1', apiKey: 'sk-EMPTY', model: '' },
+  { id: 2, baseUrl: 'http://192.168.0.63:8090/v1', apiKey: 'sk-EMPTY', model: '' },
+  { id: 3, baseUrl: 'http://192.168.0.63:8000/v1', apiKey: 'sk-CymMBuVmpzrd2gng5E1yEzlBcELnG1GXVulQZG7X4Rx2vZq4', model: '' }
+]
+const isPreset = (id: number): boolean => PRESETS.some(p => p.id === id)
 
 function configFile(): string {
   return join(dataRoot(), '大模型配置.json')
 }
 
-/** 读配置；不存在 / 损坏按未配置处理。密钥只留在服务端，不回前端 */
+function isProfile(p: unknown): p is LlmProfile {
+  const o = p as LlmProfile | null
+  return o !== null && typeof o === 'object' && Number.isInteger(o.id) &&
+    typeof o.baseUrl === 'string' && typeof o.apiKey === 'string' && typeof o.model === 'string'
+}
+
+/** 读配置：内置三套永远在（模型取落盘记住的），后面跟用户自己保存的（id 从 101 起）；
+ *  旧版的单条配置（{ baseUrl, apiKey, model }）当作用户的第一条。文件不存在 / 损坏按只有内置处理。
+ *  密钥只留在服务端，不回前端 */
 export function loadLlmConfig(): LlmConfig {
+  let saved: LlmProfile[] = []
+  let active = 0
   try {
-    const c = JSON.parse(readFileSync(configFile(), 'utf8')) as LlmConfig
-    if (c && typeof c.baseUrl === 'string' && typeof c.apiKey === 'string' && typeof c.model === 'string') return c
+    const c = JSON.parse(readFileSync(configFile(), 'utf8')) as Partial<LlmConfig> & Partial<LlmProfile>
+    if (Array.isArray(c.profiles)) {
+      saved = c.profiles.filter(isProfile)
+      active = Number(c.active)
+    } else if (typeof c.baseUrl === 'string' && typeof c.apiKey === 'string' && typeof c.model === 'string') {
+      saved = [{ id: 101, baseUrl: c.baseUrl, apiKey: c.apiKey, model: c.model }]
+      active = 101
+    }
   } catch {
     // 同 设置.json：损坏按无记录处理
   }
-  return { baseUrl: '', apiKey: '', model: '' }
+  const profiles = PRESETS.map(p => ({ ...p, model: saved.find(s => s.id === p.id)?.model ?? '' }))
+    .concat(saved.filter(p => !isPreset(p.id)))
+  return { profiles: profiles, active: profiles.find(p => p.id === active)?.id ?? PRESETS[0].id }
+}
+
+/** 当前使用的配置（生成与「获取模型」的兜底都用它）；没有就是空的 */
+export function activeLlm(): Omit<LlmProfile, 'id'> {
+  const c = loadLlmConfig()
+  const p = c.profiles.find(x => x.id === c.active)
+  return p === undefined ? { baseUrl: '', apiKey: '', model: '' } : { baseUrl: p.baseUrl, apiKey: p.apiKey, model: p.model }
 }
 
 function saveLlmConfig(c: LlmConfig): void {
   mkdirSync(dataRoot(), { recursive: true })
+  // 内置配置只落盘选中的模型；地址和密钥在代码里，不落盘
+  const profiles = c.profiles.filter(p => !isPreset(p.id))
+    .concat(c.profiles.filter(p => isPreset(p.id) && p.model !== '').map(p => ({ id: p.id, baseUrl: '', apiKey: '', model: p.model })))
   const tmp = configFile() + '.tmp'
-  writeFileSync(tmp, JSON.stringify(c), 'utf8')
+  writeFileSync(tmp, JSON.stringify({ profiles: profiles, active: c.active }), 'utf8')
   renameSync(tmp, configFile())
 }
 
@@ -99,34 +135,19 @@ export async function listModels(baseUrl: string, apiKey: string): Promise<strin
 
 export interface ChatMessage { role: string; content: string }
 
-/** 一次对话补全的原始返回信息（诊断用）：耗时、首字耗时、状态码、finish_reason、模型原文、token 用量、是否流式 */
-export interface ChatMeta {
-  ms: number
-  firstTokenMs: number
-  status: number
-  finishReason: string
-  content: string
-  promptTokens: number | null
-  completionTokens: number | null
-  streamed: boolean
-}
-
 interface StreamChunk {
   choices?: Array<{ delta?: { content?: unknown }; finish_reason?: unknown }>
-  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown }
   error?: unknown
 }
 
-/** 对话补全：POST {baseUrl}/chat/completions。单次上限 10 分钟（内网模型慢）；signal 供「停止」中断；
- *  onMeta 在拿到返回（含 HTTP 错误）时回调，给诊断记录用。
+/** 对话补全：POST {baseUrl}/chat/completions。单次上限 10 分钟（内网模型慢）；signal 供「停止」中断。
  *  走流式（2026-12-31 内网诊断：模型生成慢，nginx 网关 60 秒读超时把整段返回切成 504；流式只要不断有字就不会超时）。
  *  服务端不支持流式时照旧返回整段 JSON，按普通返回解析。 */
 export async function chat(
-  baseUrl: string, apiKey: string, model: string, messages: ChatMessage[], signal?: AbortSignal, onMeta?: (m: ChatMeta) => void
+  baseUrl: string, apiKey: string, model: string, messages: ChatMessage[], signal?: AbortSignal
 ): Promise<string> {
   const url = await assertInternalUrl(baseUrl)
   const timeout = AbortSignal.timeout(600000)
-  const t0 = Date.now()
   const res = await fetch(endpoint(url, '/chat/completions'), {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...authHeaders(apiKey) },
@@ -139,7 +160,6 @@ export async function chat(
   })
   if (!res.ok) {
     const errText = await res.text()
-    onMeta?.({ ms: Date.now() - t0, firstTokenMs: 0, status: res.status, finishReason: '', content: '', promptTokens: null, completionTokens: null, streamed: false })
     throw new Error('HTTP ' + res.status + (errText !== '' ? '：' + errText.replace(/\s+/g, ' ').slice(0, 200) : ''))
   }
   if ((res.headers.get('content-type') ?? '').includes('text/event-stream') && res.body !== null) {
@@ -148,9 +168,6 @@ export async function chat(
     let buf = ''
     let content = ''
     let finishReason = ''
-    let firstTokenMs = 0
-    let promptTokens: number | null = null
-    let completionTokens: number | null = null
     let errText = ''
     try {
       for (;;) {
@@ -169,13 +186,8 @@ export async function chat(
             const j = JSON.parse(payload) as StreamChunk
             const ch = j.choices?.[0]
             const d = ch?.delta?.content
-            if (typeof d === 'string' && d !== '') {
-              if (firstTokenMs === 0) firstTokenMs = Date.now() - t0
-              content += d
-            }
+            if (typeof d === 'string' && d !== '') content += d
             if (ch?.finish_reason !== undefined && ch?.finish_reason !== null) finishReason = String(ch.finish_reason)
-            if (typeof j.usage?.prompt_tokens === 'number') promptTokens = j.usage.prompt_tokens
-            if (typeof j.usage?.completion_tokens === 'number') completionTokens = j.usage.completion_tokens
             if (j.error !== undefined) errText = JSON.stringify(j.error).slice(0, 200)
           } catch {
             // 解析不了的行跳过
@@ -187,7 +199,6 @@ export async function chat(
       if (signal?.aborted === true) throw new Error('已停止')
       throw e
     }
-    onMeta?.({ ms: Date.now() - t0, firstTokenMs: firstTokenMs, status: res.status, finishReason: finishReason, content: content, promptTokens: promptTokens, completionTokens: completionTokens, streamed: true })
     if (content.trim() === '') {
       throw new Error(errText !== '' ? '模型返回错误：' + errText : '模型没有返回内容' + (finishReason !== '' ? '（finish_reason=' + finishReason + '）' : ''))
     }
@@ -195,7 +206,6 @@ export async function chat(
   }
   // 服务端不支持流式：整段 JSON
   const text = await res.text()
-  const ms = Date.now() - t0
   let j: unknown
   try {
     j = JSON.parse(text)
@@ -204,17 +214,9 @@ export async function chat(
   }
   const choice = (j as { choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }> })?.choices?.[0]
   const content = choice?.message?.content
-  const usage = (j as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } })?.usage
-  const meta: ChatMeta = {
-    ms: ms, firstTokenMs: ms, status: res.status, finishReason: String(choice?.finish_reason ?? ''),
-    content: typeof content === 'string' ? content : '',
-    promptTokens: typeof usage?.prompt_tokens === 'number' ? usage.prompt_tokens : null,
-    completionTokens: typeof usage?.completion_tokens === 'number' ? usage.completion_tokens : null,
-    streamed: false
-  }
-  onMeta?.(meta)
   if (typeof content !== 'string' || content.trim() === '') {
-    throw new Error('模型没有返回内容' + (meta.finishReason !== '' ? '（finish_reason=' + meta.finishReason + '）' : ''))
+    const finishReason = String(choice?.finish_reason ?? '')
+    throw new Error('模型没有返回内容' + (finishReason !== '' ? '（finish_reason=' + finishReason + '）' : ''))
   }
   return content
 }
@@ -302,12 +304,12 @@ export async function condense(
 /** 列3 摘录提示词（2026-12-30 用户：需求描述太多的时候，取其中总结的话语，一般是第一段） */
 export const METRIC_SYSTEM =
   '你是软件测评报告的编辑。下面是一段软件需求描述，请摘出其中概括需求的那句话或那几句话（一般在第一段），作为测评报告「功能性能指标」列的内容。\n' +
-  '要求：①只用原文的表述，不改写、不新增；②必须是完整的句子，不要在句子中间截断，也不要为了凑字数删掉后半句；③不写「详见……」「已省略……」这类说明，也不写省略号；④不写序号、标题或 Markdown；⑤尽量不超过 120 字；⑥只输出摘出的正文。'
+  '要求：①只用原文的表述，不新增事实；②必须是完整的句子，不要在句子中间截断，也不要为了凑字数删掉后半句；③原文里几句结构相同、只有对象或用途不同的，合并成一句：相同的说法只写一次，不同的对象用顿号并列，不同的用途用「分别用于…、…、…」列出，不要逐句重复同一句话。例：三句「甲接口为函数调用接口，以动态链接库的形式供其他软件使用，用于对外发布消息。乙接口为函数调用接口，以动态链接库的形式供其他软件使用，用于订阅消息。丙接口为函数调用接口，以动态链接库的形式供其他软件使用，用于获取时间。」写成「甲接口、乙接口、丙接口为函数调用接口，以动态链接库的形式供其他软件使用，分别用于对外发布消息、订阅消息、获取时间。」；④不写「详见……」「已省略……」这类说明，也不写省略号；⑤不写序号、标题或 Markdown；⑥尽量不超过 120 字；⑦只输出摘出的正文。'
 
 /** 列3 总结提示词（2026-12-31 用户：需求描述写「/」的隐含需求项，大模型应根据测试子项内容总结出明确的指标，而不是留「/」） */
 export const METRIC_SUM_SYSTEM =
   '你是软件测评报告的编辑。下面的测试项没有写需求描述（追踪关系是隐含需求），请根据测试项名称和各测试子项的描述，总结出这条需求要求软件做到什么，作为测评报告「功能性能指标」列的内容。\n' +
-  '要求：①只依据给定内容归纳，不新增事实；②多个子项归纳成一句或几句，重复的说法合并；③写需求口吻（「软件应支持…」「…应正确」），不写测试口吻（不写「测试」「通过」「能否」「是否」「进行测试」「验证…正确性」「查看…是否」「通过人工」这类测试用语）；④不写序号、标题、解释或 Markdown，不写省略号；⑤尽量不超过 120 字；⑥只输出总结出的正文。'
+  '要求：①只依据给定内容归纳，不新增事实；②多个子项归纳成一句或几句，重复的说法合并：几句结构相同、只有对象或用途不同的，相同的说法只写一次，不同的对象用顿号并列，不同的用途用「分别用于…、…、…」列出，不要逐句重复同一句话。例：「甲接口为函数调用接口，以动态链接库的形式供其他软件使用，用于对外发布消息；乙接口为函数调用接口，以动态链接库的形式供其他软件使用，用于订阅消息」写成「甲接口、乙接口为函数调用接口，以动态链接库的形式供其他软件使用，分别用于对外发布消息、订阅消息」；③写需求口吻（「软件应支持…」「…应正确」），不写测试口吻（不写「测试」「通过」「能否」「是否」「进行测试」「验证…正确性」「查看…是否」「通过人工」这类测试用语）；④不写序号、标题、解释或 Markdown，不写省略号；⑤尽量不超过 120 字；⑥只输出总结出的正文。'
 
 export function metricSummaryMessages(item: ConfEvidence['item']): ChatMessage[] {
   const subs = item.desc.split('\n').map(s => s.trim()).filter(s => s !== '').slice(0, 40).map(s => cap(s, 600)).join('\n')
@@ -369,115 +371,85 @@ export function cleanPolish(raw: string, proofMode: 'lines' | 'merged', draft = 
 
 const bad = (error: string): Response => Response.json({ ok: false, error: error }, { status: 400 })
 
-/** GET /api/llm/config：只回 Base URL、模型与「是否已存密钥」，密钥不回前端 */
-export function apiLlmConfigGet(): Response {
-  const c = loadLlmConfig()
-  return Response.json({ ok: true, baseUrl: c.baseUrl, model: c.model, hasKey: c.apiKey !== '' })
+/** 回给前端的配置清单：密钥不回前端，只回「是否已存密钥」 */
+function configInfo(c: LlmConfig): Response {
+  return Response.json({
+    ok: true, active: c.active,
+    profiles: c.profiles.map(p => ({ id: p.id, baseUrl: p.baseUrl, model: p.model, hasKey: p.apiKey !== '', preset: isPreset(p.id) }))
+  })
 }
 
-/** POST /api/llm/config：保存配置；apiKey 留空表示沿用已保存的密钥 */
-export async function apiLlmConfigSave(req: Request): Promise<Response> {
-  let body: { baseUrl?: unknown; apiKey?: unknown; model?: unknown }
+/** GET /api/llm/config：已保存的配置清单与当前使用的那条 */
+export function apiLlmConfigGet(): Response {
+  return configInfo(loadLlmConfig())
+}
+
+async function readBody(req: Request): Promise<Record<string, unknown> | null> {
   try {
-    body = (await req.json()) as typeof body
+    return (await req.json()) as Record<string, unknown>
   } catch {
-    return bad('请求格式错误')
+    return null
   }
+}
+
+/** POST /api/llm/config { id?, baseUrl, apiKey, model }：新增（id 为空 / 找不到）或更新一条配置，并设为当前；
+ *  更新时 apiKey 留空表示沿用这条配置已保存的密钥 */
+export async function apiLlmConfigSave(req: Request): Promise<Response> {
+  const body = await readBody(req)
+  if (body === null) return bad('请求格式错误')
   const baseUrl = String(body.baseUrl ?? '').trim().replace(/\/+$/, '')
   const model = String(body.model ?? '').trim()
   const key = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
-  if (baseUrl === '') return bad('请填写 Base URL')
-  try {
-    await assertInternalUrl(baseUrl)
-  } catch (e) {
-    return bad(errMsg(e))
+  const c = loadLlmConfig()
+  const old = c.profiles.find(p => p.id === Number(body.id))
+  if (old !== undefined && isPreset(old.id)) {
+    // 内置配置：地址和密钥固定，只记模型
+    old.model = model
+    c.active = old.id
+  } else {
+    if (baseUrl === '') return bad('请填写 Base URL')
+    try {
+      await assertInternalUrl(baseUrl)
+    } catch (e) {
+      return bad(errMsg(e))
+    }
+    const profile: LlmProfile = {
+      id: old?.id ?? Math.max(100, ...c.profiles.map(p => p.id)) + 1,
+      baseUrl: baseUrl, apiKey: key !== '' ? key : (old?.apiKey ?? ''), model: model
+    }
+    c.profiles = old === undefined ? [...c.profiles, profile] : c.profiles.map(p => p.id === old.id ? profile : p)
+    c.active = profile.id
   }
-  const prev = loadLlmConfig()
-  const next: LlmConfig = { baseUrl: baseUrl, apiKey: key !== '' ? key : prev.apiKey, model: model }
-  saveLlmConfig(next)
-  appendLog('保存大模型配置：' + baseUrl + '，模型 ' + (model === '' ? '未选' : model))
-  return Response.json({ ok: true, baseUrl: next.baseUrl, model: next.model, hasKey: next.apiKey !== '' })
+  saveLlmConfig(c)
+  const cur = c.profiles.find(p => p.id === c.active)
+  appendLog('保存大模型配置：' + (cur?.baseUrl ?? '') + '，模型 ' + (model === '' ? '未选' : model))
+  return configInfo(c)
 }
 
-/** POST /api/llm/models：按表单里的 Base URL / 密钥（留空用已保存的）获取模型列表 */
+/** POST /api/llm/config/activate { id }：切换到另一条已保存的配置 */
+export async function apiLlmActivate(req: Request): Promise<Response> {
+  const body = await readBody(req)
+  const c = loadLlmConfig()
+  const p = c.profiles.find(x => x.id === Number(body?.id))
+  if (p === undefined) return bad('这条配置不存在，请重新打开对话框')
+  c.active = p.id
+  saveLlmConfig(c)
+  appendLog('切换大模型配置：' + p.baseUrl)
+  return configInfo(c)
+}
+
+/** POST /api/llm/models：按表单里的 Base URL / 密钥获取模型列表；密钥留空且地址就是当前配置时才用已保存的密钥 */
 export async function apiLlmModels(req: Request): Promise<Response> {
-  let body: { baseUrl?: unknown; apiKey?: unknown }
-  try {
-    body = (await req.json()) as typeof body
-  } catch {
-    return bad('请求格式错误')
-  }
-  const saved = loadLlmConfig()
+  const body = await readBody(req)
+  if (body === null) return bad('请求格式错误')
+  const saved = activeLlm()
   const baseUrl = String(body.baseUrl ?? '').trim() || saved.baseUrl
-  const key = typeof body.apiKey === 'string' && body.apiKey.trim() !== '' ? body.apiKey.trim() : saved.apiKey
+  const typed = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
+  const key = typed !== '' ? typed : (baseUrl === saved.baseUrl ? saved.apiKey : '')
   if (baseUrl === '') return bad('请先填写 Base URL')
   try {
     return Response.json({ ok: true, models: await listModels(baseUrl, key) })
   } catch (e) {
     return bad('获取模型失败：' + errMsg(e))
   }
-}
-
-/** 探针的一步：发了什么、结果如何 */
-export interface ProbeStep { name: string; chars: number; ok: boolean; ms: number; firstTokenMs: number; streamed: boolean; reply: string; finishReason: string; error: string }
-
-/** POST /api/llm/probe { baseUrl?, apiKey?, model?, long? }：探针（2026-12-31 用户：内网大模型很多行一直失败、原因不明）。
- *  先发一条极短的请求，看模型是否正常应答、耗时与返回形状；long=true 再发几条纯虚构的长文本，看多长的提示词会失败（上下文上限）。
- *  探针内容不含任何文档内容。 */
-export async function apiLlmProbe(req: Request): Promise<Response> {
-  let body: { baseUrl?: unknown; apiKey?: unknown; model?: unknown; long?: unknown }
-  try {
-    body = (await req.json()) as typeof body
-  } catch {
-    return bad('请求格式错误')
-  }
-  const saved = loadLlmConfig()
-  const baseUrl = String(body.baseUrl ?? '').trim() || saved.baseUrl
-  const key = typeof body.apiKey === 'string' && body.apiKey.trim() !== '' ? body.apiKey.trim() : saved.apiKey
-  const model = String(body.model ?? '').trim() || saved.model
-  if (baseUrl === '' || model === '') return bad('请先填写 Base URL、获取模型并选中模型')
-  try {
-    await assertInternalUrl(baseUrl)
-  } catch (e) {
-    return bad(errMsg(e))
-  }
-  const steps: ProbeStep[] = []
-  const run = async (name: string, content: string): Promise<void> => {
-    const box: { meta: ChatMeta | null } = { meta: null }
-    try {
-      const reply = await chat(baseUrl, key, model, [{ role: 'user', content: content }], undefined, m => { box.meta = m })
-      steps.push({ name: name, chars: content.length, ok: true, ms: box.meta?.ms ?? 0, firstTokenMs: box.meta?.firstTokenMs ?? 0, streamed: box.meta?.streamed ?? false, reply: reply.replace(/\s+/g, ' ').slice(0, 80), finishReason: box.meta?.finishReason ?? '', error: '' })
-    } catch (e) {
-      steps.push({ name: name, chars: content.length, ok: false, ms: box.meta?.ms ?? 0, firstTokenMs: box.meta?.firstTokenMs ?? 0, streamed: box.meta?.streamed ?? false, reply: '', finishReason: box.meta?.finishReason ?? '', error: errMsg(e) })
-    }
-  }
-  try {
-    await run('短探针', '请只回复两个字：正常')
-    if (body.long === true) {
-      for (const n of [6000, 20000, 60000]) {
-        await run('长度探针 ' + n + ' 字', '下面是一段虚构的测试文本，请只回复两个字：正常。\n' + '这是一段用于测试长度的虚构文本。'.repeat(Math.ceil(n / 16)))
-      }
-    }
-  } catch (e) {
-    return bad('探针失败：' + errMsg(e))
-  }
-  appendLog('大模型探针：' + baseUrl + '，模型 ' + model + '，' + steps.map(s => s.name + (s.ok ? '正常' : '失败')).join('，'))
-  return Response.json({ ok: true, baseUrl: baseUrl, model: model, steps: steps })
-}
-
-/** POST /api/llm/diag/save { text }：把诊断报告存到 数据/大模型诊断.txt（拷出来排查用） */
-export async function apiLlmDiagSave(req: Request): Promise<Response> {
-  let body: { text?: unknown }
-  try {
-    body = (await req.json()) as typeof body
-  } catch {
-    return bad('请求格式错误')
-  }
-  const text = typeof body.text === 'string' ? body.text : ''
-  if (text.trim() === '') return bad('诊断报告为空')
-  mkdirSync(dataRoot(), { recursive: true })
-  const file = join(dataRoot(), '大模型诊断.txt')
-  writeFileSync(file, text, 'utf8')
-  appendLog('保存大模型诊断报告：' + file)
-  return Response.json({ ok: true, path: file })
 }

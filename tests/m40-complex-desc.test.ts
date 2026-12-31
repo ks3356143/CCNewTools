@@ -71,10 +71,22 @@ describe('M40 列3 出处前缀', () => {
     expect(metricOf('《某软件需求规格说明》3.2.1.1节、软件应支持通道注册。', 'clip')).toBe('软件应支持通道注册。')
   })
 
-  test('不误伤：只有出处没有内容时原样保留；句中出现的不剥；别的书名不剥', () => {
+  test('不误伤：只有出处没有内容时原样保留；句中不带冒号的是句子成分不剥；别的书名不剥', () => {
     expect(stripRefPrefix('软件需求规格说明3.2.1.1节')).toBe('软件需求规格说明3.2.1.1节')
     expect(metricOf('软件应符合需求规格说明3.2.1.1节的要求。', 'full')).toBe('软件应符合需求规格说明3.2.1.1节的要求。')
     expect(metricOf('《某标准》3.2.1.1节软件应支持通道注册。', 'full')).toBe('《某标准》3.2.1.1节软件应支持通道注册。')
+  })
+
+  test('一段里分几处写、每处前面带出处的：句首的和带冒号的都剥（2026-12-31 用户：列2 已经写了章节和名称）', () => {
+    expect(metricOf('甲接口用于对外发布消息。软件需求规格说明3.3.3节：乙接口用于订阅消息。', 'full')).toBe('甲接口用于对外发布消息。乙接口用于订阅消息。')
+    expect(metricOf('甲接口用于对外发布消息。\n需求规格说明3.3.3节 乙接口用于订阅消息。', 'full')).toBe('甲接口用于对外发布消息。\n乙接口用于订阅消息。')
+    expect(metricOf('甲接口用于对外发布消息，软件需求规格说明3.3.3节：乙接口用于订阅消息。', 'full')).toBe('甲接口用于对外发布消息，乙接口用于订阅消息。')
+    expect(metricOf('甲接口用于对外发布消息。《某软件需求规格说明》3.3.3节、乙接口用于订阅消息。', 'full')).toBe('甲接口用于对外发布消息。乙接口用于订阅消息。')
+    // 剥掉句首出处不算「描述太多被精简」
+    const d = confOf('甲接口用于对外发布消息。软件需求规格说明3.3.3节：乙接口用于订阅消息。')
+    expect(d.rows[0].metric).toBe('甲接口用于对外发布消息。乙接口用于订阅消息。')
+    expect(d.issues.some(i => i.code === 'REPORT_DESC_LONG')).toBe(false)
+    expect(d.evidence.get(d.rows[0].key)?.item.trimmed).toBe(false)
   })
 
   test('只剥出处前缀不算「描述太多被精简」：不出 REPORT_DESC_LONG，大模型也不为它摘列3', () => {
@@ -148,5 +160,37 @@ describe('M40 列4 复杂行优先用测试项描述', () => {
     }))
     expect(proofOf(mk(4)).split('\n')).toEqual(['通道新增：通道新增成功', '通道修改：通道修改成功', '通道删除：通道删除成功', '通道查询：通道查询成功'])
     expect(proofOf(mk(5))).toBe('通道新增、修改、删除、查询均成功')
+  })
+})
+
+describe('M40 列4 补内容不留残片（2026-12-31 用户实测：列4 出现「并提示"（对象2」这种残缺的引号）', () => {
+  const D = '通过人工在软件界面输入数据，查看软件是否对输入数据进行校验，验证软件数据安全性满足软件需求规格说明的要求。'
+  const MSG = '软件能够正常发布数据，并提示"数据校验失败"（对象2）'
+  const OPEN = MSG.indexOf('"')
+  const CLOSE = MSG.lastIndexOf('"')
+  const intact = (t: string): boolean =>
+    (t.match(/"/g) ?? []).length % 2 === 0 && (t.match(/[（(]/g) ?? []).length === (t.match(/[）)]/g) ?? []).length
+
+  test('记录文字完整：整句补进结论，子项名「数据校验」不会把消息吞掉', () => {
+    expect(proofOf([{ name: '数据校验', desc: D, expects: [MSG] }], 'merged')).toContain('软件能够正常发布数据，并提示"数据校验失败"（对象2）')
+  })
+
+  test('任意位置折行（软换行）：不切成两半，输出里没有残缺的引号或括号', () => {
+    for (let i = 0; i <= MSG.length; i++) {
+      const raw = MSG.slice(0, i) + '\n' + MSG.slice(i)
+      for (const mode of ['lines', 'merged'] as const) {
+        const out = proofOf([{ name: '数据校验', desc: D, expects: [raw] }], mode)
+        expect(intact(out)).toBe(true)
+        if (i > OPEN && i <= CLOSE) expect(out).toContain('软件能够正常发布数据，并提示"数据校验失败"')   // 引号内的折行：整句都在
+        else if (i > CLOSE && i < MSG.length) expect(out).not.toContain('（对象2）')                // 引号后的折行：括号标注不单独进结论（末尾折行不算）
+        else expect(out).toContain('"数据校验失败"（对象2）')                                              // 引号前的折行：后半句是完整的一句
+      }
+    }
+  })
+
+  test('两句记录：前一句正常，后一句带消息', () => {
+    const out = proofOf([{ name: '数据校验', desc: '', expects: ['软件能够识别异常并提示异常信息', MSG] }], 'merged')
+    expect(out).toContain('软件能够识别异常并提示异常信息')
+    expect(out).toContain('并提示"数据校验失败"（对象2）')
   })
 })

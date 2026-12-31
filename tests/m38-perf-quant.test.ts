@@ -3,7 +3,7 @@ import { buildDocx, recordTable, DESC, METHOD, type Cell, type DocSpec } from '.
 import { extractOutline } from '../src/core/parse/outline.ts'
 import { extractRecordCases } from '../src/core/parse/record.ts'
 import { buildConfData } from '../src/core/report/build.ts'
-import { proofText } from '../src/core/report/proof.ts'
+import { proofText, stripClaimMarks } from '../src/core/report/proof.ts'
 import { DEFAULT_PARAMS, IssueCollector } from '../src/core/domain.ts'
 import type { TestItem } from '../src/core/domain.ts'
 import type { CaseRow } from '../src/core/convert/rows.ts'
@@ -169,5 +169,46 @@ describe('M38 端到端', () => {
   test('需求描述有原文时列3 不变', () => {
     const outline = extractOutline(buildDocx(outlineOf('余量测试', 'CPU余量不小于20%。')), new IssueCollector())
     expect(buildConfData(outline, extractRecordCases(RECORD, new IssueCollector()), [], DEFAULT_PARAMS).rows[0].metric).toBe('CPU余量不小于20%。')
+  })
+})
+
+/** 多行实测流水（2026-12-31 用户：未用大模型时列4 把整格粘出来——「954.16mcore槽4」粘成一行、公式照抄、
+ *  「槽 2、槽 4、槽 5、槽 6」被剥成「槽，槽，槽，槽6」）。样例文字均为虚构。 */
+describe('M38 多行实测流水整理', () => {
+  const DUMP = [
+    '在第 1 步中，加装于甲设备的处理机槽 2、槽 4、槽 5、槽 6 的 CPU 使用情况如下：',
+    '槽 2：954.16mcore',
+    '槽 4：3150.87mcore',
+    '槽 5：1665.33mcore',
+    '槽 6：795.39mcore',
+    '余量如下：',
+    '槽 2：1-（954.16/1000/8）*100%=88.07300%',
+    '槽 4:1-（3150.87/1000/8）*100%=60.61413%',
+    '槽 5：1-（1665.33/1000/8）*100%=79.18338%',
+    '槽 6:1-（795.39/1000/8）*100%=90.05763%'
+  ].join('\n')
+  const WANT = 'CPU余量：加装于甲设备的处理机槽2、槽4、槽5、槽6的CPU使用情况分别为954.16mcore、3150.87mcore、1665.33mcore、795.39mcore，槽2、槽4、槽5、槽6的余量分别为88.073%、60.61413%、79.18338%、90.05763%'
+
+  test('整格多行「名称：数值」：名称里的编号不被剥掉，同句式并成「分别为」，公式只留结果', () => {
+    const r = proofOf('余量测试', [{ name: 'CPU余量测试', actuals: [DUMP] }])
+    expect(r.lines).toBe(WANT)
+    expect(r.merged).toBe(WANT)
+  })
+
+  test('行文里的公式只留结果', () => {
+    expect(proofOf('余量测试', [{ name: 'CPU余量测试', actuals: ['加装于甲设备的处理机槽3的CPU使用量为7.57134%，余量为1-7.57134%=92.42866%'] }]).lines)
+      .toBe('CPU余量：加装于甲设备的处理机槽3的CPU使用量为7.57134%，余量为92.42866%')
+  })
+
+  test('没有说明行 / 说明行没列名称', () => {
+    expect(proofOf('余量测试', [{ name: '内存余量测试', actuals: ['槽 2：954.16MiB\n槽 4：3150.87MiB\n槽 5：1665.33MiB'] }]).lines)
+      .toBe('内存余量：槽2、槽4、槽5分别为954.16MiB、3150.87MiB、1665.33MiB')
+    expect(proofOf('余量测试', [{ name: '内存余量测试', actuals: ['各处理机槽的内存使用情况如下：\n槽 2：954.16MiB\n槽 4：3150.87MiB\n槽 5：1665.33MiB'] }]).lines)
+      .toBe('内存余量：各处理机槽的内存使用情况：槽2、槽4、槽5分别为954.16MiB、3150.87MiB、1665.33MiB')
+  })
+
+  test('「名词 + 编号」的并列不是条目编号；条目编号照旧剥', () => {
+    expect(stripClaimMarks('加装于甲设备的处理机槽 2、槽 4、槽 5、槽 6 的 CPU 使用情况如下')).toBe('加装于甲设备的处理机槽2、槽4、槽5、槽6的CPU使用情况如下')
+    expect(stripClaimMarks('1、查询结果正确 2、修改结果正确')).toBe('查询结果正确、修改结果正确')
   })
 })

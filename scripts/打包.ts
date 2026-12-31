@@ -1,6 +1,7 @@
 /** 生成 src/server/assets.ts（嵌入资产清单）+ 三平台单文件编译（M6，08 打包与交付）
  *
- * 用法：bun scripts/打包.ts
+ * 用法：bun scripts/打包.ts          # 三平台（发版）
+ *       bun scripts/打包.ts --win    # 只编 Windows（内网测试包，2026-12-31 用户：内网只试 Windows）
  * 流程：vite build → 扫描 web/dist 生成 assets.ts（逐文件 import with {type:'file'}）
  *       → bun build --compile 三目标 → 产物进 dist/发布/
  * 麒麟 V10 = Linux x64（glibc 2.31 ≥ Bun 2.28 门槛），与通用 Linux 同二进制，
@@ -65,9 +66,10 @@ mkdirSync(OUT, { recursive: true })
 const VER = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version as string
 // 产物文件名前缀 CCNewTools（ASCII）——GitHub Release 会剥离附件名中的非 ASCII 字符（踩坑 2026-10-03），
 // 中文名上传后只剩 _v…；产物内部标题/横幅为"测试文档工具集"
+const WIN_ONLY = process.argv.includes('--win')
 const targets: Array<{ target: string; name: string }> = [
   { target: 'bun-windows-x64', name: `CCNewTools_v${VER}_win-x64.exe` },
-  { target: 'bun-linux-x64', name: `CCNewTools_v${VER}_linux-x64` }
+  ...(WIN_ONLY ? [] : [{ target: 'bun-linux-x64', name: `CCNewTools_v${VER}_linux-x64` }])
 ]
 for (const t of targets) {
   console.log(`编译 ${t.target} → ${t.name} ...`)
@@ -85,6 +87,6 @@ for (const t of targets) {
   await $`bun build ${common} src/server/index.ts --outfile ${join(OUT, t.name)}`.cwd(ROOT)
 }
 // 麒麟 V10 与 linux-x64 同二进制（glibc 2.31 兼容），按交付名复制一份
-copyFileSync(join(OUT, `CCNewTools_v${VER}_linux-x64`), join(OUT, `CCNewTools_v${VER}_kylin-v10`))
+if (!WIN_ONLY) copyFileSync(join(OUT, `CCNewTools_v${VER}_linux-x64`), join(OUT, `CCNewTools_v${VER}_kylin-v10`))
 console.log(`产物已输出到 ${relative(ROOT, OUT)}：`)
 for (const f of readdirSync(OUT)) console.log('  ' + f)

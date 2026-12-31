@@ -333,13 +333,15 @@ export async function reportExport(editKey: string, descMode: string, proofMode:
 
 /* ---------------- 内网大模型（只服务需求符合性生成） ---------------- */
 
-/** 大模型配置（密钥只留在服务端，前端只拿到「是否已保存」） */
+/** 一条已保存的大模型配置（密钥只留在服务端，前端只拿到「是否已保存」） */
+export interface LlmProfileInfo { id: number; baseUrl: string; model: string; hasKey: boolean; preset: boolean }
+
+/** 配置清单与当前使用的那条（active 为 0 表示还没保存过配置） */
 export interface LlmConfigInfo {
   ok: boolean
   error?: string
-  baseUrl: string
-  model: string
-  hasKey: boolean
+  profiles: LlmProfileInfo[]
+  active: number
 }
 
 export async function llmGetConfig(): Promise<LlmConfigInfo> {
@@ -347,12 +349,18 @@ export async function llmGetConfig(): Promise<LlmConfigInfo> {
   return (await res.json()) as LlmConfigInfo
 }
 
-/** 保存配置；apiKey 留空表示沿用已保存的密钥 */
-export function llmSaveConfig(c: { baseUrl: string; apiKey: string; model: string }): Promise<LlmConfigInfo> {
+/** 新增（id 为 0）或更新一条配置并设为当前；更新时 apiKey 留空表示沿用已保存的密钥。
+ *  内置配置（preset）只记模型，地址和密钥固定 */
+export function llmSaveConfig(c: { id: number; baseUrl: string; apiKey: string; model: string }): Promise<LlmConfigInfo> {
   return post<LlmConfigInfo>('/api/llm/config', c)
 }
 
-/** 获取模型列表（表单里的 Base URL / 密钥，留空用已保存的） */
+/** 切换到另一条已保存的配置 */
+export function llmActivate(id: number): Promise<LlmConfigInfo> {
+  return post<LlmConfigInfo>('/api/llm/config/activate', { id })
+}
+
+/** 获取模型列表（表单里的 Base URL / 密钥；密钥留空且地址就是当前配置时用已保存的） */
 export function llmModels(baseUrl: string, apiKey: string): Promise<{ ok: boolean; error?: string; models?: string[] }> {
   return post('/api/llm/models', { baseUrl, apiKey })
 }
@@ -361,17 +369,6 @@ export function llmModels(baseUrl: string, apiKey: string): Promise<{ ok: boolea
  *  only 传失败清单 [{ key, col }] 时只重试这些项，其余已成功的行不动 */
 export function reportLlmStart(editKey: string, parallel: number, only?: Array<{ key: string; col: number }>): Promise<{ ok: boolean; error?: string; miss?: boolean; jobId?: string; total?: number }> {
   return post('/api/report/llm', only === undefined ? { editKey, parallel } : { editKey, parallel, only })
-}
-
-/** 探针的一步：发了什么、结果如何 */
-export interface LlmProbeStep { name: string; chars: number; ok: boolean; ms: number; firstTokenMs: number; streamed: boolean; reply: string; finishReason: string; error: string }
-/** 探针（内网大模型失败排查）：短探针看模型是否正常应答；long=true 再发几条纯虚构的长文本看长度上限。内容不含文档 */
-export function llmProbe(c: { baseUrl: string; apiKey: string; model: string; long: boolean }): Promise<{ ok: boolean; error?: string; steps?: LlmProbeStep[] }> {
-  return post('/api/llm/probe', c)
-}
-/** 把诊断报告存到 数据/大模型诊断.txt */
-export function llmDiagSave(text: string): Promise<{ ok: boolean; error?: string; path?: string }> {
-  return post('/api/llm/diag/save', { text })
 }
 
 /** 任务进度与当前预览行（已完成的行已带大模型初稿；规则版原文仍在 rule3 / rule4，可逐格恢复） */
@@ -384,8 +381,6 @@ export interface ReportLlmStatus {
   total?: number
   done?: number
   failed?: Array<{ no: number; key: string; col: 3 | 4; error: string }>
-  /** 每个生成项的诊断记录：提示词长度、耗时、首字耗时、是否流式、输出长度、finish_reason、错误、模型输出开头 */
-  diag?: Array<{ no: number; col: number; ok: boolean; ms: number; promptChars: number; outChars: number; firstTokenMs: number; streamed: boolean; finishReason: string; error: string; excerpt: string }>
   rows?: ReportPreviewRow[]
 }
 export function reportLlmStatus(jobId: string): Promise<ReportLlmStatus> {
