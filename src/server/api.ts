@@ -2,14 +2,13 @@
  * API 路由（F1~F7 的服务端部分）：只做分发；处理函数按工具拆在 api/ 目录。
  * 共享工具与常量在 api/shared.ts，本文件不充当共享库，避免循环 import。
  */
-import { readFileSync } from 'node:fs'
 import type { CaseRow } from '../core/convert/rows.ts'
 import { loadSettings, saveSettings, type Settings } from './store.ts'
-import { listProjects, loadProject, deleteProject, sourceFileOf, sourceTypeOf } from './projects.ts'
+import { listProjects, deleteProject } from './projects.ts'
 import { appendLog } from './log.ts'
 import { VERSION } from './version.ts'
 import { errMsg, type EditProgress } from './api/shared.ts'
-import { apiParse, parseAndRestore, saveEdits } from './api/parse.ts'
+import { apiParse, apiProjectOpen, saveEdits } from './api/parse.ts'
 import { apiGenerate } from './api/generate.ts'
 import { apiTraceParse, apiTraceOpen, apiTraceGenerate } from './api/trace.ts'
 import { apiRegressParse, apiRegressGenerate } from './api/regress.ts'
@@ -123,23 +122,7 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
       return Response.json({ ok: true, projects: listProjects() })
     }
     if (url.pathname === '/api/projects/open' && req.method === 'POST') {
-      const body = (await req.json()) as { id: string }
-      const p = loadProject(body.id)
-      if (p === null) {
-        return Response.json({ ok: false, error: '项目不存在' }, { status: 400 })
-      }
-      // 信任边界防御（2026-11-22 全流程检查）：项目库同时装着工具三的记录项目，
-      // 工具一打开必须只收测试大纲，否则按大纲源名找文件直接 ENOENT 裸报错
-      if (sourceTypeOf(p.meta) !== 'outline') {
-        return Response.json({ ok: false, error: '该项目不是测试大纲，请在对应工具中打开' }, { status: 400 })
-      }
-      if (!p.meta.hasSource) {
-        return Response.json({ ok: false, needsSource: true, error: '该项目没有源文件副本，请重新上传原大纲', name: p.meta.name })
-      }
-      const buf = readFileSync(sourceFileOf(p.meta.id))
-      const data = parseAndRestore(p.meta.name, p.meta.hash, new Uint8Array(buf))
-      appendLog('打开项目 ' + p.meta.name)
-      return Response.json({ ok: true, ...data })
+      return await apiProjectOpen(req)
     }
     const mDelete = url.pathname.match(/^\/api\/projects\/([0-9a-f]{12})$/)
     if (mDelete !== null && req.method === 'DELETE') {

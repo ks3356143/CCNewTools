@@ -1,7 +1,7 @@
 /**
  * 工具四 · 报告统计与需求符合性（14）：/api/report/generate、/api/report/precheck、/api/report/edits、/api/report/export。
  */
-import { readDocx } from '../../core/parse/docx.ts'
+import { readDocx, type OfficeFile } from '../../core/parse/docx.ts'
 import { extractOutline } from '../../core/parse/outline.ts'
 import { extractRecordCases } from '../../core/parse/record.ts'
 import { detectDocKind } from '../../core/tools/doc2doc.ts'
@@ -30,9 +30,12 @@ export async function apiReportPrecheck(req: Request): Promise<Response> {
   const expect = String(form.get('expect') ?? '')
   try {
     const buf = Buffer.from(up.bytes)
+    // 整包只解一次：预检在选文件时就跑，大记录反复解包会明显卡顿；解包失败照旧抛给各自的 catch
+    let office: OfficeFile | null = null
+    const officeOf = (): OfficeFile => (office ??= readDocx(up.bytes))
     const isOutline = (): boolean => {
       try {
-        extractOutline(readDocx(up.bytes), new IssueCollector())
+        extractOutline(officeOf(), new IssueCollector())
         return true
       } catch {
         return false
@@ -41,7 +44,7 @@ export async function apiReportPrecheck(req: Request): Promise<Response> {
     if (expect === 'outline') {
       const iss = new IssueCollector()
       try {
-        extractOutline(readDocx(up.bytes), iss)
+        extractOutline(officeOf(), iss)
       } catch {
         return Response.json({ ok: true, kind: detectDocKind(buf), match: false })
       }
@@ -51,7 +54,7 @@ export async function apiReportPrecheck(req: Request): Promise<Response> {
     }
     const kind = detectDocKind(buf)
     if (kind === 'spec') return Response.json({ ok: true, kind, match: false })
-    if (extractRecordCases(readDocx(up.bytes), new IssueCollector()).length > 0) {
+    if (extractRecordCases(officeOf(), new IssueCollector()).length > 0) {
       return Response.json({ ok: true, kind: 'record', match: true })
     }
     return Response.json({ ok: true, kind: isOutline() ? 'outline' : kind, match: false })

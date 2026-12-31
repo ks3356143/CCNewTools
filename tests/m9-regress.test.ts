@@ -221,7 +221,7 @@ describe('M9 选择与数据组装', () => {
   })
 
   test('空勾选 → REGRESS_EMPTY 错误', () => {
-    const { outline, records } = parseFixtures()
+    const { outline } = parseFixtures()
     const data = buildRegressData(outline, [], PARAMS)
     expect(data.stats.cases).toBe(0)
     expect(data.issues.some(i => i.code === 'REGRESS_EMPTY')).toBe(true)
@@ -278,11 +278,6 @@ describe.skipIf(!HAS_REG_TPL)('M9 /api/regress 端到端', () => {
   const server = Bun.serve({ port: 0, fetch: handle })
   const base = server.url.toString().replace(/\/$/, '')
 
-  function form(file: File): FormData {
-    const fd = new FormData()
-    fd.append('file', file)
-    return fd
-  }
 
   test('配对上传解析 → 勾选生成 → 产物断言', async () => {
     const outlineBuf = sampleOutline()

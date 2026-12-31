@@ -15,7 +15,7 @@
  * 只有记录→说明 的追踪兜底那几张表才整表 DOM 化。
  */
 import { DOMParser } from '@xmldom/xmldom'
-import { W, topLevelRanges } from '../parse/docx.ts'
+import { W, tagEnd, topLevelRanges } from '../parse/docx.ts'
 import { parseCaseRecordTable } from '../parse/record.ts'
 import { readDocXml, bodyChunks, isTableChunk, chunkElement, serializeEl, applyReplacements, writeDocXml, type Replacement } from './xmlio.ts'
 import { findTarget, writeCellText } from './celltext.ts'
@@ -38,20 +38,9 @@ function stripBookmarks(el: Element): void {
   }
 }
 
-/** 开标签结束位置（引号内的 > 不算，XML 属性值允许不转义 >） */
-function openTagEnd(s: string, from: number): number {
-  let inQuote = false
-  for (let i = from; i < s.length; i++) {
-    const c = s[i]
-    if (c === '"') inQuote = !inQuote
-    else if (c === '>' && !inQuote) return i + 1
-  }
-  return -1
-}
-
 /** 取表的前 k 个直接子行，拼成一个只含表头的最小表（判定用，省掉整表解析） */
 function headTableXml(chunk: string, k: number): string | null {
-  const openEnd = openTagEnd(chunk, 0)
+  const openEnd = tagEnd(chunk, 0) + 1   // tagEnd 返回 '>' 的下标
   const closeStart = chunk.lastIndexOf('</w:tbl>')
   if (openEnd <= 0 || closeStart <= openEnd) return null
   const rows: string[] = []
@@ -93,7 +82,7 @@ function prepareRawTable(chunk: string, renderedOpen: string, srcOpen: string): 
   for (const m of srcOpen.matchAll(/\sxmlns:([A-Za-z0-9]+)="[^"]*"/g)) srcDeclared.add(m[1])
 
   // 表根上与源文档根重复的声明剥掉（与旧序列化口径一致，避免冗余）
-  const openEnd = openTagEnd(out, 0)
+  const openEnd = tagEnd(out, 0) + 1
   if (openEnd > 0) {
     const head = out.slice(0, openEnd)
     const cleaned = head.replace(/\s+xmlns:([A-Za-z0-9]+)="[^"]*"/g, (whole, prefix: string) => (srcDeclared.has(prefix) ? '' : whole))
@@ -112,7 +101,7 @@ function prepareRawTable(chunk: string, renderedOpen: string, srcOpen: string): 
   for (const m of renderedOpen.matchAll(/\sxmlns:([A-Za-z0-9]+)="([^"]*)"/g)) uriOf.set(m[1], m[2])
   const add = missing.filter(p => uriOf.has(p)).map(p => ` xmlns:${p}="${uriOf.get(p)}"`).join('')
   if (add === '') return out
-  const end = openTagEnd(out, 0)
+  const end = tagEnd(out, 0) + 1
   if (end <= 0) return out
   return out.slice(0, end - 1) + add + out.slice(end - 1)
 }

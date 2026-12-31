@@ -3,7 +3,7 @@ import { handleApi } from './api.ts'
 import { EMBEDDED_ASSETS } from './assets.ts'
 
 /** 前端构建产物目录（开发形态回退；单文件编译形态走嵌入资产，见 assets.ts） */
-export const DIST_DIR = resolve(import.meta.dir, '../../web/dist')
+const DIST_DIR = resolve(import.meta.dir, '../../web/dist')
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',

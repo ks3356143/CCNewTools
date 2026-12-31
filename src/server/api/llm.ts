@@ -38,7 +38,7 @@ function isProfile(p: unknown): p is LlmProfile {
 /** 读配置：内置三套永远在（模型取落盘记住的），后面跟用户自己保存的（id 从 101 起）；
  *  旧版的单条配置（{ baseUrl, apiKey, model }）当作用户的第一条。文件不存在 / 损坏按只有内置处理。
  *  密钥只留在服务端，不回前端 */
-export function loadLlmConfig(): LlmConfig {
+function loadLlmConfig(): LlmConfig {
   let saved: LlmProfile[] = []
   let active = 0
   try {
@@ -125,7 +125,7 @@ async function readJson(res: Response): Promise<unknown> {
 }
 
 /** 获取模型列表：GET {baseUrl}/models */
-export async function listModels(baseUrl: string, apiKey: string): Promise<string[]> {
+async function listModels(baseUrl: string, apiKey: string): Promise<string[]> {
   const url = await assertInternalUrl(baseUrl)
   const j = await readJson(await fetch(endpoint(url, '/models'), { headers: authHeaders(apiKey), signal: AbortSignal.timeout(15000) }))
   const list = (j as { data?: unknown })?.data
@@ -229,7 +229,7 @@ export async function chat(
  *  「覆盖要求的频率范围」这类说法；实测数值只对性能 / 余量 / 强度三类强制保留（这三类的数值是测评结果本身）。
  *  提示词里不出现接口固定句「异常场景下也能正确丢弃或处理」：写进提示词后模型会把它串到别的行（实测两行），改由 cleanPolish 按底稿兜底补回。
  *  举例用「甲节点和乙节点」这类虚构说法，不写用户文档里的真实对象。 */
-export const POLISH_SYSTEM =
+const POLISH_SYSTEM =
   '你是软件测评报告的编辑，负责生成「需求符合性情况对照表」的「测评结果及符合情况」。\n' +
   '工作步骤：先对应，再精炼。\n' +
   '① 对应：依据「大纲测试项表格」「首轮测试记录」「回归测试记录」，把 需求描述 → 测试方法（分解出的测试子项）→ 测试项描述（子项总结）→ 记录用例 逐层对应起来；首轮有不通过步骤的子项，以回归记录的结果为准。\n' +
@@ -250,7 +250,7 @@ export const POLISH_SYSTEM =
 const cap = (t: string, n = 6000): string => t.trim().length > n ? t.trim().slice(0, n) + '…（已截断）' : t.trim()
 
 /** 依据材料文本：大纲测试项表格原文 + 首轮 / 回归记录里各子项的期望结果、实测结果与判定 */
-export function evidenceText(ev: ConfEvidence): string {
+function evidenceText(ev: ConfEvidence): string {
   const it = ev.item
   const lines = ['【大纲测试项表格】', '测试项：' + it.name + '（标识 ' + it.itemId + '，类型 ' + it.typeName + '）']
   if (it.trace.trim() !== '') lines.push('追踪关系：' + cap(it.trace))
@@ -279,7 +279,7 @@ export function evidenceText(ev: ConfEvidence): string {
 export const LEN_MAX = 300
 
 /** 第二遍「压缩」提示词：只压缩给定文字，不重新取材 */
-export const CONDENSE_SYSTEM =
+const CONDENSE_SYSTEM =
   '你是软件测评报告的编辑。下面这段「测评结果及符合情况」太长了，请压缩到 ' + LEN_MAX + ' 字以内：' +
   '合并同类项、把逐个子项的罗列归并成概括句、删掉操作过程细节，只留「测了哪个方面、结果如何」；不得新增、删除或改变任何事实、对象和数值，实测数值必须原样保留；' +
   '不写序号、标题、解释或 Markdown；只输出压缩后的正文。'
@@ -302,12 +302,12 @@ export async function condense(
 }
 
 /** 列3 摘录提示词（2026-12-30 用户：需求描述太多的时候，取其中总结的话语，一般是第一段） */
-export const METRIC_SYSTEM =
+const METRIC_SYSTEM =
   '你是软件测评报告的编辑。下面是一段软件需求描述，请摘出其中概括需求的那句话或那几句话（一般在第一段），作为测评报告「功能性能指标」列的内容。\n' +
   '要求：①只用原文的表述，不新增事实；②必须是完整的句子，不要在句子中间截断，也不要为了凑字数删掉后半句；③原文里几句结构相同、只有对象或用途不同的，合并成一句：相同的说法只写一次，不同的对象用顿号并列，不同的用途用「分别用于…、…、…」列出，不要逐句重复同一句话。例：三句「甲接口为函数调用接口，以动态链接库的形式供其他软件使用，用于对外发布消息。乙接口为函数调用接口，以动态链接库的形式供其他软件使用，用于订阅消息。丙接口为函数调用接口，以动态链接库的形式供其他软件使用，用于获取时间。」写成「甲接口、乙接口、丙接口为函数调用接口，以动态链接库的形式供其他软件使用，分别用于对外发布消息、订阅消息、获取时间。」；④不写「详见……」「已省略……」这类说明，也不写省略号；⑤不写序号、标题或 Markdown；⑥尽量不超过 120 字；⑦只输出摘出的正文。'
 
 /** 列3 总结提示词（2026-12-31 用户：需求描述写「/」的隐含需求项，大模型应根据测试子项内容总结出明确的指标，而不是留「/」） */
-export const METRIC_SUM_SYSTEM =
+const METRIC_SUM_SYSTEM =
   '你是软件测评报告的编辑。下面的测试项没有写需求描述（追踪关系是隐含需求），请根据测试项名称和各测试子项的描述，总结出这条需求要求软件做到什么，作为测评报告「功能性能指标」列的内容。\n' +
   '要求：①只依据给定内容归纳，不新增事实；②多个子项归纳成一句或几句，重复的说法合并：几句结构相同、只有对象或用途不同的，相同的说法只写一次，不同的对象用顿号并列，不同的用途用「分别用于…、…、…」列出，不要逐句重复同一句话。例：「甲接口为函数调用接口，以动态链接库的形式供其他软件使用，用于对外发布消息；乙接口为函数调用接口，以动态链接库的形式供其他软件使用，用于订阅消息」写成「甲接口、乙接口为函数调用接口，以动态链接库的形式供其他软件使用，分别用于对外发布消息、订阅消息」；③写需求口吻（「软件应支持…」「…应正确」），不写测试口吻（不写「测试」「通过」「能否」「是否」「进行测试」「验证…正确性」「查看…是否」「通过人工」这类测试用语）；④不写序号、标题、解释或 Markdown，不写省略号；⑤尽量不超过 120 字；⑥只输出总结出的正文。'
 

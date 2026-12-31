@@ -302,39 +302,24 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
   }
   // 大纲表按形态分派：无任务书 / 含任务书模板（任务书块整块省略 = 用户裁定动态表头）；
   // 行数据是前端列配置投影后的形态，列序 = 行内 cells 序，按此组装渲染对象
-  let vars: string[]
+  const colsIn = Array.isArray(body.cols) && body.cols.length > 0 ? body.cols : null
+  let fullVars: string[]
   let tmplName: string
   if (body.traceType === 'outline') {
     // 任务书模板按列配置含 taskBookChapter 判定；未传配置时按行数据列数与两套全量精确匹配
-    const colsIn = Array.isArray(body.cols) && body.cols.length > 0 ? body.cols.filter(v => v === 'no' || OUTLINE_TASK_VARS.includes(v)) : null
-    const hasTaskCol = colsIn !== null ? colsIn.includes('taskBookChapter') : rows[0].cells.length === OUTLINE_TASK_VARS.length
-    const full = hasTaskCol ? OUTLINE_TASK_VARS : OUTLINE_VARS
-    vars = colsIn !== null ? colsIn.filter(v => full.includes(v)) : full
+    const known = colsIn !== null ? colsIn.filter(v => v === 'no' || OUTLINE_TASK_VARS.includes(v)) : null
+    const hasTaskCol = known !== null ? known.includes('taskBookChapter') : rows[0].cells.length === OUTLINE_TASK_VARS.length
+    fullVars = hasTaskCol ? OUTLINE_TASK_VARS : OUTLINE_VARS
     tmplName = hasTaskCol ? OUTLINE_TASK_TEMPLATE : OUTLINE_TEMPLATE
-    if (vars.length === 0) {
-      return Response.json({ ok: false, error: '列配置为空，请至少保留一列' }, { status: 400 })
-    }
-    if (colsIn === null && rows[0].cells.length !== full.length) {
-      return Response.json({ ok: false, error: '追踪表行数据与列数不符，请回到第 1 步重新解析' }, { status: 400 })
-    }
   } else {
-    // 前端传了列配置 → 按配置序投影全量 vars（列显隐/顺序，2026-11-28 同事需求）；
-    // 未传（老前端）→ 行列数与全量 vars 等长校验后原样使用
-    const full = TYPE_VARS[body.traceType]
+    fullVars = TYPE_VARS[body.traceType]
     tmplName = TRACE_TEMPLATE_NAMES[body.traceType]
-    if (Array.isArray(body.cols) && body.cols.length > 0) {
-      vars = body.cols.filter(v => full.includes(v))
-    } else {
-      if (rows[0].cells.length !== full.length) {
-        return Response.json({ ok: false, error: '追踪表行数据与列数不符，请回到第 1 步重新解析' }, { status: 400 })
-      }
-      vars = full
-    }
-    if (vars.length === 0) {
-      return Response.json({ ok: false, error: '列配置为空，请至少保留一列' }, { status: 400 })
-    }
   }
-  const fullVars = body.traceType === 'outline' ? (tmplName === OUTLINE_TASK_TEMPLATE ? OUTLINE_TASK_VARS : OUTLINE_VARS) : TYPE_VARS[body.traceType]
+  // 前端传了列配置 → 按配置序投影全量 vars（列显隐/顺序，2026-11-28 同事需求）；未传（老前端）→ 全量原序
+  const vars = colsIn !== null ? colsIn.filter(v => fullVars.includes(v)) : fullVars
+  if (vars.length === 0) {
+    return Response.json({ ok: false, error: '列配置为空，请至少保留一列' }, { status: 400 })
+  }
   // 行数据形态兼容（2026-11-30 用户实测"提示有错误但不能下载"真 bug）：前端送的是全量 rows
   // + cols 投影清单 → 按 fullVars→vars 下标映射投影行（cells/span 同步重排）；已投影形态原样；
   // 两者都不是才是真不匹配。投影后再校验，别让列设置用户被 400 拦死（错误只提示，产物照给）

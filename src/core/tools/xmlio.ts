@@ -12,11 +12,11 @@ import { bodyRangeOf, topLevelRanges } from '../parse/docx.ts'
 /** xmldom 序列化器收自家 Node 类型，与全局 Document 类型不一致——边界就地取参数类型 */
 type XmlDomNode = Parameters<XMLSerializer['serializeToString']>[0]
 
-export const DOC_PART = 'word/document.xml'
+const DOC_PART = 'word/document.xml'
 export const XML_NS = 'http://www.w3.org/XML/1998/namespace'
 
 /** 入口格式校验（沿用 readDocx 的友好文案；不整篇解包，250MB 记录也只读文件头） */
-export function assertDocx(buf: Buffer): void {
+function assertDocx(buf: Buffer): void {
   if (buf.length === 0) throw new Error('文件为空，请确认选择的是要处理的 Word 文档')
   const m = [buf[0], buf[1], buf[2], buf[3]]
   if (m[0] === 0xd0 && m[1] === 0xcf && m[2] === 0x11 && m[3] === 0xe0) {

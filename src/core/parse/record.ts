@@ -50,7 +50,7 @@ function normLabel(s: string): string {
 }
 
 /** 步骤序号：半角/全角数字，允许尾随 、.．)）（与说明文档解析同一口径） */
-const STEP_NO_RE = /^[0-9０-９]+\s*[、.．)）]?$/
+export const STEP_NO_RE = /^[0-9０-９]+\s*[、.．)）]?$/
 
 /**
  * 行内的标签→值对提取。标签格的值 = 其后第一个非空且非标签的格

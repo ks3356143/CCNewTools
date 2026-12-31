@@ -40,7 +40,7 @@ export interface ProjectFile {
 
 const ID_RE = /^[0-9a-f]{12}$/
 
-export function projectsRoot(): string {
+function projectsRoot(): string {
   return join(dataRoot(), '项目')
 }
 

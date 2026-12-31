@@ -57,12 +57,10 @@ export function mergeRestored(fresh: CaseRow[], storedCases: StoredCase[]): Rest
 
   let restoredCases = 0
   let restoredSteps = 0
-  const used = new Set<StoredCase>()
   const cases = fresh.map(row => {
     const q = byId.get(row.caseId)
     const s = q !== undefined && q.length > 0 ? q.shift() : undefined
     if (!s) return row
-    used.add(s)
     let changed = false
     const steps = row.steps.map((step, i) => {
       const saved = s.steps[i]

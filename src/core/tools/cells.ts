@@ -14,77 +14,76 @@ import { DOMParser } from '@xmldom/xmldom'
 import { readDocXml, bodyChunks, isTableChunk, chunkElement, serializeEl, applyReplacements, writeDocXml, type Replacement } from './xmlio.ts'
 import { norm, cellText, hasVisual, findTarget, writeCellText } from './celltext.ts'
 
+/** 顶层表格逐块处理（块级 DOM 用完即弃）：fn 返回要原位替换的 XML（null = 这张表不动），t.stop = true 提前结束。
+ *  没有任何替换时原样返回入参 buf（其余正文逐字节不变）。 */
+function eachTable(
+  buf: Buffer,
+  fn: (t: { doc: Document; el: Element; from: number; to: number; docOpen: string; stop: boolean }) => string | null
+): Buffer {
+  const { zip, xml } = readDocXml(buf)
+  const { docOpen, ranges } = bodyChunks(xml)
+  const parser = new DOMParser()
+  const reps: Replacement[] = []
+  for (const r of ranges) {
+    const chunk = xml.slice(r.from, r.to)
+    if (!isTableChunk(chunk)) continue
+    const c = chunkElement(parser, docOpen, chunk)
+    if (c === null) continue
+    const t = { doc: c.doc, el: c.el, from: r.from, to: r.to, docOpen: docOpen, stop: false }
+    const out = fn(t)
+    if (out !== null) reps.push({ from: r.from, to: r.to, xml: out })
+    if (t.stop) break
+  }
+  return reps.length === 0 ? buf : writeDocXml(zip, applyReplacements(xml, reps))
+}
+
 /** 填充：只写空目标格（文本空且无图片）；limit 给出时写满该数量即停 */
 export function fillCells(
   buf: Buffer,
   opts: { label: string; value: string; limit?: number }
 ): { doc: Buffer; hit: number; filled: number } {
-  const { zip, xml } = readDocXml(buf)
-  const { docOpen, ranges } = bodyChunks(xml)
-  const parser = new DOMParser()
-  const reps: Replacement[] = []
   let hit = 0
   let filled = 0
-  for (const r of ranges) {
-    const chunk = xml.slice(r.from, r.to)
-    if (!isTableChunk(chunk)) continue
-    const c = chunkElement(parser, docOpen, chunk)
-    if (c === null) continue
-    const target = findTarget(c.el, opts.label)
-    if (target === null) continue
+  const doc = eachTable(buf, t => {
+    const target = findTarget(t.el, opts.label)
+    if (target === null) return null
     hit++
-    if (norm(cellText(target)) !== '' || hasVisual(target)) continue
-    writeCellText(c.doc, target, opts.value)
+    if (norm(cellText(target)) !== '' || hasVisual(target)) return null
+    writeCellText(t.doc, target, opts.value)
     filled++
-    reps.push({ from: r.from, to: r.to, xml: serializeEl(c.el, docOpen) })
-    if (opts.limit !== undefined && opts.limit > 0 && filled >= opts.limit) break
-  }
-  if (reps.length === 0) return { doc: buf, hit, filled }
-  return { doc: writeDocXml(zip, applyReplacements(xml, reps)), hit, filled }
+    t.stop = opts.limit !== undefined && opts.limit > 0 && filled >= opts.limit
+    return serializeEl(t.el, t.docOpen)
+  })
+  return { doc: doc, hit: hit, filled: filled }
 }
 
 /** 清空：目标格文本清空（图片、书签、超链接保留） */
 export function clearCells(buf: Buffer, opts: { label: string }): { doc: Buffer; hit: number; cleared: number } {
-  const { zip, xml } = readDocXml(buf)
-  const { docOpen, ranges } = bodyChunks(xml)
-  const parser = new DOMParser()
-  const reps: Replacement[] = []
   let hit = 0
   let cleared = 0
-  for (const r of ranges) {
-    const chunk = xml.slice(r.from, r.to)
-    if (!isTableChunk(chunk)) continue
-    const c = chunkElement(parser, docOpen, chunk)
-    if (c === null) continue
-    const target = findTarget(c.el, opts.label)
-    if (target === null) continue
+  const doc = eachTable(buf, t => {
+    const target = findTarget(t.el, opts.label)
+    if (target === null) return null
     hit++
-    writeCellText(c.doc, target, '')
+    writeCellText(t.doc, target, '')
     cleared++
-    reps.push({ from: r.from, to: r.to, xml: serializeEl(c.el, docOpen) })
-  }
-  if (reps.length === 0) return { doc: buf, hit, cleared }
-  return { doc: writeDocXml(zip, applyReplacements(xml, reps)), hit, cleared }
+    return serializeEl(t.el, t.docOpen)
+  })
+  return { doc: doc, hit: hit, cleared: cleared }
 }
 
 /** 提取：每张表一行，每个标题一列（表内第一处命中；未命中留空） */
 export function extractCells(buf: Buffer, opts: { labels: string[] }): { rows: string[][]; tableCount: number } {
-  const { xml } = readDocXml(buf)
-  const { docOpen, ranges } = bodyChunks(xml)
-  const parser = new DOMParser()
   const rows: string[][] = []
   let tableCount = 0
-  for (const r of ranges) {
-    const chunk = xml.slice(r.from, r.to)
-    if (!isTableChunk(chunk)) continue
-    const c = chunkElement(parser, docOpen, chunk)
-    if (c === null) continue
+  eachTable(buf, t => {
     tableCount++
     rows.push(opts.labels.map(label => {
       if (label === '') return ''
-      const target = findTarget(c.el, label)
+      const target = findTarget(t.el, label)
       return target === null ? '' : norm(cellText(target))
     }))
-  }
-  return { rows, tableCount }
+    return null
+  })
+  return { rows: rows, tableCount: tableCount }
 }

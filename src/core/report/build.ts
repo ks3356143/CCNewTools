@@ -11,7 +11,7 @@ import { IssueCollector, STATIC_TYPES } from '../domain.ts'
 import { convertToTemplateData } from '../convert/index.ts'
 import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
-import { FAIL_RE, matchRow, newMatchCursor, rowKeyOf, segDropVariants, softNameHit, nameHit, normId, expandRangeIds } from '../regress/build.ts'
+import { FAIL_RE, matchRow, newMatchCursor, rowKeyOf, segDropVariants, softNameHit, nameHit, normId, normText, baseId, expandRangeIds } from '../regress/build.ts'
 import { metricOf, stripEnumMarks, stripRefPrefix, isEmptyDesc, type DescMode } from './trim.ts'
 import { proofText, shortSubName, subItemSummary, type ProofMode } from './proof.ts'
 
@@ -350,7 +350,7 @@ function aggregate(
 
 /** 未测试项诊断：逐个大纲用例找记录里同名 / 同基形的候选，说明差在哪（标识尾号、多一段、类型码、追踪项）以及候选是否已挂到别处 */
 function diagnoseUntested(it: TestItem, myRows: CaseRow[], records: RecordCase[], agg: RoundAgg): { cases: string[]; hints: string[] } {
-  const clean = (t: string): string => t.replace(/[\s\u200b-\u200d\u2060]/g, '')
+  const clean = normText
   /** 用例名是否同一个：归一后相等或互含（≥4 字）；一个带「异常」一个不带的不算 */
   const sameName = (a: string, b: string): boolean => {
     const x = clean(a)
@@ -360,8 +360,8 @@ function diagnoseUntested(it: TestItem, myRows: CaseRow[], records: RecordCase[]
     if (x.includes('异常') !== y.includes('异常')) return false
     return x.includes(y) || y.includes(x)
   }
-  const norm = (id: string): string => clean(id).replace(/-/g, '_').toUpperCase()
-  const base = (id: string): string => norm(id).replace(/_\d+$/, '')
+  const norm = normId
+  const base = (id: string): string => baseId(normId(id))
   const where = (i: number): string => {
     const row = agg.rowOfRec.get(i)
     return row === undefined ? '该记录未匹配' : '该记录已匹配到「' + row.mingcheng + '」（' + row.caseId + '）'

@@ -44,7 +44,7 @@ export function findTarget(tbl: Element, label: string): Element | null {
 }
 
 /** 去掉文本 run（保留纯图片 run、书签、超链接等受保护节点） */
-export function stripTextRuns(root: Element): void {
+function stripTextRuns(root: Element): void {
   const runs = Array.from(root.getElementsByTagNameNS(W, 'r')) as Element[]
   for (const r of runs) {
     if (r.getElementsByTagNameNS(W, 't').length === 0) continue

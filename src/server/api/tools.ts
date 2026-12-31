@@ -1,8 +1,6 @@
 /**
  * 小工具集合（工具五，15）：无状态，不进项目库；产物一律浏览器下载，同时尽力落盘副本到 数据/生成/小工具-<hash>/。
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { extractDocCases, detectDocKind } from '../../core/tools/doc2doc.ts'
 import { swapCaseTables } from '../../core/tools/swap.ts'
 import { fillCells, clearCells, extractCells } from '../../core/tools/cells.ts'
@@ -13,8 +11,7 @@ import { countDocStats } from '../../core/tools/stats.ts'
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../../core/domain.ts'
 import { sha132 } from '../../core/persistence.ts'
 import { appendLog } from '../log.ts'
-import { dataRoot } from '../store.ts'
-import { templateFile, logUploadStart, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, errMsg, readUpload, renderDoc, specAuxRows } from './shared.ts'
+import { templateFile, logUploadStart, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, errMsg, readUpload, renderDoc, specAuxRows, trySaveGenerated } from './shared.ts'
 
 /* ------------------------------------------------------------------ *
  * 小工具集合（工具五，15-小工具集合）：无状态，不进项目库；产物一律浏览器下载，同时尽力落盘副本到 数据/生成/小工具-<hash>/
@@ -35,22 +32,14 @@ function deliverToolDoc(
   outBuf: Buffer,
   outName: string
 ): { delivery: { doc: string; path?: string; saveNote?: string }; sizeKB: string; savedTo: string } {
-  const sizeKB = (outBuf.length / 1024).toFixed(1)
   const id12 = sha132(srcBuf).slice(0, 12)
-  const dir = join(dataRoot(), '生成', '小工具-' + id12)
-  const outPath = join(dir, outName)
-  try {
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(outPath, outBuf)
-    return { delivery: { doc: outBuf.toString('base64'), path: outPath }, sizeKB, savedTo: '，已同步副本到 数据/生成/小工具-' + id12 }
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    appendLog(`ERROR 小工具产物落盘失败 ${outName}：${msg}`)
-    return {
-      delivery: { doc: outBuf.toString('base64'), saveNote: `数据目录副本写入失败（${outName} 可能正被 Word 打开），可直接点「下载」保存到浏览器下载目录` },
-      sizeKB,
-      savedTo: ''
-    }
+  const sr = trySaveGenerated('小工具-' + id12, outName, outBuf)
+  return {
+    delivery: sr.note === undefined
+      ? { doc: outBuf.toString('base64'), path: sr.info.path }
+      : { doc: outBuf.toString('base64'), saveNote: sr.note },
+    sizeKB: (outBuf.length / 1024).toFixed(1),
+    savedTo: sr.note === undefined ? '，已同步副本到 数据/生成/小工具-' + id12 : ''
   }
 }
 

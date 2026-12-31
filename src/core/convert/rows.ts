@@ -54,7 +54,7 @@ export interface CaseRow {
 }
 
 /** 记录模板的追踪关系三行文本（03 第六节，措辞已确认：软件测评大纲） */
-export function traceOf(item: TestItem, c: RawCase): string {
+function traceOf(item: TestItem, c: RawCase): string {
   return (
     '软件测试依据：软件测评大纲\n' +
     '测试需求分析：' + item.chapter + ' ' + item.itemName + '\n' +
@@ -101,7 +101,7 @@ const STATIC_TEMPLATES: Record<string, Array<{ action: string; expect: string }>
  * 并进下一个带验证步骤的动作开头，减少用户的审核负担；
  * 末尾仍未并入的纯操作步保持原样。
  */
-export function mergePureOps(steps: RawStep[]): RawStep[] {
+function mergePureOps(steps: RawStep[]): RawStep[] {
   const out: RawStep[] = []
   let pending = ''
   for (const s of steps) {

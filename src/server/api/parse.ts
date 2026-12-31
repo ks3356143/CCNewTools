@@ -2,6 +2,7 @@
  * 工具一 · 解析与编辑存档（F1/F8）：/api/parse、/api/edits，
  * 以及「打开项目」与追踪通道共用的大纲解析入口。
  */
+import { readFileSync } from 'node:fs'
 import { readDocx } from '../../core/parse/docx.ts'
 import { extractOutline } from '../../core/parse/outline.ts'
 import { convertToTemplateData } from '../../core/convert/index.ts'
@@ -9,9 +10,30 @@ import type { CaseRow } from '../../core/convert/rows.ts'
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../../core/domain.ts'
 import { sha132, mergeRestored, EDIT_STATE_VERSION, type EditState, type StoredCase } from '../../core/persistence.ts'
 import { loadSettings } from '../store.ts'
-import { loadProjectEdits, saveProjectEdits, projectId, recordParse } from '../projects.ts'
+import { loadProjectEdits, saveProjectEdits, projectId, recordParse, loadProject, sourceFileOf, sourceTypeOf } from '../projects.ts'
 import { appendLog } from '../log.ts'
 import { logUploadStart, errMsg, readUpload, type EditProgress } from './shared.ts'
+
+/** POST /api/projects/open { id }：从项目库打开测试大纲项目（工具一） */
+export async function apiProjectOpen(req: Request): Promise<Response> {
+  const body = (await req.json()) as { id: string }
+  const p = loadProject(body.id)
+  if (p === null) {
+    return Response.json({ ok: false, error: '项目不存在' }, { status: 400 })
+  }
+  // 信任边界防御（2026-11-22 全流程检查）：项目库同时装着工具三的记录项目，
+  // 工具一打开必须只收测试大纲，否则按大纲源名找文件直接 ENOENT 裸报错
+  if (sourceTypeOf(p.meta) !== 'outline') {
+    return Response.json({ ok: false, error: '该项目不是测试大纲，请在对应工具中打开' }, { status: 400 })
+  }
+  if (!p.meta.hasSource) {
+    return Response.json({ ok: false, needsSource: true, error: '该项目没有源文件副本，请重新上传原大纲', name: p.meta.name })
+  }
+  const buf = readFileSync(sourceFileOf(p.meta.id))
+  const data = parseAndRestore(p.meta.name, p.meta.hash, new Uint8Array(buf))
+  appendLog('打开项目 ' + p.meta.name)
+  return Response.json({ ok: true, ...data })
+}
 
 /** 解析大纲 → 转换层用例行（恢复编辑保持排除口径；trace/parse 的大纲通道与 /api/parse 同源） */
 export function parseOutlineCases(name: string, hash: string, bytes: Uint8Array): { cases: CaseRow[]; stats: { items: number; cases: number; steps: number }; sysDocName?: string } {

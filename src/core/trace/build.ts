@@ -80,7 +80,7 @@ export const HEADS_RETURNSPEC: TraceHeadGroup[] = [
 ]
 
 /** 每类表的纵向合并列（vmerge 组；空数组 = 不合并） */
-export const MERGE_COLS: Record<TraceTable['type'], number[]> = {
+const MERGE_COLS: Record<TraceTable['type'], number[]> = {
   outline: [],
   spec: [1, 2, 3, 4, 5],
   report: [1, 2, 3, 4, 5, 6, 7, 8],
@@ -213,34 +213,20 @@ interface AlignEntry {
   itemId: string
 }
 
-/** 说明（ReturnSpecData）→ 对齐索引：大纲侧信息取用例表追踪关系行，SRS/系统规格说明里没有 → 留空 */
-function alignIndexOfSpec(rs: ReturnSpecData): AlignIdx {
+/** 对齐索引构建（大纲源与说明源共用）：精确标识 / 去尾号基形 / 测试项标识 / 测试项名称 四键各一张多值表 */
+function buildAlignIdx(entries: AlignEntry[]): AlignIdx {
   const exact = new Map<string, AlignEntry[]>()
   const base = new Map<string, AlignEntry[]>()
   const byItemId = new Map<string, AlignEntry[]>()
   const byItemName = new Map<string, AlignEntry[]>()
-  for (const c of rs.cases) {
-    if (c.caseId === '') continue
-    const entry: AlignEntry = {
-      caseId: c.caseId,
-      sysChapter: '',
-      sysName: '',
-      srsChapter: '',
-      srsDesc: '',
-      chapter: c.traceChapter,
-      itemName: c.traceItemName,
-      itemItemId: c.traceItemId,
-      typeName: c.typeName,
-      caseName: c.caseName,
-      itemId: ''
-    }
-    const id = normId(c.caseId)
-    ;(exact.get(id) ?? exact.set(id, []).get(id)!).push(entry)
+  for (const e of entries) {
+    const id = normId(e.caseId)
+    ;(exact.get(id) ?? exact.set(id, []).get(id)!).push(e)
     const b = baseId(id)
-    ;(base.get(b) ?? base.set(b, []).get(b)!).push(entry)
-    const iid = normId(c.traceItemId)
-    if (iid !== '') (byItemId.get(iid) ?? byItemId.set(iid, []).get(iid)!).push(entry)
-    if (c.traceItemName !== '') (byItemName.get(c.traceItemName) ?? byItemName.set(c.traceItemName, []).get(c.traceItemName)!).push(entry)
+    ;(base.get(b) ?? base.set(b, []).get(b)!).push(e)
+    const iid = normId(e.itemItemId)
+    if (iid !== '') (byItemId.get(iid) ?? byItemId.set(iid, []).get(iid)!).push(e)
+    if (e.itemName !== '') (byItemName.get(e.itemName) ?? byItemName.set(e.itemName, []).get(e.itemName)!).push(e)
   }
   return { exact: exact, base: base, byItemId: byItemId, byItemName: byItemName, cursor: new Map(), dups: new Set(), overflow: [] }
 }
@@ -261,35 +247,38 @@ type AlignIdx = {
   overflow: string[]
 }
 
+/** 说明（ReturnSpecData）→ 对齐索引：大纲侧信息取用例表追踪关系行，SRS/系统规格说明里没有 → 留空 */
+function alignIndexOfSpec(rs: ReturnSpecData): AlignIdx {
+  return buildAlignIdx(rs.cases.filter(c => c.caseId !== '').map(c => ({
+    caseId: c.caseId,
+    sysChapter: '',
+    sysName: '',
+    srsChapter: '',
+    srsDesc: '',
+    chapter: c.traceChapter,
+    itemName: c.traceItemName,
+    itemItemId: c.traceItemId,
+    typeName: c.typeName,
+    caseName: c.caseName,
+    itemId: ''
+  })))
+}
+
 /** 大纲 cases → 对齐索引（系统规格说明/SRS/大纲章节号/项名/项标识/类型全有） */
 function rowsToAlign(cases: CaseRow[]): AlignIdx {
-  const exact = new Map<string, AlignEntry[]>()
-  const base = new Map<string, AlignEntry[]>()
-  const byItemId = new Map<string, AlignEntry[]>()
-  const byItemName = new Map<string, AlignEntry[]>()
-  for (const c of cases) {
-    const entry: AlignEntry = {
-      caseId: c.caseId,
-      sysChapter: c.sysChapter,
-      sysName: c.sysName,
-      srsChapter: c.srsChapter,
-      srsDesc: c.srsDesc,
-      chapter: c.chapter,
-      itemName: c.itemName,
-      itemItemId: c.itemItemId,
-      typeName: c.typeName,
-      caseName: c.mingcheng,
-      itemId: c.itemId
-    }
-    const id = normId(c.caseId)
-    ;(exact.get(id) ?? exact.set(id, []).get(id)!).push(entry)
-    const b = baseId(id)
-    ;(base.get(b) ?? base.set(b, []).get(b)!).push(entry)
-    const iid = normId(c.itemItemId)
-    if (iid !== '') (byItemId.get(iid) ?? byItemId.set(iid, []).get(iid)!).push(entry)
-    if (c.itemName !== '') (byItemName.get(c.itemName) ?? byItemName.set(c.itemName, []).get(c.itemName)!).push(entry)
-  }
-  return { exact: exact, base: base, byItemId: byItemId, byItemName: byItemName, cursor: new Map(), dups: new Set(), overflow: [] }
+  return buildAlignIdx(cases.map(c => ({
+    caseId: c.caseId,
+    sysChapter: c.sysChapter,
+    sysName: c.sysName,
+    srsChapter: c.srsChapter,
+    srsDesc: c.srsDesc,
+    chapter: c.chapter,
+    itemName: c.itemName,
+    itemItemId: c.itemItemId,
+    typeName: c.typeName,
+    caseName: c.mingcheng,
+    itemId: c.itemId
+  })))
 }
 
 /** 对齐取值路由：direct/seg = 精确与删段强证据（硬键/单候选/用例名/同段码收窄）；segName = 剥尾部序号的用例名；

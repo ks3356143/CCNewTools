@@ -16,7 +16,7 @@ import { DOMParser } from '@xmldom/xmldom'
 import { localName, textOf, numPrOf, W, children } from '../parse/docx.ts'
 import { parseNumbering, createChapterCounter } from '../parse/numbering.ts'
 import { parseStyles, headingLevel, styleNumPr } from '../parse/styles.ts'
-import { parseCaseRecordTable, parseRecordTrace } from '../parse/record.ts'
+import { parseCaseRecordTable, parseRecordTrace, STEP_NO_RE } from '../parse/record.ts'
 import { KNOWN_TYPE_NAMES, type GlobalParams, type IssueCollector, type PathEntry } from '../domain.ts'
 import type { CaseRow } from '../convert/rows.ts'
 import { readDocXml, partDoc, bodyChunks, isTableChunk, chunkElement } from './xmlio.ts'
@@ -35,9 +35,6 @@ export interface DocScan {
   /** 命中用例表在 document.xml 里的原文区间（与 cases 一一对应） */
   ranges: Array<{ from: number; to: number }>
 }
-
-/** 步骤序号：半角/全角数字，允许尾随 、.．)） */
-const STEP_NO_RE = /^[0-9０-９]+\s*[、.．)）]?$/
 
 function normCell(el: Element | undefined): string {
   return el === undefined ? '' : textOf(el).replace(/\s+/g, '')

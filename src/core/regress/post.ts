@@ -13,41 +13,50 @@ const SUB_ITEM_HEAD = /^\d+[、.．](?!\d)/
 /** xmldom 序列化器收自家 Node 类型，与全局 Document 类型不一致——运行时同一对象，边界就地取参数类型 */
 type XmlDomNode = Parameters<XMLSerializer['serializeToString']>[0]
 
-export function regressPost(buf: Buffer): Buffer {
+/** 渲染产物整篇后处理的公共外壳（回归说明 / 报告共用）：解包 → 整份 DOM → mutate 改 DOM → 序列化写回。
+ *  mutate 返回 false = 没有任何改动，原样返回入参 buf。 */
+export function rewriteDocXml(buf: Buffer, mutate: (office: OfficeFile) => boolean): Buffer {
   const raw = new PizZip(buf).file('word/document.xml')!.asText()
   const office = readDocx(new Uint8Array(buf))
-  // 分块路径理论上到不了（回归产物远小于阈值），保守跳过不改动
+  // 分块路径理论上到不了（回归/报告产物远小于阈值），保守跳过不改动
   if (office.doc === null) return buf
-  const doc = office.doc
-  let touched = false
-  for (const tbl of bodyElements(office)) {
-    if (tbl.localName !== 'tbl' || !textOf(tbl).replace(/\s+/g, '').startsWith('测试项名称')) continue
-    for (const tr of Array.from(tbl.getElementsByTagNameNS(W, 'tr')) as Element[]) {
-      const tcs = Array.from(tr.getElementsByTagNameNS(W, 'tc')) as Element[]
-      if (tcs.length < 2) continue
-      const label = textOf(tcs[0]).replace(/\s+/g, '')
-      const value = tcs[tcs.length - 1]
-      const boldRow = BOLD_ROWS.has(label)
-      for (const p of Array.from(value.getElementsByTagNameNS(W, 'p')) as Element[]) {
-        if (p.getElementsByTagNameNS(W, 'br').length === 0) continue
-        splitBrParagraph(doc, p, boldRow)
-        touched = true
-      }
-      if (!boldRow) continue
-      for (const r of Array.from(value.getElementsByTagNameNS(W, 'r')) as Element[]) {
-        const text = Array.from(r.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join('')
-        if (SUB_ITEM_HEAD.test(text.trim())) addBold(doc, r)
-      }
-    }
-  }
-  if (!touched) return buf
-  let outXml = new XMLSerializer().serializeToString(doc as unknown as XmlDomNode)
+  if (!mutate(office)) return buf
+  let outXml = new XMLSerializer().serializeToString(office.doc as unknown as XmlDomNode)
   outXml = outXml.replace(/^\s*<\?xml[^>]*\?>\s*/, '')
   outXml = outXml.replace(/ w14:(?:paraId|textId)="[^"]*"/g, '')
   const decl = raw.slice(0, raw.indexOf('<w:document'))
   const zip = new PizZip(buf)
   zip.file('word/document.xml', decl + outXml)
   return zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }) as Buffer
+}
+
+export function regressPost(buf: Buffer): Buffer {
+  return rewriteDocXml(buf, office => {
+    const doc = office.doc
+    if (doc === null) return false
+    let touched = false
+    for (const tbl of bodyElements(office)) {
+      if (tbl.localName !== 'tbl' || !textOf(tbl).replace(/\s+/g, '').startsWith('测试项名称')) continue
+      for (const tr of Array.from(tbl.getElementsByTagNameNS(W, 'tr')) as Element[]) {
+        const tcs = Array.from(tr.getElementsByTagNameNS(W, 'tc')) as Element[]
+        if (tcs.length < 2) continue
+        const label = textOf(tcs[0]).replace(/\s+/g, '')
+        const value = tcs[tcs.length - 1]
+        const boldRow = BOLD_ROWS.has(label)
+        for (const p of Array.from(value.getElementsByTagNameNS(W, 'p')) as Element[]) {
+          if (p.getElementsByTagNameNS(W, 'br').length === 0) continue
+          splitBrParagraph(doc, p, boldRow)
+          touched = true
+        }
+        if (!boldRow) continue
+        for (const r of Array.from(value.getElementsByTagNameNS(W, 'r')) as Element[]) {
+          const text = Array.from(r.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join('')
+          if (SUB_ITEM_HEAD.test(text.trim())) addBold(doc, r)
+        }
+      }
+    }
+    return touched
+  })
 }
 
 /** 把含 <w:br/> 的段落拆成每行一个 <w:p>；boldRow 时命中子项标题模式的行加粗

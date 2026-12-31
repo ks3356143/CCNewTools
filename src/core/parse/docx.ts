@@ -116,7 +116,7 @@ export function readDocx(data: Uint8Array): OfficeFile {
  * ------------------------------------------------------------------ */
 
 /** 从 start（指向 '<'）找到该标签头的 '>' 下标；引号内的 '>' 不算（XML 属性值允许未转义 >） */
-function tagEnd(s: string, start: number): number {
+export function tagEnd(s: string, start: number): number {
   let inQuote = false
   for (let i = start + 1; i < s.length; i++) {
     const c = s[i]
@@ -391,35 +391,11 @@ export function bodyRangeOf(docXml: string): { docOpen: string; start: number; e
   return { docOpen: docXml.slice(open, openEnd + 1), start: gt + 1, end: end }
 }
 
-/** body 顶层元素的原文区间（与 chunkTopLevel 同口径；元素间空白不产出，替换时原样保留） */
+/** body 顶层元素的原文区间（与 chunkTopLevel 同口径：元素间空白不产出，替换时原样保留） */
 export function* topLevelRanges(s: string, start: number, end: number): Generator<{ from: number; to: number }> {
   let i = start
-  while (i < end) {
-    if (s[i] !== '<') { i++; continue }
-    if (s.startsWith('<!--', i)) {
-      const ce = s.indexOf('-->', i + 4)
-      if (ce === -1) throw new Error('文件损坏：XML 注释未闭合')
-      i = ce + 3
-      continue
-    }
-    if (s.startsWith('<![CDATA[', i)) {
-      const ce = s.indexOf(']]>', i + 9)
-      if (ce === -1) throw new Error('文件损坏：XML CDATA 未闭合')
-      i = ce + 9
-      continue
-    }
-    if (s[i + 1] === '?') {
-      const gt = tagEnd(s, i)
-      if (gt === -1) throw new Error('文件损坏：XML 声明未闭合')
-      i = gt + 1
-      continue
-    }
-    const gt = tagEnd(s, i)
-    if (gt === -1) throw new Error('文件损坏：XML 标签未闭合（文件可能已损坏）')
-    const name = tagNameAt(s, i + 1)
-    const selfClose = gt > 0 && s[gt - 1] === '/'
-    const stop = selfClose ? gt + 1 : matchClose(s, name, gt + 1)
-    yield { from: i, to: stop }
-    i = stop
+  for (const c of chunkTopLevel(s, start, end)) {
+    yield { from: i, to: i + c.length }
+    i += c.length
   }
 }
