@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { runWithProgress } from '../progress.ts'
+import { runWithProgress, isCancelled } from '../progress.ts'
 import { ref, computed, useTemplateRef, onMounted, onBeforeUnmount } from 'vue'
-import { store, loadProjects, showToast } from '../store.ts'
-import { reportGenerate, reportPrecheck, reportEditsSettled, downloadBase64, deleteProject } from '../api.ts'
+import { store, loadProjects, showToast, showError } from '../store.ts'
+import { reportGenerate, reportPrecheck, reportEditsSettled, downloadBase64, deleteProject, openFolder } from '../api.ts'
 import { dedupeByName, type ProjectMeta } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile, droppedFile, checkDocx } from '../ui.ts'
+import { stripDocx, fmtTime, pickedFile, droppedFile, checkDocx, useFold } from '../ui.ts'
+import IssueList from '../components/IssueList.vue'
 
 /** 工具四（F14 报告统计与需求符合性）第一版：单屏选输入 → 生成表38 需求符合性对照。
  *  v1 范围（用户拍板"重点是需求符合性，先做一版"）：只生成表38，其余批注位置保留原文。 */
@@ -44,7 +45,7 @@ async function removeOne(p: ProjectMeta): Promise<void> {
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
-    showToast('删除失败')
+    showError('删除失败')
     return
   }
   if (alignProject.value?.id === p.id) alignProject.value = null
@@ -62,6 +63,9 @@ let recordFileRef: File | null = null
 const recordReady = computed(() => recordPick.value !== null || recordFileName.value !== '')
 const recordLabel = computed(() => recordPick.value?.name ?? recordFileName.value)
 const recordProjects = computed(() => dedupeByName(store.projects.filter(p => p.sourceType === 'record')))
+/** 配对候选与记录项目默认各列前 8 个，其余收在「展开全部」后面 */
+const { shown: shownOutlines, hidden: hiddenOutlines, expanded: outlinesExpanded, toggle: toggleOutlines } = useFold(() => outlineProjects.value, 8)
+const { shown: shownRecords, hidden: hiddenRecords, expanded: recordsExpanded, toggle: toggleRecords } = useFold(() => recordProjects.value, 8)
 
 /** 回归测试记录（可选）：仅现场上传，每次生成现传 */
 const regFileName = ref('')
@@ -205,20 +209,19 @@ async function generate(): Promise<void> {
   }
   generating.value = true
   try {
-    const total = alignProject.value?.stats?.cases ?? 0
     const r = await runWithProgress(
       // 先等第二页已发出的编辑保存全部结束，否则「改完立刻回来生成」会漏掉最后一改
-      () => reportEditsSettled().then(() => reportGenerate({
+      ctx => reportEditsSettled().then(() => reportGenerate({
         outline: alignProject.value !== null ? { hash: alignProject.value.hash } : { file: outlineFileRef! },
         record: recordPick.value !== null ? { hash: recordPick.value.hash } : { file: recordFileRef! },
         regFile: regFileRef,
         descMode: descMode.value,
         proofMode: proofMode.value
-      })),
-      { total, label: (d, t) => `正在生成测评报告 ${Math.min(d + 1, t)}/${t} 个用例`, text: '正在生成测评报告…' }
+      }, ctx)),
+      { text: '正在生成测评报告…' }
     )
     if (!r.ok) {
-      showToast(r.error ?? '生成失败')
+      showError(r.error ?? '生成失败')
       return
     }
     if (r.saveNote) showToast(r.saveNote)
@@ -226,8 +229,12 @@ async function generate(): Promise<void> {
     store.reportFilesStale = false
     await loadProjects()
     requestAnimationFrame(() => resultBox.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
-  } catch {
-    showToast('生成失败：网络中断或服务未响应')
+  } catch (e) {
+    if (isCancelled(e)) {
+      showToast('已取消，本次没有生成文件')
+      return
+    }
+    showError('生成失败：网络中断或服务未响应')
   } finally {
     generating.value = false
   }
@@ -235,7 +242,18 @@ async function generate(): Promise<void> {
 
 function download(f: { name: string; doc?: string; path?: string }): void {
   if (f.doc) downloadBase64(f.doc, f.name)
-  else showToast('未收到浏览器下载数据，请到数据目录生成文件夹查找或重试')
+  else showError('未收到浏览器下载数据，请到数据目录生成文件夹查找或重试')
+}
+
+/** 在文件管理器里打开产物所在文件夹（服务端只接受数据目录内的路径） */
+async function reveal(path: string | undefined): Promise<void> {
+  if (path === undefined || path === '') return
+  try {
+    const r = await openFolder(path)
+    if (!r.ok) showError(r.error ?? '无法打开文件夹')
+  } catch {
+    showError('无法打开文件夹：服务未响应')
+  }
 }
 
 // —— V2 表38 预览与人工编辑入口（编辑在第二页，行多时不挤在第一页）——
@@ -318,7 +336,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="outlineProjects.length > 0" class="b-list">
         <button
-          v-for="p in outlineProjects" :key="p.id" type="button"
+          v-for="p in shownOutlines" :key="p.id" type="button"
           class="chip" :class="{ on: alignProject?.id === p.id }" :title="p.name"
           @click="pickAlign(p)"
         >
@@ -334,7 +352,10 @@ onBeforeUnmount(() => {
           </span>
         </button>
       </div>
-      <div v-if="outlineBusy !== ''" class="b-busy">正在识别「{{ outlineBusy }}」…</div>
+      <button v-if="hiddenOutlines > 0 || (outlinesExpanded && outlineProjects.length > 8)" type="button" class="u-more" @click="toggleOutlines">
+        {{ outlinesExpanded ? '收起' : '展开全部 ' + outlineProjects.length + ' 个配对候选' }}
+      </button>
+      <div v-if="outlineBusy !== ''" class="b-busy">正在识别「{{ outlineBusy }}」…<span class="b-bar" aria-hidden="true"><i /></span></div>
       <div v-if="outlineErr !== ''" class="b-err">{{ outlineErr }}</div>
     </div>
     <input ref="outlineInput" id="rep-outline" type="file" accept=".docx" hidden @change="onOutlineFile" />
@@ -363,7 +384,7 @@ onBeforeUnmount(() => {
         </v-btn>
       </div>
       <div v-if="recordProjects.length > 0" class="r-list">
-        <div v-for="p in recordProjects" :key="p.id" class="r-row" :class="{ on: recordPick?.id === p.id }">
+        <div v-for="p in shownRecords" :key="p.id" class="r-row" :class="{ on: recordPick?.id === p.id }">
           <v-icon size="17" class="r-icon">mdi-folder-text-outline</v-icon>
           <div class="r-main">
             <div class="r-name">{{ stripDocx(p.name) }}</div>
@@ -379,7 +400,10 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-      <div v-if="recordBusy !== ''" class="b-busy">正在识别「{{ recordBusy }}」…</div>
+      <button v-if="hiddenRecords > 0 || (recordsExpanded && recordProjects.length > 8)" type="button" class="u-more" @click="toggleRecords">
+        {{ recordsExpanded ? '收起' : '展开全部 ' + recordProjects.length + ' 个记录项目' }}
+      </button>
+      <div v-if="recordBusy !== ''" class="b-busy">正在识别「{{ recordBusy }}」…<span class="b-bar" aria-hidden="true"><i /></span></div>
       <div v-if="recordErr !== ''" class="b-err">{{ recordErr }}</div>
     </div>
     <input ref="recordInput" id="rep-record" type="file" accept=".docx" hidden @change="onRecordFile" />
@@ -407,7 +431,7 @@ onBeforeUnmount(() => {
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传回归记录
         </v-btn>
       </div>
-      <div v-if="regBusy !== ''" class="b-busy">正在识别「{{ regBusy }}」…</div>
+      <div v-if="regBusy !== ''" class="b-busy">正在识别「{{ regBusy }}」…<span class="b-bar" aria-hidden="true"><i /></span></div>
       <div v-if="regErr !== ''" class="b-err">{{ regErr }}</div>
     </div>
     <input ref="regInput" id="rep-reg" type="file" accept=".docx" hidden @change="onRegFile" />
@@ -479,9 +503,12 @@ onBeforeUnmount(() => {
               <div class="f-meta">{{ f.sizeKB }} KB · {{ f.path ? '已同步副本到 数据/生成/ 目录' : '可直接下载' }}</div>
               <div v-if="store.reportFilesStale" class="f-warn">这是人工修改前的版本；有改动还没导出，请到第 2 页点「按修改导出报告」。</div>
             </div>
-            <v-btn size="small" color="primary" variant="tonal" :disabled="store.reportFilesStale" @click="download(f)">
-              <v-icon size="15" class="mr-1">mdi-download</v-icon>下载
-            </v-btn>
+            <span class="f-acts">
+              <button v-if="f.path" type="button" class="link" @click="reveal(f.path)">打开所在文件夹</button>
+              <v-btn size="small" color="primary" variant="tonal" :disabled="store.reportFilesStale" @click="download(f)">
+                <v-icon size="15" class="mr-1">mdi-download</v-icon>下载
+              </v-btn>
+            </span>
           </div>
         </div>
 
@@ -511,13 +538,7 @@ onBeforeUnmount(() => {
           <v-alert v-if="regBanner" type="warning" variant="tonal" density="compact" class="row-alert">
             <span class="iss-text">首轮有 <b>{{ result.stats.firstFail }}</b> 个需求项存在不通过步骤——建议上传<b>回归测试记录</b>后重新生成，以核验归零情况（表38 对应行已按「经过测试，符合需求」填写）。</span>
           </v-alert>
-          <v-alert
-            v-for="(iss, i) in result.issues" :key="i"
-            :type="iss.level === 'error' ? 'error' : iss.level === 'warning' ? 'warning' : 'info'"
-            variant="outlined" density="compact" class="row-alert"
-          >
-            <span class="iss-text">{{ iss.context ? '【' + iss.context + '】' : '' }}{{ iss.message }}</span>
-          </v-alert>
+          <IssueList :issues="result.issues" />
         </details>
 
         <!-- 未测试项诊断（2026-12-25 内网实测「有结果却显示未测试」、内容无法外发）：逐项列出大纲用例与记录侧候选、差在哪；默认折叠 -->
@@ -541,7 +562,7 @@ onBeforeUnmount(() => {
 .hero { text-align: left; margin-bottom: 14px; animation: rise var(--cn-dur-4) var(--cn-ease-out) both; }
 .hero h1 { margin: 0; font-family: var(--cn-font-display); font-size: 24px; font-weight: 650; letter-spacing: -0.025em; color: var(--cn-fg); }
 .hero p { margin: 7px 0 0; color: var(--cn-muted); font-size: 12px; line-height: 1.7; }
-.hero p b { color: var(--cn-accent); }
+.hero p b { color: var(--cn-accent-text); }
 
 .block {
   margin-top: 12px; padding: 12px 14px;
@@ -563,6 +584,11 @@ onBeforeUnmount(() => {
 .b-empty { font-size: 11.5px; color: var(--cn-subtle); }
 .b-err { margin-top: 8px; font-size: 12px; color: var(--cn-danger); }
 .b-busy { margin-top: 8px; font-size: 12px; color: var(--cn-muted); }
+/* 识别文件类型时的流动条：预检要整包解析一次，大文档要等几秒 */
+.b-bar { display: inline-block; position: relative; width: 120px; height: 4px; margin-left: 8px; border-radius: 2px; background: var(--cn-border); overflow: hidden; vertical-align: middle; }
+.b-bar i { display: block; width: 36%; height: 100%; background: var(--cn-accent); border-radius: inherit; animation: b-flow 1.3s linear infinite; }
+@keyframes b-flow { from { transform: translateX(-100%); } to { transform: translateX(280%); } }
+@media (prefers-reduced-motion: reduce) { .b-bar i { animation-duration: 2.6s; } }
 .block.over { border-color: var(--cn-accent); background: var(--cn-accent-soft); }
 
 .b-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
@@ -573,9 +599,9 @@ onBeforeUnmount(() => {
   transition: border-color var(--cn-dur-1) var(--cn-ease-out), color var(--cn-dur-1) var(--cn-ease-out);
 }
 .chip:hover { border-color: var(--cn-accent-line); }
-.chip.on { border-color: var(--cn-accent); color: var(--cn-accent); }
+.chip.on { border-color: var(--cn-accent); color: var(--cn-accent-text); }
 .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chip-tag { flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1); background: var(--cn-accent-soft); color: var(--cn-accent); }
+.chip-tag { flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1); background: var(--cn-accent-soft); color: var(--cn-accent-text); }
 
 /* 需求描述较长时：四选项分段选择（选中 = 集中色轨 + 浅底） */
 .d-opts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
@@ -659,6 +685,12 @@ onBeforeUnmount(() => {
 .f-name { font-size: 13px; font-weight: 650; color: var(--cn-fg); }
 .f-meta { margin-top: 2px; font-size: 11px; color: var(--cn-subtle); font-variant-numeric: tabular-nums; }
 .f-warn { margin-top: 3px; font-size: 11.5px; color: var(--cn-warning-text); }
+.f-acts { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+.link {
+  border: 0; background: none; padding: 4px 2px; min-height: 24px;
+  color: var(--cn-accent-text); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.link:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* 表38 预览与人工编辑入口（V2，编辑在第二页） */
 .pv-entry {

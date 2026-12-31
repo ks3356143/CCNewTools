@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { runWithProgress } from '../progress.ts'
+import { runWithProgress, isCancelled } from '../progress.ts'
 import { ref, computed, reactive, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import { store, showToast, scheduleSettingsSave, type ToolsTabKey } from '../store.ts'
-import { toolsConvert, toolsCells, toolsCheckup, toolsCleanup, toolsStats, downloadBase64, base64KB, type CheckupKind, type CheckupReport, type DocStats, type StatsCountBlock, type StatsRound } from '../api.ts'
+import { store, showToast, showError, scheduleSettingsSave, type ToolsTabKey } from '../store.ts'
+import { toolsConvert, toolsCells, toolsCheckup, toolsCleanup, toolsStats, downloadBase64, base64KB, openFolder, type CheckupKind, type CheckupReport, type DocStats, type StatsCountBlock, type StatsRound, type TaskCtx } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
 import type { Issue } from '../types.ts'
-import { copyFlatTable } from '../ui.ts'
+import { copyFlatTable, type CopyResult } from '../ui.ts'
 import UploadZone from '../components/UploadZone.vue'
+import IssueList from '../components/IssueList.vue'
 
 /** 小工具集合（15-小工具集合）：七个一次性工具，单屏七 tab，无状态 */
 type TabKey = ToolsTabKey
@@ -91,8 +92,6 @@ watch(tab, () => { void nextTick(() => { measure(); reveal() }) })
 const file = ref<File | null>(null)
 const fileName = ref('')
 const busy = ref(false)
-const elapsed = ref(0)
-let elapsedTimer: ReturnType<typeof setInterval> | undefined
 const error = ref<string | null>(null)
 const result = ref<{ name: string; doc?: string; path?: string; sizeKB: string } | null>(null)
 const stats = ref<{ cases: number; steps: number; tables?: number } | null>(null)
@@ -103,6 +102,7 @@ const label = ref('')
 const value = ref('')
 const limit = ref('')
 const labels = ref<string[]>(['', '', ''])
+const MAX_LABELS = 12
 const rows = ref<string[][]>([])
 const tableCount = ref(0)
 const usedLabels = computed(() => labels.value.map(s => s.trim()).filter(s => s !== ''))
@@ -177,21 +177,33 @@ const BUSY_TEXT: Record<TabKey, string> = {
   stats: '正在统计…'
 }
 
-async function run(fn: () => Promise<void>): Promise<void> {
+async function run(fn: (ctx: TaskCtx) => Promise<void>): Promise<void> {
   busy.value = true
   error.value = null
-  elapsed.value = 0
-  elapsedTimer = setInterval(() => { elapsed.value += 1 }, 1000)
   try {
     await runWithProgress(fn, { text: BUSY_TEXT[tab.value] })
-  } catch {
-    error.value = '请求失败：服务未响应或文件过大，请确认黑色服务窗口仍在运行'
+  } catch (e) {
+    if (isCancelled(e)) showToast('已取消')
+    else error.value = '请求失败：服务未响应或文件过大，请确认黑色服务窗口仍在运行'
   } finally {
-    if (elapsedTimer !== undefined) {
-      clearInterval(elapsedTimer)
-      elapsedTimer = undefined
-    }
     busy.value = false
+  }
+}
+
+/** 复制表格的结果提示（失败要停留久一点） */
+function copyToast(res: CopyResult): void {
+  if (res === 'failed') showError('复制失败：请检查浏览器剪贴板权限')
+  else showToast(res === 'html' ? '已复制到剪贴板，可直接粘贴进 Word' : '已复制为文本表格（制表符分隔）')
+}
+
+/** 在文件管理器里打开产物所在文件夹（服务端只接受数据目录内的路径） */
+async function openResultFolder(path: string | undefined): Promise<void> {
+  if (path === undefined || path === '') return
+  try {
+    const res = await openFolder(path)
+    if (!res.ok) showError(res.error ?? '无法打开文件夹')
+  } catch {
+    showError('无法打开文件夹：服务未响应')
   }
 }
 
@@ -210,8 +222,8 @@ async function convert(): Promise<void> {
     return
   }
   const myTab = tab.value
-  await run(async () => {
-    const r = await toolsConvert(myTab === 'spec2rec' ? 'spec2rec' : 'rec2spec', f, store.params)
+  await run(async ctx => {
+    const r = await toolsConvert(myTab === 'spec2rec' ? 'spec2rec' : 'rec2spec', f, store.params, ctx)
     if (stale(myTab)) return
     if (!r.ok || (r.doc === undefined && r.path === undefined)) {
       error.value = r.error ?? '转换失败'
@@ -241,8 +253,8 @@ async function fill(): Promise<void> {
     return
   }
   const myTab = tab.value
-  await run(async () => {
-    const r = await toolsCells('fill', f, { label: label.value.trim(), value: value.value, limit: limit.value.trim() })
+  await run(async ctx => {
+    const r = await toolsCells('fill', f, { label: label.value.trim(), value: value.value, limit: limit.value.trim() }, ctx)
     if (stale(myTab)) return
     if (!r.ok || (r.doc === undefined && r.path === undefined)) {
       error.value = r.error ?? '填充失败'
@@ -267,8 +279,8 @@ async function clear(): Promise<void> {
     return
   }
   const myTab = tab.value
-  await run(async () => {
-    const r = await toolsCells('clear', f, { label: label.value.trim() })
+  await run(async ctx => {
+    const r = await toolsCells('clear', f, { label: label.value.trim() }, ctx)
     if (stale(myTab)) return
     if (!r.ok || (r.doc === undefined && r.path === undefined)) {
       error.value = r.error ?? '清空失败'
@@ -293,8 +305,8 @@ async function extract(): Promise<void> {
     return
   }
   const myTab = tab.value
-  await run(async () => {
-    const r = await toolsCells('extract', f, { labels: JSON.stringify(usedLabels.value) })
+  await run(async ctx => {
+    const r = await toolsCells('extract', f, { labels: JSON.stringify(usedLabels.value) }, ctx)
     if (stale(myTab)) return
     if (!r.ok) {
       error.value = r.error ?? '提取失败'
@@ -307,16 +319,15 @@ async function extract(): Promise<void> {
 
 /** 复制预览表：text/html（Word 直贴成表格）+ text/plain 制表符兜底 */
 async function copyRows(): Promise<void> {
-  const r = await copyFlatTable(usedLabels.value, rows.value)
-  showToast(r === 'html' ? '已复制到剪贴板，可直接粘贴进 Word' : r === 'text' ? '已复制为文本表格（制表符分隔）' : '复制失败：请检查浏览器剪贴板权限')
+  copyToast(await copyFlatTable(usedLabels.value, rows.value))
 }
 
 async function checkup(): Promise<void> {
   const f = needFile()
   if (f === null) return
   const myTab = tab.value
-  await run(async () => {
-    const r = await toolsCheckup(f)
+  await run(async ctx => {
+    const r = await toolsCheckup(f, ctx)
     if (stale(myTab)) return
     if (!r.ok || r.report === undefined) {
       error.value = r.error ?? '体检失败'
@@ -331,11 +342,10 @@ async function checkup(): Promise<void> {
 async function copyProblems(): Promise<void> {
   const list = shownProblems.value
   if (list.length === 0) return
-  const r = await copyFlatTable(
+  copyToast(await copyFlatTable(
     ['类别', '级别', '用例标识', '用例名称', '位置', '说明'],
     list.map(p => [KIND_LABEL[p.kind], p.level === 'error' ? '报错' : '提示', p.caseId, p.caseName, p.where, p.detail])
-  )
-  showToast(r === 'html' ? '已复制到剪贴板，可直接粘贴进 Word' : r === 'text' ? '已复制为文本表格（制表符分隔）' : '复制失败：请检查浏览器剪贴板权限')
+  ))
 }
 
 async function cleanup(): Promise<void> {
@@ -346,8 +356,8 @@ async function cleanup(): Promise<void> {
     return
   }
   const myTab = tab.value
-  await run(async () => {
-    const r = await toolsCleanup(f, { ...cleanupOpts })
+  await run(async ctx => {
+    const r = await toolsCleanup(f, { ...cleanupOpts }, ctx)
     if (stale(myTab)) return
     if (!r.ok || (r.doc === undefined && r.path === undefined)) {
       error.value = r.error ?? '清理失败'
@@ -377,8 +387,8 @@ async function countStats(): Promise<void> {
   const f = needFile()
   if (f === null) return
   const myTab = tab.value
-  await run(async () => {
-    const r = await toolsStats(f, round.value)
+  await run(async ctx => {
+    const r = await toolsStats(f, round.value, ctx)
     if (stale(myTab)) return
     if (!r.ok || r.stats === undefined) {
       error.value = r.error ?? '统计失败'
@@ -461,7 +471,6 @@ function setRound(r: StatsRound): void {
         <v-btn color="primary" :loading="busy" @click="convert">
           {{ tab === 'spec2rec' ? '生成测试记录' : '生成测试说明' }}
         </v-btn>
-        <span v-if="busy" class="elapsed">已用时 {{ elapsed }} 秒</span>
       </div>
       <p class="note">上千用例的文档转换可能需要 1 分钟左右，期间请勿关闭黑色服务窗口。</p>
     </section>
@@ -576,11 +585,19 @@ function setRound(r: StatsRound): void {
     <section v-else key="extract" class="panel">
       <div class="fields">
         <div v-for="(_, i) in labels" :key="i" class="field">
-          <div class="field-label">单元格标题 {{ i + 1 }}<span v-if="i === 0" class="req"> *</span></div>
-          <v-text-field v-model="labels[i]" variant="solo-filled" flat density="compact" hide-details class="param-input" />
+          <div class="field-label">
+            单元格标题 {{ i + 1 }}<span v-if="i === 0" class="req"> *</span>
+            <button v-if="labels.length > 1" type="button" class="rm" :aria-label="'删除标题 ' + (i + 1)" title="删除这一行" @click="labels.splice(i, 1)">
+              <v-icon size="13">mdi-close</v-icon>
+            </button>
+          </div>
+          <v-text-field v-model="labels[i]" :placeholder="i === 0 ? '如：设计人员' : ''" variant="solo-filled" flat density="compact" hide-details class="param-input" />
         </div>
       </div>
-      <p class="note">每张表产出一行，列 = 各标题右侧的内容；未命中留空。</p>
+      <div class="more">
+        <v-btn size="small" variant="text" color="primary" prepend-icon="mdi-plus" :disabled="labels.length >= MAX_LABELS" @click="labels.push('')">添加一个标题</v-btn>
+        <span class="more-note">每张表产出一行，列 = 各标题右侧的内容；未命中留空。最多 {{ MAX_LABELS }} 个。</span>
+      </div>
       <div class="actions">
         <v-btn color="primary" :loading="busy" @click="extract">提取</v-btn>
         <v-btn v-if="rows.length > 0" variant="outlined" @click="copyRows">复制表格</v-btn>
@@ -613,19 +630,16 @@ function setRound(r: StatsRound): void {
             <div v-if="result.path !== undefined" class="res-path u-mono">{{ result.path }}</div>
           </div>
         </div>
-        <v-btn v-if="result.doc !== undefined" color="primary" variant="tonal" size="small" @click="download">下载</v-btn>
+        <span class="res-acts">
+          <button v-if="result.path !== undefined" type="button" class="link" @click="openResultFolder(result.path)">打开所在文件夹</button>
+          <v-btn v-if="result.doc !== undefined" color="primary" variant="tonal" size="small" @click="download">下载</v-btn>
+        </span>
       </div>
       <div v-if="result.doc === undefined && result.path !== undefined" class="res-hint">未附浏览器下载数据，请打开上方目录取用文件</div>
     </div>
 
     <div v-if="issues.length > 0" class="issues">
-      <v-alert
-        v-for="(iss, i) in issues" :key="i"
-        :type="iss.level === 'error' ? 'error' : iss.level === 'warning' ? 'warning' : 'info'"
-        variant="outlined" density="compact" class="row-alert"
-      >
-        {{ iss.context ? '【' + iss.context + '】' : '' }}{{ iss.message }}
-      </v-alert>
+      <IssueList :issues="issues" />
     </div>
   </div>
 </template>
@@ -639,7 +653,7 @@ function setRound(r: StatsRound): void {
 .head { margin-bottom: 4px; }
 .kicker {
   display: inline-flex; align-items: center; gap: 8px; margin-bottom: 12px;
-  color: var(--cn-accent); font-family: var(--cn-font-mono);
+  color: var(--cn-accent-text); font-family: var(--cn-font-mono);
   font-size: 11px; font-weight: 600; letter-spacing: 0.14em;
 }
 .kicker::before { content: ""; width: 7px; height: 7px; flex: none; background: var(--cn-accent); }
@@ -678,7 +692,7 @@ function setRound(r: StatsRound): void {
 }
 .tab:hover { color: var(--cn-fg); background: var(--cn-accent-hover); }
 .tab:hover .tab-icon { color: var(--cn-accent); }
-.tab.on { color: var(--cn-accent); }
+.tab.on { color: var(--cn-accent-text); }
 .tab.on .tab-icon { color: var(--cn-accent); }
 .tab:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: -2px; }
 .tab-icon { color: var(--cn-subtle); transition: color var(--cn-dur-2) var(--cn-ease-out); }
@@ -697,7 +711,20 @@ function setRound(r: StatsRound): void {
   background: var(--cn-surface); box-shadow: var(--cn-shadow-1);
 }
 .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 14px; }
-.field-label { margin-bottom: 5px; color: var(--cn-muted); font-size: 11.5px; }
+.field-label { display: flex; align-items: center; gap: 4px; margin-bottom: 5px; color: var(--cn-muted); font-size: 11.5px; }
+.rm {
+  margin-left: auto; display: inline-grid; place-items: center; width: 22px; height: 22px;
+  border: 0; border-radius: var(--cn-r-1); background: none; color: var(--cn-subtle); cursor: pointer;
+}
+.rm:hover { color: var(--cn-danger); background: var(--cn-surface-soft); }
+.more { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.more-note { color: var(--cn-subtle); font-size: 11.5px; }
+.res-acts { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+.link {
+  border: 0; background: none; padding: 4px 2px; min-height: 24px;
+  color: var(--cn-accent-text); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .req { color: var(--cn-danger); font-weight: 700; }
 .param-input :deep(.v-field) {
   min-height: 36px; border-radius: var(--cn-r-2);
@@ -709,7 +736,6 @@ function setRound(r: StatsRound): void {
 .param-input :deep(.v-field__input) { font-size: 12.5px; min-height: 36px; padding-top: 0; padding-bottom: 0; }
 .note { margin: 0; color: var(--cn-muted); font-size: 11.5px; line-height: 1.7; }
 .actions { display: flex; gap: 10px; align-items: center; }
-.elapsed { color: var(--cn-muted); font-size: 12px; font-family: var(--cn-font-mono); }
 .checks { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 
 .alert { margin: 0; }
@@ -755,7 +781,7 @@ function setRound(r: StatsRound): void {
   background: var(--cn-surface-soft);
   border: 1px solid var(--cn-border); border-radius: var(--cn-r-1);
 }
-.chip.on { color: var(--cn-accent); background: var(--cn-accent-soft); border-color: var(--cn-accent-line); }
+.chip.on { color: var(--cn-accent-text); background: var(--cn-accent-soft); border-color: var(--cn-accent-line); }
 .chip:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 1px; }
 .lv { font-size: 11px; }
 .lv.error { color: var(--cn-danger-text); }
@@ -769,7 +795,7 @@ function setRound(r: StatsRound): void {
   background: var(--cn-surface-soft);
   border: 1px solid var(--cn-border); border-radius: var(--cn-r-1);
 }
-.round.on { color: var(--cn-accent); background: var(--cn-accent-soft); border-color: var(--cn-accent-line); }
+.round.on { color: var(--cn-accent-text); background: var(--cn-accent-soft); border-color: var(--cn-accent-line); }
 .round:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 1px; }
 .stats { display: flex; flex-direction: column; gap: 12px; }
 .stats-head {

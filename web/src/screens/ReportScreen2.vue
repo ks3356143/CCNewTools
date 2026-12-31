@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { store, showToast } from '../store.ts'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
+import { store, showToast, showError } from '../store.ts'
 import { reportSaveEdit, reportClearEdits, reportExport, reportEditsSettled, downloadBase64, type ReportPreviewRow } from '../api.ts'
 import { useConfirmTimer } from '../ui.ts'
 import LlmPanel from '../components/LlmPanel.vue'
@@ -19,6 +19,29 @@ const busy = computed(() => exporting.value || clearing.value || llmRunning.valu
 const clearArmed = ref(false)
 const confirmClear = useConfirmTimer(() => { clearArmed.value = false })
 
+// —— 筛选与搜索（2026-12-31 易用性优化）：行多时快速找到刚改过的行 ——
+const filter = ref<'all' | 'edited' | 'llm'>('all')
+const q = ref('')
+const llmCount = computed(() => rows.value.filter(r => r.llm3 !== undefined || r.llm4 !== undefined).length)
+const shownRows = computed(() => {
+  const k = q.value.trim().toLowerCase()
+  return rows.value.filter(r => {
+    if (filter.value === 'edited' && !(r.edited3 || r.edited4)) return false
+    if (filter.value === 'llm' && r.llm3 === undefined && r.llm4 === undefined) return false
+    if (k === '') return true
+    return (String(r.no) + ' ' + r.source + ' ' + r.col3 + ' ' + r.col4).toLowerCase().includes(k)
+  })
+})
+/** 展开看规则版原文的格子（键 = 行键 + 列号） */
+const showRule = ref(new Set<string>())
+function toggleRule(key: string, which: 3 | 4): void {
+  const next = new Set(showRule.value)
+  const k = key + ':' + which
+  if (next.has(k)) next.delete(k)
+  else next.add(k)
+  showRule.value = next
+}
+
 const DESC_LABEL: Record<string, string> = { brief: '精简', smart: '智能精简', clip: '400 字截断', full: '全文保留' }
 const PROOF_LABEL: Record<string, string> = { lines: '逐子项分行', merged: '合并成段' }
 const settingText = computed(() => {
@@ -27,6 +50,13 @@ const settingText = computed(() => {
     ? ''
     : `当前报告按 需求描述「${DESC_LABEL[s.descMode] ?? s.descMode}」· 测评结果「${PROOF_LABEL[s.proofMode] ?? s.proofMode}」生成；换设置请回第一页重新生成`
 })
+
+/** 行多时只渲染前 200 行，点「再显示」继续（上千行时几千个文本框同屏会卡）；筛选或搜索变了回到前 200 行 */
+const ROW_STEP = 200
+const rowLimit = ref(ROW_STEP)
+const visibleRows = computed(() => shownRows.value.slice(0, rowLimit.value))
+watch([filter, q, rows], () => { rowLimit.value = ROW_STEP })
+watch(visibleRows, () => { void nextTick(sizeAll) })
 
 function fit(el: HTMLTextAreaElement): void {
   el.style.height = 'auto'
@@ -39,12 +69,20 @@ function sizeAll(): void {
 function swallow(e: DragEvent): void {
   e.preventDefault()
 }
+/** Ctrl+S：把还没到 800ms 的输入立刻存掉（顺手挡掉浏览器的「保存网页」） */
+function onKey(e: KeyboardEvent): void {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.key !== 's' && e.key !== 'S')) return
+  e.preventDefault()
+  flushPending()
+  showToast('已保存')
+}
 onMounted(() => {
   void nextTick(sizeAll)
   window.addEventListener('resize', sizeAll)
   window.addEventListener('pagehide', flushSync)
   window.addEventListener('dragover', swallow)
   window.addEventListener('drop', swallow)
+  window.addEventListener('keydown', onKey)
 })
 onBeforeUnmount(() => {
   flushPending() // 离开第 2 页时把还没到 800ms 的输入存掉
@@ -52,6 +90,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', flushSync)
   window.removeEventListener('dragover', swallow)
   window.removeEventListener('drop', swallow)
+  window.removeEventListener('keydown', onKey)
 })
 
 /** 还没存成功的行（网络中断等）：改动留在格子里，下次失焦或导出时重试 */
@@ -106,7 +145,7 @@ async function persist(r: ReportPreviewRow, revert?: { which: 3 | 4; old: string
     res = await reportSaveEdit(key, r.key, r.edited3 ? r.col3 : null, r.edited4 ? r.col4 : null)
   } catch {
     dirty.add(r.key)
-    showToast('保存失败（网络中断），改动仍留在格子里，下次失焦或导出时重试')
+    showError('保存失败（网络中断），改动仍留在格子里，下次失焦或导出时重试')
     return
   }
   if (res.ok) {
@@ -114,7 +153,7 @@ async function persist(r: ReportPreviewRow, revert?: { which: 3 | 4; old: string
     store.reportFilesStale = true
     return
   }
-  showToast('保存失败：' + (res.error ?? '未知错误'))
+  showError('保存失败：' + (res.error ?? '未知错误'))
   if (revert !== undefined) {
     if (revert.which === 3) { r.col3 = revert.old; r.edited3 = revert.was } else { r.col4 = revert.old; r.edited4 = revert.was }
     void nextTick(sizeAll)
@@ -159,7 +198,7 @@ async function clearAllEdits(): Promise<void> {
     flushPending()
     const res = await reportClearEdits(key)
     if (!res.ok) {
-      showToast(res.error ?? '恢复失败')
+      showError(res.error ?? '恢复失败')
       return
     }
     for (const r of rows.value) {
@@ -172,7 +211,7 @@ async function clearAllEdits(): Promise<void> {
     store.reportFilesStale = true
     await nextTick(sizeAll)
   } catch {
-    showToast('恢复失败：网络中断或服务未响应')
+    showError('恢复失败：网络中断或服务未响应')
   } finally {
     clearing.value = false
   }
@@ -191,12 +230,12 @@ async function exportReport(): Promise<void> {
     }
     await reportEditsSettled()
     if (dirty.size > 0) {
-      showToast('有改动还没保存成功，请稍后重试')
+      showError('有改动还没保存成功，请稍后重试')
       return
     }
     const r = await reportExport(cur.editKey, cur.settings.descMode, cur.settings.proofMode)
     if (!r.ok) {
-      showToast(r.miss === true ? '服务已重启或设置已变更，请回第一页重新生成后再导出' : r.error ?? '导出失败')
+      showError(r.miss === true ? '服务已重启或设置已变更，请回第一页重新生成后再导出' : r.error ?? '导出失败')
       return
     }
     if (r.saveNote) showToast(r.saveNote)
@@ -207,10 +246,10 @@ async function exportReport(): Promise<void> {
       downloadBase64(f.doc, f.name)
       showToast('已按修改导出并开始下载')
     } else {
-      showToast('未收到浏览器下载数据，请到数据目录生成文件夹查找或重试')
+      showError('未收到浏览器下载数据，请到数据目录生成文件夹查找或重试')
     }
   } catch {
-    showToast('导出失败：网络中断或服务未响应')
+    showError('导出失败：网络中断或服务未响应')
   } finally {
     exporting.value = false
   }
@@ -244,6 +283,13 @@ async function exportReport(): Promise<void> {
             <v-btn size="small" variant="text" @click="store.reportScreen = 1">返回</v-btn>
           </span>
         </div>
+        <div class="pv-filter">
+          <button type="button" class="chip" :class="{ on: filter === 'all' }" @click="filter = 'all'">全部 {{ rows.length }}</button>
+          <button type="button" class="chip" :class="{ on: filter === 'edited' }" @click="filter = 'edited'">已修改 {{ editedCount }}</button>
+          <button type="button" class="chip" :class="{ on: filter === 'llm' }" @click="filter = 'llm'">大模型初稿 {{ llmCount }}</button>
+          <input v-model="q" class="s-input" placeholder="搜索行号 / 来源 / 指标 / 结果" aria-label="搜索预览行" />
+          <span v-if="filter !== 'all' || q.trim() !== ''" class="pv-count">显示 {{ shownRows.length }} / {{ rows.length }} 行</span>
+        </div>
         <div class="pv-table">
           <div class="pv-row pv-th">
             <span>序号</span>
@@ -251,18 +297,26 @@ async function exportReport(): Promise<void> {
             <span>功能性能指标（可改）</span>
             <span>测评结果及符合情况（可改）</span>
           </div>
-          <div v-for="r in rows" :key="r.key" class="pv-row">
+          <div v-if="shownRows.length === 0" class="pv-none">没有符合筛选条件的行</div>
+          <div v-for="r in visibleRows" :key="r.key" class="pv-row">
             <span class="pv-no">{{ r.no }}</span>
             <span class="pv-src" data-label="功能性能指标来源">{{ r.source }}</span>
             <div class="pv-cell" :class="{ edited: r.edited3 }" data-label="功能性能指标（可改）">
               <textarea :value="r.col3" rows="1" spellcheck="false" :disabled="busy" :aria-label="'第 ' + r.no + ' 行 功能性能指标'" @input="onInput(r, $event, 3)" @change="onChange(r, $event, 3)"></textarea>
-              <div v-if="r.edited3" class="pv-tag">{{ r.llm3 === undefined ? '已人工修改' : '大模型初稿（' + r.llm3 + '）' }}<button type="button" @click="restoreCol(r, 3)">恢复规则版</button></div>
+              <div v-if="r.edited3" class="pv-tag">{{ r.llm3 === undefined ? '已人工修改' : '大模型初稿（' + r.llm3 + '）' }}<button type="button" @click="restoreCol(r, 3)">恢复规则版</button><button type="button" @click="toggleRule(r.key, 3)">{{ showRule.has(r.key + ':3') ? '收起规则版' : '查看规则版' }}</button></div>
+              <div v-if="r.edited3 && showRule.has(r.key + ':3')" class="pv-rule"><b>规则版</b>{{ r.rule3 || '（空）' }}</div>
             </div>
             <div class="pv-cell" :class="{ edited: r.edited4 }" data-label="测评结果及符合情况（可改）">
               <textarea :value="r.col4" rows="1" spellcheck="false" :disabled="busy" :aria-label="'第 ' + r.no + ' 行 测评结果及符合情况'" @input="onInput(r, $event, 4)" @change="onChange(r, $event, 4)"></textarea>
-              <div v-if="r.edited4" class="pv-tag">{{ r.llm4 === undefined ? '已人工修改' : '大模型初稿（' + r.llm4 + '）' }}<button type="button" @click="restoreCol(r, 4)">恢复规则版</button></div>
+              <div v-if="r.edited4" class="pv-tag">{{ r.llm4 === undefined ? '已人工修改' : '大模型初稿（' + r.llm4 + '）' }}<button type="button" @click="restoreCol(r, 4)">恢复规则版</button><button type="button" @click="toggleRule(r.key, 4)">{{ showRule.has(r.key + ':4') ? '收起规则版' : '查看规则版' }}</button></div>
+              <div v-if="r.edited4 && showRule.has(r.key + ':4')" class="pv-rule"><b>规则版</b>{{ r.rule4 || '（空）' }}</div>
             </div>
           </div>
+        </div>
+        <div v-if="shownRows.length > visibleRows.length" class="pv-more">
+          <button type="button" class="u-more" @click="rowLimit += ROW_STEP">
+            再显示 {{ Math.min(ROW_STEP, shownRows.length - visibleRows.length) }} 行（已显示 {{ visibleRows.length }} / {{ shownRows.length }} 行）
+          </button>
         </div>
       </div>
 
@@ -289,6 +343,29 @@ async function exportReport(): Promise<void> {
 .pv-title { font-size: 13px; font-weight: 650; color: var(--cn-fg); }
 .pv-note { flex: 1; min-width: 0; font-size: 11.5px; color: var(--cn-muted); }
 .pv-acts { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.pv-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 0 16px 10px; }
+.chip {
+  padding: 4px 10px; cursor: pointer; min-height: 26px;
+  color: var(--cn-fg-soft); font-size: 11.5px; background: var(--cn-surface-soft);
+  border: 1px solid var(--cn-border); border-radius: var(--cn-r-1);
+}
+.chip.on { color: var(--cn-accent-text); background: var(--cn-accent-soft); border-color: var(--cn-accent-line); }
+.chip:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 1px; }
+.s-input {
+  flex: 0 1 240px; min-width: 160px; padding: 5px 10px;
+  border: 1px solid var(--cn-border); border-radius: 999px;
+  background: var(--cn-surface); color: var(--cn-fg-soft); font-size: 11.5px;
+}
+.s-input:focus { outline: none; border-color: var(--cn-accent); box-shadow: 0 0 0 3px rgba(47, 128, 232, 0.16); }
+.pv-count { font-size: 11.5px; color: var(--cn-muted); font-variant-numeric: tabular-nums; }
+.pv-none { padding: 22px 16px; color: var(--cn-muted); font-size: 12.5px; text-align: center; }
+.pv-more { padding: 4px 16px 12px; }
+.pv-rule {
+  margin: 0 6px 6px; padding: 6px 8px; white-space: pre-wrap; word-break: break-all;
+  border-left: 2px solid var(--cn-border-strong); background: var(--cn-surface-soft);
+  color: var(--cn-muted); font-size: 11.5px; line-height: 1.6;
+}
+.pv-rule b { margin-right: 6px; color: var(--cn-fg-soft); font-weight: 600; }
 .pv-table { max-height: calc(100vh - 230px); overflow: auto; border-top: 1px solid var(--cn-border); }
 .pv-row {
   display: grid; grid-template-columns: 44px minmax(120px, 0.7fr) minmax(0, 1.15fr) minmax(0, 1.3fr);
@@ -308,7 +385,7 @@ async function exportReport(): Promise<void> {
 .pv-cell textarea:focus { outline: none; border-color: var(--cn-accent); background: var(--cn-surface-soft); }
 .pv-cell.edited textarea { background: var(--cn-accent-soft); }
 .pv-cell textarea:disabled { color: var(--cn-fg); opacity: 1; }
-.pv-tag { display: flex; align-items: center; gap: 8px; padding: 2px 6px 4px; font-size: 10.5px; color: var(--cn-accent); }
+.pv-tag { display: flex; align-items: center; gap: 8px; padding: 2px 6px 4px; font-size: 10.5px; color: var(--cn-accent-text); }
 .pv-tag button { border: 0; background: none; padding: 0; font-size: 10.5px; color: var(--cn-muted); text-decoration: underline; cursor: pointer; }
 .pv-tag button:hover { color: var(--cn-danger); }
 

@@ -8,6 +8,8 @@ import { listProjects, deleteProject } from './projects.ts'
 import { appendLog } from './log.ts'
 import { VERSION } from './version.ts'
 import { errMsg, type EditProgress } from './api/shared.ts'
+import { apiTaskCancel, apiTaskStatus, endTask, isCancelled, taskOf } from './api/task.ts'
+import { apiOpenFolder } from './api/openfolder.ts'
 import { apiParse, apiProjectOpen, saveEdits } from './api/parse.ts'
 import { apiGenerate } from './api/generate.ts'
 import { apiTraceParse, apiTraceOpen, apiTraceGenerate } from './api/trace.ts'
@@ -17,9 +19,20 @@ import { apiLlmConfigGet, apiLlmConfigSave, apiLlmActivate, apiLlmModels } from 
 import { apiToolsConvert, apiToolsCells, apiToolsCheckup, apiToolsCleanup, apiToolsStats } from './api/tools.ts'
 
 export async function handleApi(req: Request, url: URL): Promise<Response> {
+  // 长任务通道：请求带 X-Task-Id 时建任务，处理函数在阶段边界上报进度、响应取消；不带就是 null（行为不变）
+  const task = taskOf(req)
   try {
     if (url.pathname === '/api/ping') {
       return Response.json({ ok: true, version: VERSION, ts: Date.now() })
+    }
+    if (url.pathname === '/api/task' && req.method === 'GET') {
+      return apiTaskStatus(req, url)
+    }
+    if (url.pathname === '/api/task/cancel' && req.method === 'POST') {
+      return await apiTaskCancel(req)
+    }
+    if (url.pathname === '/api/open-folder' && req.method === 'POST') {
+      return await apiOpenFolder(req)
     }
     if (url.pathname === '/api/settings' && req.method === 'GET') {
       return Response.json({ ok: true, ...loadSettings() })
@@ -131,8 +144,15 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
     }
     return Response.json({ ok: false, error: '未知接口 ' + url.pathname }, { status: 404 })
   } catch (e) {
+    if (isCancelled(e)) {
+      // 用户取消：处理函数在阶段边界抛出，走到这里的请求一律没有落盘、没有建项目
+      appendLog('任务已取消 ' + url.pathname)
+      return Response.json({ ok: false, cancelled: true, error: '已取消' })
+    }
     const msg = errMsg(e)
     appendLog('ERROR ' + msg)
     return Response.json({ ok: false, error: msg }, { status: 400 })
+  } finally {
+    endTask(task)
   }
 }

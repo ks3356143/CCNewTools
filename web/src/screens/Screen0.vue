@@ -157,7 +157,7 @@ function trackGlow(e: MouseEvent): void {
 .head { width: 100%; max-width: 1240px; margin: 64px auto 0; text-align: left; }
 .kicker {
   display: inline-flex; align-items: center; gap: 8px; margin-bottom: 14px;
-  color: var(--cn-accent); font-family: var(--cn-font-mono);
+  color: var(--cn-accent-text); font-family: var(--cn-font-mono);
   font-size: 11px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase;
   animation: rise var(--cn-dur-5) var(--cn-ease-out) both;
 }
@@ -270,7 +270,7 @@ function trackGlow(e: MouseEvent): void {
   font-family: var(--cn-font-display);
   font-size: 19px; line-height: 1.25; font-weight: 650; color: var(--cn-fg);
 }
-.desc { margin: 0; position: relative; z-index: 1; color: var(--cn-accent); font-size: 12.5px; font-weight: 550; }
+.desc { margin: 0; position: relative; z-index: 1; color: var(--cn-accent-text); font-size: 12.5px; font-weight: 550; }
 .note {
   margin: 7px 0 0; position: relative; z-index: 1;
   min-height: 42px; color: var(--cn-muted); font-size: 12px; line-height: 1.7;
@@ -282,7 +282,7 @@ function trackGlow(e: MouseEvent): void {
   width: 20px; height: 20px; border-radius: 50%; flex: none;
   border: 1px solid var(--cn-border-strong);
   display: grid; place-items: center;
-  color: var(--cn-accent); font-family: var(--cn-font-mono); font-size: 10px;
+  color: var(--cn-accent-text); font-family: var(--cn-font-mono); font-size: 10px;
   background: var(--cn-surface-soft);
 }
 
@@ -290,7 +290,7 @@ function trackGlow(e: MouseEvent): void {
   margin-top: auto;
   display: flex; align-items: center; justify-content: space-between;
   padding-top: 15px; border-top: 1px solid var(--cn-border);
-  color: var(--cn-accent); font-size: 12.5px; font-weight: 650;
+  color: var(--cn-accent-text); font-size: 12.5px; font-weight: 650;
   position: relative; z-index: 1;
 }
 .enter :deep(.v-icon) { transition: transform var(--cn-dur-2) var(--cn-ease-out); }

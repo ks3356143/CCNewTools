@@ -15,6 +15,7 @@ import { sha132 } from '../../core/persistence.ts'
 import { recordParse, recordGenerated, projectId, readProjectSource, loadProject, loadReportEdits, saveReportEdits, type ReportRowEdit, type ReportEdits } from '../projects.ts'
 import { appendLog } from '../log.ts'
 import { templateFile, logUploadStart, errMsg, readUpload, trySaveGenerated } from './shared.ts'
+import { begin, isCancelled, phase, taskOf } from './task.ts'
 import { resolveOutlineForRegress } from './regress.ts'
 import { activeLlm, chat, polishMessages, cleanPolish, condense, metricMessages, metricSummaryMessages, cleanMetric, LEN_MAX, type LlmProfile, type ChatMessage } from './llm.ts'
 
@@ -237,15 +238,19 @@ export async function apiReportExport(req: Request): Promise<Response> {
  *  v1 范围（用户拍板"重点是需求符合性，先做一版"）：只生成表38，其余批注位置留原文，看效果后铺开 */
 export async function apiReportGenerate(req: Request): Promise<Response> {
   logUploadStart(req, '报告')
+  const t = taskOf(req)
+  await begin(t, '正在接收上传…')
   const form = await req.formData()
   const outlineFile = form.get('outlineFile')
   let outline: Awaited<ReturnType<typeof resolveOutlineForRegress>>
   try {
-    outline = await resolveOutlineForRegress(String(form.get('outlineHash') ?? ''), outlineFile instanceof File ? outlineFile : null)
+    outline = await phase(t, '正在解析配对大纲…', () => resolveOutlineForRegress(String(form.get('outlineHash') ?? ''), outlineFile instanceof File ? outlineFile : null))
   } catch (e) {
+    if (isCancelled(e)) throw e
     return Response.json({ ok: false, error: '配对大纲解析失败：' + errMsg(e) }, { status: 400 })
   }
   if ('err' in outline) return Response.json({ ok: false, error: outline.err }, { status: 400 })
+  const ol = outline
 
   // 首轮记录：项目库 hash 或现场上传（现场上传自动建档，之后可从项目库直开）
   const recordHash = String(form.get('recordHash') ?? '')
@@ -277,46 +282,59 @@ export async function apiReportGenerate(req: Request): Promise<Response> {
   const gname = gup !== null ? gup.name : ''
 
   try {
+    // 接收上传 + 解析大纲 + 读取 / 解析首轮记录 +（读取 / 解析回归记录）+ 生成表38 + 套回编辑 +（保存记录项目）+ 渲染并保存
+    if (t !== null) t.steps = 7 + (gb !== null ? 2 : 0) + (freshUpload ? 1 : 0)
     const issues = new IssueCollector()
-    const records = extractRecordCases(readDocx(rb), issues)
+    const office = await phase(t, '正在读取首轮记录…', () => readDocx(rb))
+    const records = await phase(t, '正在解析首轮记录…', () => extractRecordCases(office, issues))
     if (records.length === 0) {
       return Response.json({ ok: false, error: issues.issues.find(i => i.level === 'error')?.message ?? '首轮测试记录中没有用例记录表' }, { status: 400 })
     }
-    const regRecords = gb !== null ? extractRecordCases(readDocx(gb), new IssueCollector()) : []
-    if (gb !== null && regRecords.length === 0) {
-      return Response.json({ ok: false, error: '回归测试记录中没有用例记录表，请确认上传的文档正确' }, { status: 400 })
+    let regRecords: ReturnType<typeof extractRecordCases> = []
+    if (gb !== null) {
+      const gOffice = await phase(t, '正在读取回归记录…', () => readDocx(gb))
+      regRecords = await phase(t, '正在解析回归记录…', () => extractRecordCases(gOffice, new IssueCollector()))
+      if (regRecords.length === 0) {
+        return Response.json({ ok: false, error: '回归测试记录中没有用例记录表，请确认上传的文档正确' }, { status: 400 })
+      }
     }
     // 需求描述超长处理模式（2026-11-24）：smart=智能精简省略流程段（默认）/ clip=400字截断 / full=全文
     const descMode = normDescMode(form.get('descMode'))
     // 测评结果写法（2026-12-25）：lines=逐子项分行（默认）；merged=同骨架合并 + 相近要点聚类并成一段
     const proofMode = normProofMode(form.get('proofMode'))
-    const data = buildConfData(outline.parsed, records, regRecords, DEFAULT_PARAMS, descMode, proofMode)
+    const data = await phase(t, '正在生成表38…', () => buildConfData(ol.parsed, records, regRecords, DEFAULT_PARAMS, descMode, proofMode))
     const t0 = Date.now()
-    const outlineId = projectId(outline.info.hash)
+    const outlineId = projectId(ol.info.hash)
     const editKey = outlineId + '-' + projectId(rhash)
-    const rows = withEdits(data, editKey)
-    remember(editKey, { data, descMode, proofMode })
+    const rows = await phase(t, '正在套回人工编辑…', () => {
+      const r = withEdits(data, editKey)
+      remember(editKey, { data, descMode, proofMode })
+      return r
+    })
     if (freshUpload) {
-      const rstats = { items: outline.parsed.stats.items, cases: records.length, steps: records.reduce((a, r) => a + r.stepCount, 0) }
-      recordParse(rname, rhash, rb, rstats, 'record', outline.info.hash)
+      const rstats = { items: ol.parsed.stats.items, cases: records.length, steps: records.reduce((a, r) => a + r.stepCount, 0) }
+      await phase(t, '正在保存记录项目…', () => recordParse(rname, rhash, rb, rstats, 'record', ol.info.hash))
     }
+    return await phase(t, '正在渲染并保存报告…', () => {
     appendLog(
-      `生成报告：${outline.info.name} + ${rname}` + (gb !== null ? ` + ${gname}` : '') +
+      `生成报告：${ol.info.name} + ${rname}` + (gb !== null ? ` + ${gname}` : '') +
       `，表38 ${data.rows.length} 行（首轮通过 ${data.stats.firstPass} / 回归通过 ${data.stats.regPass} / 待回归核验 ${data.stats.firstFail + data.stats.regFail} / 未测试 ${data.stats.untested}），人工编辑 ${editedCount(rows)} 行，${Date.now() - t0}ms`
     )
-    recordGenerated(outline.info.hash)
+    recordGenerated(ol.info.hash)
     if (!freshUpload && recordHash !== '') recordGenerated(rhash)
     return deliver(outlineId, rows, data, {
       editKey,
       rows,
       edited: editedCount(rows),
       settings: { descMode, proofMode },
-      inputs: { outline: outline.info.name, record: rname, reg: gname },
+      inputs: { outline: ol.info.name, record: rname, reg: gname },
       stats: data.stats,
       issues: [...issues.issues, ...data.issues],
       untestedDiag: data.untestedDiag
     })
+    })
   } catch (e) {
+    if (isCancelled(e)) throw e
     const msg = errMsg(e)
     appendLog('ERROR ' + msg)
     return Response.json({ ok: false, error: msg }, { status: 400 })
@@ -470,7 +488,16 @@ export async function apiReportLlm(req: Request): Promise<Response> {
 /** GET /api/report/llm/status?id=：任务进度（已完成 / 总数 / 失败清单）与当前预览行（已完成的行已带大模型初稿） */
 export function apiReportLlmStatus(url: URL): Response {
   const job = llmJob
-  if (job === null || job.id !== (url.searchParams.get('id') ?? '')) {
+  const id = url.searchParams.get('id')
+  // 不带 id：只回「有没有任务在跑」（第二页重新挂载或刷新后据此接着轮询）
+  if (id === null) {
+    const cur = job !== null && !job.finished ? job : null
+    return Response.json({
+      ok: true, active: cur !== null, jobId: cur?.id ?? '', total: cur?.total ?? 0,
+      done: cur?.done ?? 0, failed: cur?.failed ?? []
+    })
+  }
+  if (job === null || job.id !== id) {
     return Response.json({ ok: false, error: '任务不存在或服务已重启' }, { status: 404 })
   }
   const cached = buildCache.get(job.editKey)

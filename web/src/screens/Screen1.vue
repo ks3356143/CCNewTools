@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import { store, doParse, loadProjects, openProjectById, showToast, forgetProjectIfCurrent } from '../store.ts'
+import { store, doParse, loadProjects, openProjectById, showToast, showError, forgetProjectIfCurrent } from '../store.ts'
 import { activeSuspects } from '../suspect.ts'
 import { deleteProject } from '../api.ts'
+import { progress, cancelProgress, isCancelled } from '../progress.ts'
 import type { Issue, ProjectMeta } from '../types.ts'
-import { stripDocx, fmtTime, useConfirmTimer } from '../ui.ts'
+import { stripDocx, fmtTime, useConfirmTimer, useFold } from '../ui.ts'
 import UploadZone from '../components/UploadZone.vue'
+import IssueList from '../components/IssueList.vue'
 
 const phase = ref<'idle' | 'parsing' | 'done'>('idle')
 const fileName = ref('')
-const progress = ref(0)
 /** 大文件提示（10-大文档处理 P1：>20MB 正文走分块解析，耗时明显变长，先给出预期） */
 const bigFile = ref(false)
 /** 解析失败原因常驻显示在上传区下方（toast 一闪而过看不清，2026-12-29 用户反馈） */
@@ -18,19 +19,24 @@ const parseError = ref('')
 /** 工具一最近项目只列测试大纲（sourceType=outline）；工具三会把记录项目存进同一项目库，
  *  裸列 store.projects 会把记录项目混进大纲列表——点「打开」按大纲源名找文件直接 ENOENT（2026-11-22 全流程检查抓到） */
 const outlineProjects = computed(() => store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline'))
+/** 最近项目默认只列前 8 个，其余收在「展开全部」后面 */
+const { shown: shownProjects, hidden: hiddenProjects, expanded: projectsExpanded, toggle: toggleProjects } = useFold(() => outlineProjects.value, 8)
 
 async function startParse(f: File): Promise<void> {
   fileName.value = f.name
   bigFile.value = f.size > 20 * 1024 * 1024
-  progress.value = 0
   parseError.value = ''
   phase.value = 'parsing'
-  requestAnimationFrame(() => (progress.value = 70))
-  const err = await doParse(f)
-  progress.value = 100
-  parseError.value = err ?? ''
-  // 以本次解析结果为准：旧大纲仍打开时上传新文件失败，不能把旧统计当本次结果停在“解析完成”
-  phase.value = err === null ? 'done' : 'idle'
+  try {
+    const err = await doParse(f)
+    parseError.value = err ?? ''
+    // 以本次解析结果为准：旧大纲仍打开时上传新文件失败，不能把旧统计当本次结果停在“解析完成”
+    phase.value = err === null ? 'done' : 'idle'
+  } catch (e) {
+    if (!isCancelled(e)) throw e
+    phase.value = 'idle'
+    showToast('已取消，本次解析没有保存')
+  }
 }
 
 // 当前项目被删除（本屏删除的是正在打开的项目 / 外部删除被守卫清空）时，
@@ -41,7 +47,6 @@ watch(
     if (!v && phase.value === 'done') {
       phase.value = 'idle'
       fileName.value = ''
-      progress.value = 0
       parseError.value = ''
     }
   }
@@ -68,13 +73,13 @@ function armConfirm(): void {
 async function openOne(p: ProjectMeta): Promise<void> {
   if (phase.value !== 'idle') return
   fileName.value = p.name
-  progress.value = 0
   phase.value = 'parsing'
-  requestAnimationFrame(() => (progress.value = 70))
   try {
     await openProjectById(p.id)
+  } catch (e) {
+    if (!isCancelled(e)) throw e
+    showToast('已取消')
   } finally {
-    progress.value = 100
     phase.value = 'idle' // 成功时页面已切到第二屏，这里只是复位本屏状态
   }
 }
@@ -90,7 +95,7 @@ async function removeOne(p: ProjectMeta): Promise<void> {
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
-    showToast('删除失败')
+    showError('删除失败')
     return
   }
   // 删的是当前打开的项目：清掉内存解析态，否则步进器还能把已删除的项目带进核对屏
@@ -155,11 +160,15 @@ function jumpTo(issue: Issue): void {
             title="拖入文件，或点击选择"
             hint="支持 .docx 格式 · 文件仅在本机解析，不上传网络"
             :file-name="fileName"
-            :progress="progress"
-            :note="bigFile ? '文件较大（正文超 20MB 走分块解析），预计需要 1~2 分钟，请耐心等待' : ''"
+            :step-text="progress.text"
+            :elapsed="progress.elapsed"
+            cancellable
+            :cancelling="progress.cancelling"
+            :note="bigFile ? '文件较大（正文超 20MB 走分块解析），预计需要 1~2 分钟' : ''"
             busy-title="正在解析大纲…"
             :error="parseError"
             @select="startParse"
+            @cancel="cancelProgress"
           />
 
           <template v-if="phase === 'done'">
@@ -169,17 +178,7 @@ function jumpTo(issue: Issue): void {
                 <span v-if="store.restored.cases > 0">；已恢复上次编辑 {{ store.restored.cases }} 处</span>
               </span>
             </v-alert>
-            <v-alert
-              v-for="(iss, i) in store.issues" :key="i"
-              :type="iss.level === 'error' ? 'error' : iss.level === 'warning' ? 'warning' : 'info'"
-              variant="outlined" density="compact" class="row-alert"
-              @click="jumpTo(iss)"
-            >
-              <div class="iss-inner">
-                <span class="iss-text">{{ iss.context ? '【' + iss.context + '】' : '' }}{{ iss.message }}</span>
-                <v-icon size="14" class="go">mdi-chevron-right</v-icon>
-              </div>
-            </v-alert>
+            <IssueList :issues="store.issues" clickable @pick="jumpTo" />
 
             <div class="stats-band">
               <div class="stat">
@@ -217,7 +216,7 @@ function jumpTo(issue: Issue): void {
               </v-btn>
             </div>
             <div class="p-list">
-              <div v-for="p in outlineProjects" :key="p.id" class="p-row">
+              <div v-for="p in shownProjects" :key="p.id" class="p-row">
                 <span class="u-mono p-idx">DOCX</span>
                 <div class="p-main">
                   <div class="p-name">{{ stripDocx(p.name) }}</div>
@@ -231,6 +230,9 @@ function jumpTo(issue: Issue): void {
                 </div>
               </div>
             </div>
+            <button v-if="hiddenProjects > 0 || (projectsExpanded && outlineProjects.length > 8)" type="button" class="u-more" @click="toggleProjects">
+              {{ projectsExpanded ? '收起' : '展开全部 ' + outlineProjects.length + ' 个项目' }}
+            </button>
             <div class="p-foot">项目存档保存在本机 数据/ 目录，换机时与 exe 一并拷贝。</div>
           </div>
 
@@ -271,7 +273,7 @@ function jumpTo(issue: Issue): void {
 }
 .kicker {
   display: inline-flex; align-items: center; gap: 8px; margin-bottom: 8px;
-  color: var(--cn-accent); font-family: var(--cn-font-mono);
+  color: var(--cn-accent-text); font-family: var(--cn-font-mono);
   font-size: 10.5px; font-weight: 600; letter-spacing: 0.13em; text-transform: uppercase;
 }
 .kicker::before { content: ""; width: 22px; height: 1px; background: var(--cn-accent-line); }
@@ -300,11 +302,6 @@ function jumpTo(issue: Issue): void {
 
 /* ---- 结果区 ---- */
 .ok-alert { font-size: 13px; text-align: left; }
-.row-alert { cursor: pointer; font-size: 13px; transition: box-shadow var(--cn-dur-1) var(--cn-ease-out), background var(--cn-dur-1) var(--cn-ease-out); }
-.row-alert:hover { background: var(--cn-accent-soft); box-shadow: var(--cn-shadow-1); }
-.iss-inner { display: flex; align-items: center; gap: 8px; }
-.iss-text { flex: 1; text-align: left; }
-.go { opacity: 0.4; flex: none; }
 
 /* ---- 统计带（实色数据区） ---- */
 .stats-band {
@@ -362,7 +359,7 @@ function jumpTo(issue: Issue): void {
 .guide-item { display: flex; gap: 9px; color: var(--cn-muted); font-size: 12px; line-height: 1.6; }
 .guide-item b {
   width: 20px; height: 20px; flex: none; display: grid; place-items: center;
-  border-radius: 50%; background: var(--cn-accent-soft); color: var(--cn-accent);
+  border-radius: 50%; background: var(--cn-accent-soft); color: var(--cn-accent-text);
   font-family: var(--cn-font-mono); font-size: 10px; font-weight: 650;
 }
 

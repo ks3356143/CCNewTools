@@ -1,47 +1,100 @@
 import { ref } from 'vue'
+import { taskCancel, taskStatus, type TaskCtx } from './api.ts'
 
-/** 全局模拟进度（2026-12-25 用户需求：所有工具都像工具一那样有进度条）。
- *  模拟进度、不是服务端真实进度：有分母就按分母推进到 92%，没有分母就流动条纹；任务完成跳 100%。 */
-export const progress = ref({ active: false, indeterminate: false, pct: 0, text: '', elapsed: 0 })
+/**
+ * 长任务进度（2026-12-31 易用性优化）：显示服务端真实阶段，不再用模拟进度。
+ *  - 每 500ms 轮询一次任务状态（同一时刻只有一个轮询在途）：阶段文字、步骤、确定进度都来自服务端；
+ *  - 服务端还没给出确定进度时显示流动条纹 + 已用时；分批渲染这类有分母的阶段显示真实进度；
+ *  - 「取消」中断请求并通知服务端在下一个阶段边界停下（不落盘、不建项目）。
+ * 150ms 内完成的任务不弹遮罩；inline = true 时不弹遮罩（进度写在页面内的上传区 / 生成卡片上）。
+ */
+export const progress = ref({
+  /** 全屏遮罩是否显示 */
+  active: false,
+  /** 没有确定进度（流动条纹） */
+  indeterminate: true,
+  pct: 0,
+  text: '',
+  elapsed: 0,
+  step: 0,
+  steps: 0,
+  done: 0,
+  total: 0,
+  cancellable: false,
+  cancelling: false
+})
 
-/** 跑一个任务并显示模拟进度。任务完成跳 100% 后关闭；抛错立即关闭（错误由调用方自己提示）。
- *  150ms 内完成的操作不弹遮罩，避免小文档一闪而过。 */
-export async function runWithProgress<T>(
-  task: () => Promise<T>,
-  opts: { total?: number; label?: (done: number, total: number) => string; text?: string } = {}
-): Promise<T> {
-  const total = Math.max(0, Math.floor(opts.total ?? 0))
-  progress.value = { active: false, indeterminate: total === 0, pct: 0, text: opts.text ?? '正在处理…', elapsed: 0 }
-  let shown = false
-  let finished = false
-  const showTimer = setTimeout(() => { shown = true; progress.value.active = true }, 150)
-  const clock = setInterval(() => { if (shown) progress.value.elapsed += 1 }, 1000)
-  const steps = Math.min(total, 200)
-  const step = steps > 0 ? Math.max(1, Math.ceil(total / steps)) : 0
-  let done = 0
-  void (async () => {
-    while (!finished && done < total) {
-      if (shown) {
-        progress.value.text = opts.label ? opts.label(done, total) : progress.value.text
-        progress.value.pct = Math.round((done / total) * 92)
-      }
-      await new Promise<void>(r => { setTimeout(r, Math.max(60, Math.min(500, 2600 / steps))) })
-      done += step
-    }
-  })()
+export class Cancelled extends Error {
+  constructor() {
+    super('已取消')
+    this.name = 'Cancelled'
+  }
+}
+export function isCancelled(e: unknown): boolean {
+  return e instanceof Cancelled
+}
+
+let controller: AbortController | null = null
+let currentId = ''
+
+function newTaskId(): string {
   try {
-    const result = await task()
-    finished = true
-    if (shown) {
-      progress.value.pct = 100
-      await new Promise<void>(r => setTimeout(r, 200))
-    }
-    return result
+    return crypto.randomUUID()
+  } catch {
+    return 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12)
+  }
+}
+
+/** 取消当前任务（没有任务在跑时什么也不做） */
+export function cancelProgress(): void {
+  if (controller === null || progress.value.cancelling) return
+  progress.value.cancelling = true
+  void taskCancel(currentId).catch(() => {})
+  controller.abort()
+}
+
+export async function runWithProgress<T>(
+  task: (ctx: TaskCtx) => Promise<T>,
+  opts: { text: string; inline?: boolean }
+): Promise<T> {
+  const ac = new AbortController()
+  controller = ac
+  currentId = newTaskId()
+  const ctx: TaskCtx = { signal: ac.signal, taskId: currentId }
+  progress.value = {
+    active: false, indeterminate: true, pct: 0, text: opts.text, elapsed: 0,
+    step: 0, steps: 0, done: 0, total: 0, cancellable: true, cancelling: false
+  }
+  let finished = false
+  const showTimer = setTimeout(() => { if (!opts.inline) progress.value.active = true }, 150)
+  const clock = setInterval(() => { progress.value.elapsed += 1 }, 1000)
+  let polling = false
+  const pollTimer = setInterval(() => {
+    if (polling || finished) return
+    polling = true
+    taskStatus(currentId).then(s => {
+      if (finished || !s.ok || s.text === '') return
+      const p = progress.value
+      p.text = s.text
+      p.step = s.step
+      p.steps = s.steps
+      p.done = s.done
+      p.total = s.total
+      p.indeterminate = s.total === 0
+      p.pct = s.total === 0 ? 0 : Math.round((s.done / s.total) * 100)
+    }).catch(() => {}).finally(() => { polling = false })
+  }, 500)
+  try {
+    return await task(ctx)
+  } catch (e) {
+    if (ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) throw new Cancelled()
+    throw e
   } finally {
     finished = true
     clearTimeout(showTimer)
     clearInterval(clock)
+    clearInterval(pollTimer)
     progress.value.active = false
+    if (controller === ac) controller = null
   }
 }
-

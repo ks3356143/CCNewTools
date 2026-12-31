@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { store, scheduleSettingsSave } from '../store.ts'
+import { store, scheduleSettingsSave, flushSave } from '../store.ts'
 
 defineProps<{ headless?: boolean; narrow?: boolean; timeRange?: boolean }>()
 const open = ref(true)
@@ -135,6 +135,11 @@ function dateToStr(v: unknown): string {
             </div>
           </div>
           <div class="param-note">{{ timeRange ? '两份产物共用；测试时间按起止范围在用例间自动铺开，修改自动保存。' : '对所有用例生效；正式版会记住上次填写内容，修改自动保存。' }}</div>
+          <div class="param-save" :class="store.saveState" role="status">
+            <template v-if="store.saveState === 'saving'">正在保存…</template>
+            <template v-else-if="store.saveState === 'failed'">保存失败，改动还在页面里<button type="button" class="retry" @click="flushSave">重试</button></template>
+            <template v-else-if="store.saveState === 'saved'">已保存</template>
+          </div>
         </div>
       </div>
     </div>
@@ -197,6 +202,14 @@ function dateToStr(v: unknown): string {
   display: flex; align-items: center; gap: 4px;
   margin-top: 4px; color: #b63d4d; font-size: 10.5px; line-height: 16px;
 }
+.param-save { margin-top: 6px; min-height: 18px; color: var(--cn-subtle); font-size: 10.5px; }
+.param-save.failed { color: var(--cn-danger-text); font-size: 11.5px; }
+.param-save .retry {
+  margin-left: 6px; min-height: 24px; padding: 0 8px;
+  border: 1px solid var(--cn-danger-line); border-radius: var(--cn-r-1);
+  background: var(--cn-danger-soft); color: var(--cn-danger-text); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.param-save .retry:hover { border-color: var(--cn-danger); }
 .param-note {
   margin-top: 4px; padding: 9px 10px;
   border: 1px solid var(--cn-border); border-radius: var(--cn-r-2);

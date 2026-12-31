@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { store, goCase, showToast, scheduleSave, requiredParamsMissing, REQUIRED_PARAMS_HINT } from '../store.ts'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { store, goCase, showToast, showToastAction, scheduleSave, flushSave, requiredParamsMissing, REQUIRED_PARAMS_HINT } from '../store.ts'
+import { useFold } from '../ui.ts'
 import { activeSuspects, stepSuspectActive } from '../suspect.ts'
 import TreeNav from '../components/TreeNav.vue'
 import ParamsCard from '../components/ParamsCard.vue'
@@ -25,6 +26,8 @@ const errorCount = computed(() => store.issues.filter(i => i.level === 'error').
 /** 解析告警（悬空标题、标识不一致等）：重开项目直接进第二屏，第一屏问题清单看不到，这里兜底可见 */
 const warnCount = computed(() => store.issues.filter(i => i.level === 'warning').length)
 const warningList = computed(() => store.issues.filter(i => i.level === 'warning'))
+/** 告警清单默认只列前 50 条，其余收在「展开全部」后面 */
+const { shown: shownWarnings, hidden: hiddenWarnings, expanded: warningsExpanded, toggle: toggleWarnings } = useFold(() => warningList.value, 50)
 
 async function jumpSuspect(): Promise<void> {
   const list: number[] = []
@@ -43,12 +46,27 @@ async function jumpSuspect(): Promise<void> {
   document.querySelector('.main tr.suspect')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
 }
 
+/** 全部已核对：提示里带「撤销」（只还原这次新标的那些） */
 function markAllReviewed(): void {
-  for (const c of store.cases) {
-    if (!c.excluded) c.reviewed = true
+  const changed: number[] = []
+  store.cases.forEach((c, i) => {
+    if (!c.excluded && !c.reviewed) {
+      c.reviewed = true
+      changed.push(i)
+    }
+  })
+  if (changed.length === 0) {
+    showToast('全部用例都已是已核对')
+    return
   }
   scheduleSave()
-  showToast('已将全部用例标记为已核对')
+  showToastAction('已将 ' + changed.length + ' 个用例标记为已核对', '撤销', () => {
+    for (const i of changed) {
+      const c = store.cases[i]
+      if (c !== undefined) c.reviewed = false
+    }
+    scheduleSave()
+  })
 }
 
 function prev(): void {
@@ -67,6 +85,95 @@ function gen(): void {
   store.screen = 3
 }
 
+// —— 键盘操作（2026-12-31 易用性优化）：逐条核对是高频动作，不必每次都去点按钮 ——
+//  ↑ / ↓：焦点不在输入框与可编辑格里时切换用例
+//  Alt+↑ / ↓：任何时候都切换（正在格子里编辑时先提交，再把焦点落到新用例同一格）
+//  Ctrl+Enter：标记已核对并跳到下一条；Alt+S：跳到下一个可疑；Ctrl+S：立即保存（顺手挡掉浏览器的「保存网页」）
+function isTyping(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el.isContentEditable
+}
+/** 焦点还在步骤格子里：先把刚敲的字写回当前用例（否则切走时这格没提交）。
+ *  显式派发 blur：页面没拿到窗口焦点时 el.blur() 不触发事件，不能只靠它 */
+function commitEdit(): void {
+  const a = document.activeElement
+  if (!(a instanceof HTMLElement) || !a.classList.contains('edit')) return
+  a.dispatchEvent(new FocusEvent('blur'))
+  a.blur()
+}
+async function focusCell(field: 'action' | 'expect', rowIdx: number): Promise<void> {
+  await nextTick()
+  const rows = document.querySelectorAll<HTMLElement>('.steps tbody tr')
+  const tr = rows[Math.min(rowIdx, rows.length - 1)]
+  const cell = tr?.querySelector<HTMLElement>(field === 'action' ? 'td:nth-child(2) .edit' : 'td:nth-child(3) .edit')
+  if (cell === null || cell === undefined) return
+  cell.focus()
+  const range = document.createRange()
+  range.selectNodeContents(cell)
+  range.collapse(false)
+  const sel = window.getSelection()
+  sel?.removeAllRanges()
+  sel?.addRange(range)
+}
+function goRel(dir: 1 | -1): void {
+  const next = store.currentIdx + dir
+  if (next < 0 || next >= store.cases.length) return
+  const a = document.activeElement
+  const inCell = a instanceof HTMLElement && a.classList.contains('edit')
+  const field = inCell ? (a.closest('td')?.cellIndex === 1 ? 'action' : 'expect') : null
+  const rowIdx = inCell ? (a.closest('tr')?.sectionRowIndex ?? 0) : 0
+  commitEdit()
+  goCase(next)
+  if (field !== null) void focusCell(field, rowIdx)
+}
+function markReviewedAndNext(): void {
+  const c = store.cases[store.currentIdx]
+  if (c === undefined) return
+  if (!c.reviewed) {
+    c.reviewed = true
+    scheduleSave()
+  }
+  if (store.currentIdx < store.cases.length - 1) goCase(store.currentIdx + 1)
+  else showToast('已是最后一个用例')
+}
+function onKey(e: KeyboardEvent): void {
+  if (paramsOpen.value) return // 参数抽屉开着时按键归抽屉
+  const ctrl = e.ctrlKey || e.metaKey
+  const s = e.key === 's' || e.key === 'S'
+  if (e.altKey && !ctrl && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault()
+    goRel(e.key === 'ArrowDown' ? 1 : -1)
+  } else if (ctrl && !e.altKey && e.key === 'Enter') {
+    e.preventDefault()
+    commitEdit()
+    markReviewedAndNext()
+  } else if (ctrl && !e.altKey && s) {
+    e.preventDefault()
+    flushSave()
+    showToast('已保存')
+  } else if (e.altKey && !ctrl && s) {
+    e.preventDefault()
+    void jumpSuspect()
+  } else if (!e.altKey && !ctrl && !isTyping(e.target)) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      goRel(1)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      goRel(-1)
+    }
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+
+const savedTime = computed(() => {
+  if (store.savedAt === 0) return ''
+  const d = new Date(store.savedAt)
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+})
+
 </script>
 
 <template>
@@ -76,7 +183,8 @@ function gen(): void {
       <div class="vtitle">
         <div class="kicker">STEP 02 · 核对与编辑</div>
         <h2>核对测试用例</h2>
-        <p class="meta">{{ store.outline.name || '未命名大纲' }} · 修改自动保存 · 共 {{ store.cases.length }} 条用例</p>
+        <p class="meta">{{ store.outline.name || '未命名大纲' }} · 共 {{ store.cases.length }} 条用例</p>
+        <p class="keys">Alt+↑ / ↓ 切换用例 · Ctrl+Enter 标记已核对并下一条 · Alt+S 跳到可疑 · Ctrl+S 立即保存</p>
       </div>
       <div class="summary">
         <button type="button" class="sus" :class="{ zero: suspectTotal === 0 }" :title="suspectTotal > 0 ? '还有 ' + suspectTotal + ' 处切分可疑待确认，点击逐条跳转' : '切分可疑已全部处理'" @click="jumpSuspect">
@@ -91,10 +199,13 @@ function gen(): void {
             </button>
           </template>
           <v-card rounded="8" elevation="8" class="isslist">
-            <div v-for="(w, i) in warningList" :key="i" class="iss-row">
+            <div v-for="(w, i) in shownWarnings" :key="i" class="iss-row">
               <span class="iss-tag">{{ w.context ? '【' + w.context + '】' : '' }}</span>
               <span>{{ w.message }}</span>
             </div>
+            <button v-if="hiddenWarnings > 0 || (warningsExpanded && warningList.length > 50)" type="button" class="u-more" @click="toggleWarnings">
+              {{ warningsExpanded ? '收起' : '展开全部 ' + warningList.length + ' 条' }}
+            </button>
           </v-card>
         </v-menu>
         <ParamsButton :expanded="paramsOpen" @open="openParams" />
@@ -121,17 +232,22 @@ function gen(): void {
 
     <!-- 固定操作栏 -->
     <div class="actionbar">
-      <v-btn size="small" variant="tonal" :disabled="store.currentIdx === 0" @click="prev">
+      <v-btn size="small" variant="tonal" title="上一条（Alt+↑）" :disabled="store.currentIdx === 0" @click="prev">
         <v-icon size="14" class="mr-1">mdi-arrow-left</v-icon>上一条
       </v-btn>
-      <v-btn size="small" variant="tonal" :disabled="store.currentIdx >= store.cases.length - 1" @click="next">
+      <v-btn size="small" variant="tonal" title="下一条（Alt+↓）" :disabled="store.currentIdx >= store.cases.length - 1" @click="next">
         下一条<v-icon size="14" class="ml-1">mdi-arrow-right</v-icon>
       </v-btn>
-      <v-btn size="small" variant="tonal" @click="markAllReviewed">
+      <v-btn size="small" variant="tonal" title="把还没核对的用例全部标记为已核对" @click="markAllReviewed">
         <v-icon size="14" class="mr-1">mdi-check-all</v-icon>全部已核对
       </v-btn>
       <div class="grow" />
-      <span class="save-hint">修改自动保存</span>
+      <span class="save-hint" :class="store.saveState" role="status">
+        <template v-if="store.saveState === 'saving'">正在保存…</template>
+        <template v-else-if="store.saveState === 'failed'">保存失败，改动还在页面里<button type="button" class="retry" @click="flushSave">重试</button></template>
+        <template v-else-if="store.saveState === 'saved'">已保存 {{ savedTime }}</template>
+        <template v-else>修改自动保存</template>
+      </span>
       <v-btn color="primary" @click="gen">
         <v-icon size="16" class="mr-1">mdi-file-word-box</v-icon>生成文档
         <span v-if="errorCount > 0" class="err-dot" :title="errorCount + ' 条错误未处理'" />
@@ -183,12 +299,13 @@ function gen(): void {
 .vtitle { min-width: 0; }
 .kicker {
   display: inline-flex; align-items: center; gap: 7px;
-  color: var(--cn-accent); font-family: var(--cn-font-mono);
+  color: var(--cn-accent-text); font-family: var(--cn-font-mono);
   font-size: 10.5px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase;
 }
 .kicker::before { content: ""; width: 18px; height: 1px; background: var(--cn-accent-line); }
 .vtitle h2 { margin: 4px 0 0; font-family: var(--cn-font-display); font-size: 22px; line-height: 1.3; font-weight: 650; letter-spacing: -0.02em; color: var(--cn-fg); }
 .meta { margin: 3px 0 0; color: var(--cn-subtle); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.keys { margin: 2px 0 0; color: var(--cn-subtle); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .summary { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
 .sus {
   display: inline-flex; align-items: center; gap: 4px;
@@ -264,6 +381,13 @@ function gen(): void {
 }
 .grow { flex: 1; }
 .save-hint { color: var(--cn-subtle); font-family: var(--cn-font-mono); font-size: 10px; letter-spacing: 0.03em; }
+.save-hint.failed { color: var(--cn-danger-text); font-family: var(--cn-font-body); font-size: 12px; }
+.save-hint .retry {
+  margin-left: 6px; min-height: 24px; padding: 0 8px;
+  border: 1px solid var(--cn-danger-line); border-radius: var(--cn-r-1);
+  background: var(--cn-danger-soft); color: var(--cn-danger-text); font: inherit; font-size: 12px; cursor: pointer;
+}
+.save-hint .retry:hover { border-color: var(--cn-danger); }
 .err-dot { width: 7px; height: 7px; border-radius: 50%; background: rgb(var(--v-theme-on-primary, 255, 255, 255)); margin-left: 6px; }
 
 /* ---- 告警清单弹层 ---- */
@@ -293,6 +417,7 @@ function gen(): void {
   .verify-sidebar { height: auto; max-height: 340px; overflow-y: auto; border-right: 0; border-bottom: 1px solid var(--cn-border); }
   .verify-editor { overflow: visible; padding-bottom: 16px; }
   .actionbar { position: sticky; bottom: 0; z-index: 10; }
-  .save-hint { display: none; }
+  /* 窄屏只留保存失败的提示（其余状态不占位置） */
+  .save-hint:not(.failed) { display: none; }
 }
 </style>

@@ -15,7 +15,8 @@ import { sha132 } from '../../core/persistence.ts'
 import { loadSettings } from '../store.ts'
 import { loadProject, recordParse, recordGenerated, projectId, sourceFileOf, sourceTypeOf, isProjectId } from '../projects.ts'
 import { appendLog } from '../log.ts'
-import { templateFile, readTemplateGrid, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, TRACE_LOOPS, TRACE_MODES, errMsg, readUpload, renderDoc, trySaveGenerated, type TraceMode } from './shared.ts'
+import { templateFile, readTemplateGrid, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, TRACE_LOOPS, TRACE_MODES, errMsg, readUpload, renderDocTask, trySaveGenerated, type TraceMode } from './shared.ts'
+import { begin, isCancelled, phase, taskOf } from './task.ts'
 import { parseOutlineCases } from './parse.ts'
 
 /**
@@ -79,6 +80,8 @@ async function resolveAlign(
  */
 export async function apiTraceParse(req: Request): Promise<Response> {
   logUploadStart(req, '追踪')
+  const t = taskOf(req)
+  await begin(t, '正在接收上传…')
   const form = await req.formData()
   const mode = String(form.get('mode') ?? '') as TraceMode
   if (!TRACE_MODES.includes(mode)) {
@@ -93,6 +96,8 @@ export async function apiTraceParse(req: Request): Promise<Response> {
   try {
     const issues = new IssueCollector()
     const needOutline = mode === 'report' || mode === 'returnSpec'
+    // 接收上传 +（配对文档）+ 主文档（大纲一步；记录 / 回归说明分读取与解析两步）+ 建表 + 保存
+    if (t !== null) t.steps = needOutline ? 6 : 4
 
     // 配对文档（report 必须配大纲或说明；回归说明仍只配大纲）。自动识别：大纲/说明二选一
     let alignCases: CaseRow[] = []
@@ -102,7 +107,7 @@ export async function apiTraceParse(req: Request): Promise<Response> {
     let alignKind: 'outline' | 'spec' | null = null
     if (needOutline) {
       const outlineFile = form.get('outlineFile')
-      const aligned = await resolveAlign(String(form.get('outlineHash') ?? ''), outlineFile instanceof File ? outlineFile : null)
+      const aligned = await phase(t, '正在解析配对文档…', () => resolveAlign(String(form.get('outlineHash') ?? ''), outlineFile instanceof File ? outlineFile : null))
       if ('err' in aligned) {
         return Response.json({ ok: false, error: aligned.err }, { status: 400 })
       }
@@ -125,8 +130,9 @@ export async function apiTraceParse(req: Request): Promise<Response> {
       let r: { cases: CaseRow[]; stats: { items: number; cases: number; steps: number }; sysDocName?: string }
       let parsedAs: 'outline' | 'spec' = 'outline'
       try {
-        r = parseOutlineCases(name, hash, bytes)
+        r = await phase(t, '正在解析主文档…', () => parseOutlineCases(name, hash, bytes))
       } catch (e) {
+        if (isCancelled(e)) throw e
         const rs = extractReturnSpec(readDocx(bytes), issues)
         if (rs.cases.length === 0 && rs.items.length === 0) throw e
         parsedAs = 'spec'
@@ -138,35 +144,37 @@ export async function apiTraceParse(req: Request): Promise<Response> {
         if (mode === 'outline') {
           throw new Error('大纲追踪表需要测试大纲（识别到的是说明/回归说明文档，请切到说明追踪）')
         }
-        spec = buildTraceTable({ type: 'spec', specAlign: specAlign! }, issues)
+        spec = await phase(t, '正在构建追踪表…', () => buildTraceTable({ type: 'spec', specAlign: specAlign! }, issues))
       } else {
-        spec = buildTraceTable({ type: mode, outlineCases: r.cases, sysDocName: r.sysDocName }, issues)
+        spec = await phase(t, '正在构建追踪表…', () => buildTraceTable({ type: mode, outlineCases: r.cases, sysDocName: r.sysDocName }, issues))
       }
-      recordParse(name, hash, bytes, r.stats, parsedAs)
+      await phase(t, '正在保存项目…', () => recordParse(name, hash, bytes, r.stats, parsedAs))
       outlineInfo = { name: name, hash: hash }
     } else if (mode === 'report') {
-      const office = readDocx(bytes)
-      const records = extractRecordCases(office, issues)
+      const office = await phase(t, '正在读取主文档…', () => readDocx(bytes))
+      const records = await phase(t, '正在解析用例记录表…', () => extractRecordCases(office, issues))
       if (records.length === 0) {
         return Response.json({ ok: false, error: issues.issues.find(i => i.level === 'error')?.message ?? '未识别到用例记录表' }, { status: 400 })
       }
-      primaryStats = { items: records.length, cases: records.length, steps: records.reduce((a, r) => a + r.stepCount, 0) }
-      recordParse(name, hash, bytes, primaryStats, 'record', outlineInfo?.hash)
-      spec = buildTraceTable(
+      const stats = { items: records.length, cases: records.length, steps: records.reduce((a, r) => a + r.stepCount, 0) }
+      primaryStats = stats
+      await phase(t, '正在保存项目…', () => recordParse(name, hash, bytes, stats, 'record', outlineInfo?.hash))
+      spec = await phase(t, '正在构建追踪表…', () => buildTraceTable(
         alignKind === 'spec'
           ? { type: 'report', specAlign: alignSpec!, records: records }
           : { type: 'report', outlineCases: alignCases, records: records, sysDocName: alignSysDocName },
         issues
-      )
+      ))
     } else {
-      const office = readDocx(bytes)
-      const rs = extractReturnSpec(office, issues)
+      const office = await phase(t, '正在读取主文档…', () => readDocx(bytes))
+      const rs = await phase(t, '正在解析测试项与用例表…', () => extractReturnSpec(office, issues))
       if (rs.cases.length === 0 && rs.items.length === 0) {
         return Response.json({ ok: false, error: issues.issues.find(i => i.level === 'error')?.message ?? '未识别到回归说明的测试项与用例表' }, { status: 400 })
       }
-      primaryStats = { items: rs.items.length, cases: rs.cases.length, steps: 0 }
-      recordParse(name, hash, bytes, primaryStats, 'returnSpec', outlineInfo?.hash)
-      spec = buildTraceTable({ type: 'returnSpec', outlineCases: alignCases, returnSpec: rs, sysDocName: alignSysDocName }, issues)
+      const stats = { items: rs.items.length, cases: rs.cases.length, steps: 0 }
+      primaryStats = stats
+      await phase(t, '正在保存项目…', () => recordParse(name, hash, bytes, stats, 'returnSpec', outlineInfo?.hash))
+      spec = await phase(t, '正在构建追踪表…', () => buildTraceTable({ type: 'returnSpec', outlineCases: alignCases, returnSpec: rs, sysDocName: alignSysDocName }, issues))
     }
 
     appendLog(`追踪解析[${mode}]：${name}，${spec.rows.length} 行${outlineInfo !== null ? '，配对' + (alignKind === 'spec' ? '说明' : '大纲') + ' ' + outlineInfo.name : ''}，告警 ${issues.issues.filter(i => i.level !== 'info').length}`)
@@ -181,6 +189,7 @@ export async function apiTraceParse(req: Request): Promise<Response> {
       primary: { name: name, hash: hash }
     })
   } catch (e) {
+    if (isCancelled(e)) throw e
     const msg = errMsg(e)
     appendLog(`追踪解析[${mode}] ${name}（${(bytes.length / 1048576).toFixed(1)}MB）失败：${msg}`)
     return Response.json({ ok: false, error: msg }, { status: 400 })
@@ -193,6 +202,7 @@ export async function apiTraceParse(req: Request): Promise<Response> {
  * （或请求指定）从项目库重配大纲。
  */
 export async function apiTraceOpen(req: Request): Promise<Response> {
+  const t = taskOf(req)
   const body = (await req.json()) as { id: string; mode?: TraceMode; alignHash?: string }
   const p = loadProject(body.id)
   if (p === null) {
@@ -226,8 +236,8 @@ export async function apiTraceOpen(req: Request): Promise<Response> {
           outline: { name: p.meta.name, hash: p.meta.hash }, primary: { name: p.meta.name, hash: p.meta.hash }
         })
       }
-      const r = parseOutlineCases(p.meta.name, p.meta.hash, buf)
-      const spec = buildTraceTable({ type: mode, outlineCases: r.cases, sysDocName: r.sysDocName }, issues)
+      const r = await phase(t, '正在解析大纲…', () => parseOutlineCases(p.meta.name, p.meta.hash, buf))
+      const spec = await phase(t, '正在构建追踪表…', () => buildTraceTable({ type: mode, outlineCases: r.cases, sysDocName: r.sysDocName }, issues))
       appendLog(`追踪打开[${mode}] ` + p.meta.name)
       return Response.json({
         ok: true, traceType: mode, spec: spec, issues: issues.issues, stats: r.stats,
@@ -235,30 +245,30 @@ export async function apiTraceOpen(req: Request): Promise<Response> {
         outline: { name: p.meta.name, hash: p.meta.hash }, primary: { name: p.meta.name, hash: p.meta.hash }
       })
     }
-    const aligned = await resolveAlign(body.alignHash ?? p.meta.alignHash ?? '', null)
+    const aligned = await phase(t, '正在解析配对文档…', () => resolveAlign(body.alignHash ?? p.meta.alignHash ?? '', null))
     if ('err' in aligned) {
       return Response.json({ ok: false, alignMissing: true, error: '打开该项目需要重新配对文档：' + aligned.err }, { status: 400 })
     }
     let spec: TraceTable
     let stats: { items: number; cases: number; steps: number }
     if (st === 'record') {
-      const office = readDocx(buf)
-      const records = extractRecordCases(office, issues)
+      const office = await phase(t, '正在读取测试记录…', () => readDocx(buf))
+      const records = await phase(t, '正在解析用例记录表…', () => extractRecordCases(office, issues))
       if (records.length === 0) {
         return Response.json({ ok: false, error: '未识别到用例记录表，请重新上传测试记录' }, { status: 400 })
       }
       stats = { items: records.length, cases: records.length, steps: records.reduce((a, r) => a + r.stepCount, 0) }
-      spec = buildTraceTable(
+      spec = await phase(t, '正在构建追踪表…', () => buildTraceTable(
         aligned.kind === 'spec'
           ? { type: 'report', specAlign: aligned.rs, records: records }
           : { type: 'report', outlineCases: aligned.cases, records: records, sysDocName: aligned.sysDocName },
         issues
-      )
+      ))
     } else {
-      const office = readDocx(buf)
-      const rs = extractReturnSpec(office, issues)
+      const office = await phase(t, '正在读取回归说明…', () => readDocx(buf))
+      const rs = await phase(t, '正在解析测试项与用例表…', () => extractReturnSpec(office, issues))
       stats = { items: rs.items.length, cases: rs.cases.length, steps: 0 }
-      spec = buildTraceTable({ type: 'returnSpec', outlineCases: aligned.kind === 'outline' ? aligned.cases : [], returnSpec: rs, sysDocName: aligned.kind === 'outline' ? aligned.sysDocName : undefined }, issues)
+      spec = await phase(t, '正在构建追踪表…', () => buildTraceTable({ type: 'returnSpec', outlineCases: aligned.kind === 'outline' ? aligned.cases : [], returnSpec: rs, sysDocName: aligned.kind === 'outline' ? aligned.sysDocName : undefined }, issues))
     }
     appendLog(`追踪打开[${st}] ` + p.meta.name + '，配对' + (aligned.kind === 'spec' ? '说明' : '大纲') + ' ' + aligned.info.name)
     return Response.json({
@@ -267,6 +277,7 @@ export async function apiTraceOpen(req: Request): Promise<Response> {
       outline: aligned.info, primary: { name: p.meta.name, hash: p.meta.hash }
     })
   } catch (e) {
+    if (isCancelled(e)) throw e
     const msg = errMsg(e)
     appendLog('ERROR 追踪打开失败 ' + msg)
     return Response.json({ ok: false, error: msg }, { status: 400 })
@@ -278,6 +289,7 @@ export async function apiTraceOpen(req: Request): Promise<Response> {
  * 按类型选四套模板渲染 + vMerge 后处理。
  */
 export async function apiTraceGenerate(req: Request): Promise<Response> {
+  const t = taskOf(req, 3)
   const body = (await req.json()) as {
     traceType: TraceMode
     rows: TraceRowVM[]
@@ -380,18 +392,21 @@ export async function apiTraceGenerate(req: Request): Promise<Response> {
     })
   }
   const batched = rows.length > BATCH_RENDER_THRESHOLD
-  const buf0 = renderDoc(tmpl, { traceRows: data, configName }, TRACE_LOOPS, batched)
+  const buf0 = await renderDocTask(t, '正在渲染追踪表…', tmpl, { traceRows: data, configName }, TRACE_LOOPS, batched)
   // vMerge 后处理：按 span 标记对数据行做纵向合并（双层表头 = 2 行）
-  const buf = applyVmergeToDocx(buf0, rows, 2)
+  const buf = await phase(t, '正在合并单元格…', () => applyVmergeToDocx(buf0, rows, 2))
   const elapsed = Date.now() - t0
 
   // 落盘副本 + 浏览器下载双通道（2026-12-28 取消 10MB 阈值）：一律附 base64 供浏览器直接下载
   const name = '追踪文档-生成.docx'
-  const saved = id12 !== null ? trySaveGenerated(id12, name, buf) : null
+  const saved = await phase(t, '正在保存产物…', () => {
+    const s = id12 !== null ? trySaveGenerated(id12, name, buf) : null
+    if (body.primary.hash) recordGenerated(body.primary.hash)
+    return s
+  })
   const files = saved !== null ? [saved.info] : []
   const mode = batched ? `分批渲染（${Math.ceil(rows.length / 1000)} 批追踪行）` : '整体渲染'
   appendLog(`生成追踪文档[${body.traceType}]：${body.primary.name}，${rows.length} 行，${mode} ${elapsed}ms${id12 !== null ? '，已落盘 数据/生成/' + id12 : ''}`)
-  if (body.primary.hash) recordGenerated(body.primary.hash)
   return Response.json({
     ok: true,
     name: name,

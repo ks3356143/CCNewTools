@@ -26,14 +26,17 @@
   --cn-control-line: #698eac;
   --cn-fg: #152741;
   --cn-fg-soft: #4c617b;
-  --cn-muted: #6b809a;
-  --cn-subtle: #7b8da4;
+  /* 次要文字：浅色主题原值白底只有 4.05:1，低于 WCAG AA 的 4.5:1（2026-12-31 易用性优化） */
+  --cn-muted: #52677f;
+  --cn-subtle: #5b7089;
   --cn-border: #d9e5f2;
   --cn-border-strong: #bed2e7;
   /* 表格行线：比容器描边更轻，避免数据区出现纵横同权网格（v5 评审 008） */
   --cn-row-line: #e7eff8;
   --cn-accent: #2f80e8;
   --cn-accent-strong: #1767ce;
+  /* 强调色作小字（按钮文字、标签、序号）时用它：白底 5.43:1；--cn-accent 留给图标、边框与底色（图形 3:1 即可） */
+  --cn-accent-text: #1767ce;
   --cn-accent-soft: #eaf4ff;
   --cn-accent-line: #bfd9fb;
   /* 强调色光晕与悬停底色：不用 color-mix()（Chromium 100 整条声明会被丢弃，见文件头兼容纪律） */
@@ -104,6 +107,7 @@
   --cn-row-line: #28405c;
   --cn-accent: #65a9f4;
   --cn-accent-strong: #8ac2ff;
+  --cn-accent-text: #65a9f4;
   --cn-accent-soft: #173657;
   --cn-accent-line: #375572;
   --cn-accent-glow: rgba(101, 169, 244, 0.36);
@@ -172,6 +176,15 @@ textarea:focus-visible,
 .u-empty > span { font-size: 12px; line-height: 1.7; color: var(--cn-subtle); }
 .v-theme--dark .u-empty { background: #0f1e31; border-color: #507aa4; }
 
+/* 列表折叠的「展开全部 / 收起」按钮（各屏共用） */
+.u-more {
+  display: block; justify-self: start; margin: 8px auto 0; min-height: 28px; padding: 0 12px;
+  border: 1px dashed var(--cn-border-strong); border-radius: var(--cn-r-2);
+  background: none; color: var(--cn-accent-text); font: inherit; font-size: 12px; cursor: pointer;
+  transition: background var(--cn-dur-1) var(--cn-ease-out), border-color var(--cn-dur-1) var(--cn-ease-out);
+}
+.u-more:hover { background: var(--cn-accent-soft); border-color: var(--cn-accent-line); }
+
 .u-panel-head {
   display: flex;
   align-items: center;
@@ -191,7 +204,7 @@ textarea:focus-visible,
   border: 1px solid var(--cn-accent-line);
   border-radius: var(--cn-r-1);
   background: var(--cn-accent-soft);
-  color: var(--cn-accent);
+  color: var(--cn-accent-text);
   font-family: var(--cn-font-mono);
   font-size: 11px;
   letter-spacing: 0.02em;
@@ -382,6 +395,11 @@ textarea:focus-visible,
   }
 }
 
+
+/* 深色主题的实心错误按钮（如「确认删除」）：底色是亮红，白字只有 2.3:1，改用深色字 */
+.v-theme--dark .v-btn.bg-error:not(.v-btn--variant-tonal):not(.v-btn--variant-text):not(.v-btn--variant-outlined):not(.v-btn--disabled) {
+  color: #2a0a10 !important;
+}
 
 /* 主按钮：全站唯一整块渐变（知识库「渐变垄断」），纵向微渐变 + 内高光，光晕收窄（仅 flat/elevated） */
 .v-btn.bg-primary:not(.v-btn--variant-tonal):not(.v-btn--variant-text):not(.v-btn--variant-outlined):not(.v-btn--disabled) {

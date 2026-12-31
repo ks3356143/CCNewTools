@@ -1,11 +1,24 @@
 import type { CaseRow, GlobalParams, ParseResponse, GenerateResponse, ProjectMeta, GeneratedFile, Issue } from './types.ts'
 
-async function post<T>(url: string, body: unknown): Promise<T> {
+/** 长任务上下文：signal 用于取消（点「取消」即中断请求），taskId 让服务端上报真实阶段进度 */
+export interface TaskCtx { signal?: AbortSignal; taskId?: string }
+
+const taskHeaders = (ctx?: TaskCtx): Record<string, string> =>
+  ctx?.taskId !== undefined && ctx.taskId !== '' ? { 'x-task-id': ctx.taskId } : {}
+
+async function post<T>(url: string, body: unknown, ctx?: TaskCtx): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body)
+    headers: { 'content-type': 'application/json', ...taskHeaders(ctx) },
+    body: JSON.stringify(body),
+    signal: ctx?.signal
   })
+  return (await res.json()) as T
+}
+
+/** multipart 上传（长任务可带 ctx） */
+async function postForm<T>(url: string, form: FormData, ctx?: TaskCtx): Promise<T> {
+  const res = await fetch(url, { method: 'POST', body: form, headers: taskHeaders(ctx), signal: ctx?.signal })
   return (await res.json()) as T
 }
 
@@ -20,11 +33,10 @@ async function del<T>(url: string): Promise<T> {
   return (await res.json()) as T
 }
 
-export async function parseOutline(file: File): Promise<ParseResponse> {
+export async function parseOutline(file: File, ctx?: TaskCtx): Promise<ParseResponse> {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch('/api/parse', { method: 'POST', body: form })
-  return (await res.json()) as ParseResponse
+  return postForm<ParseResponse>('/api/parse', form, ctx)
 }
 
 export async function saveEdits(
@@ -32,7 +44,9 @@ export async function saveEdits(
   cases: CaseRow[],
   progress?: { reviewed: number; suspects: number } | null
 ): Promise<void> {
-  await post('/api/edits', { outline: outline, cases: cases, progress: progress })
+  // 服务端拒绝（项目标识无效等）也必须当失败：否则界面会一直显示「已保存」
+  const r = await post<{ ok: boolean; error?: string }>('/api/edits', { outline: outline, cases: cases, progress: progress })
+  if (!r.ok) throw new Error(r.error ?? '保存失败')
 }
 
 /** 项目列表（按 updatedAt 降序）。接口返回失败必须抛错：调用方有把「空列表」当成「项目已删除」而清空内存态的，
@@ -45,8 +59,8 @@ export async function listProjects(): Promise<ProjectMeta[]> {
 }
 
 /** 打开项目：服务端读源副本重新解析并恢复编辑，返回结构与 /api/parse 一致 */
-export async function openProject(id: string): Promise<ParseResponse> {
-  return post<ParseResponse>('/api/projects/open', { id: id })
+export async function openProject(id: string, ctx?: TaskCtx): Promise<ParseResponse> {
+  return post<ParseResponse>('/api/projects/open', { id: id }, ctx)
 }
 
 /** 删除项目目录，返回是否成功 */
@@ -61,11 +75,12 @@ export async function loadSettings(): Promise<{ params: GlobalParams | null; the
 }
 
 export async function saveSettings(params: GlobalParams, theme: string): Promise<void> {
-  await post('/api/settings', { params: params, theme: theme })
+  const r = await post<{ ok: boolean; error?: string }>('/api/settings', { params: params, theme: theme })
+  if (!r.ok) throw new Error(r.error ?? '保存失败')
 }
 
-export async function generate(outline: { name: string; hash: string }, cases: CaseRow[], params: GlobalParams): Promise<GenerateResponse> {
-  return post<GenerateResponse>('/api/generate', { outline: outline, cases: cases, params: params })
+export async function generate(outline: { name: string; hash: string }, cases: CaseRow[], params: GlobalParams, ctx?: TaskCtx): Promise<GenerateResponse> {
+  return post<GenerateResponse>('/api/generate', { outline: outline, cases: cases, params: params }, ctx)
 }
 
 /** 追踪文档生成响应（12-追踪文档工具）：单文档，附 base64 下载 */
@@ -108,15 +123,15 @@ export interface TraceParseResponse {
 export async function traceParse(
   mode: string,
   file: File,
-  outline?: { hash?: string; file?: File }
+  outline?: { hash?: string; file?: File },
+  ctx?: TaskCtx
 ): Promise<TraceParseResponse> {
   const form = new FormData()
   form.append('mode', mode)
   form.append('file', file)
   if (outline?.hash) form.append('outlineHash', outline.hash)
   if (outline?.file) form.append('outlineFile', outline.file)
-  const res = await fetch('/api/trace/parse', { method: 'POST', body: form })
-  return (await res.json()) as TraceParseResponse
+  return postForm<TraceParseResponse>('/api/trace/parse', form, ctx)
 }
 
 export async function traceGenerate(
@@ -125,18 +140,19 @@ export async function traceGenerate(
   primary: { name: string; hash?: string },
   configName: string,
   cols?: string[],
-  docName?: string
+  docName?: string,
+  ctx?: TaskCtx
 ): Promise<TraceGenerateResponse> {
   return post<TraceGenerateResponse>('/api/trace/generate', {
     traceType: traceType, rows: rows, primary: primary, configName: configName,
     ...(cols !== undefined && cols !== null ? { cols } : {}),
     ...(docName !== undefined && docName !== '' && docName !== '系统规格说明' ? { docName } : {})
-  })
+  }, ctx)
 }
 
 /** 追踪工具打开最近项目（按项目 sourceType 重建追踪表；outline 项目用当前 tab 的 mode） */
-export async function traceOpen(id: string, mode?: string): Promise<TraceParseResponse> {
-  return post<TraceParseResponse>('/api/trace/open', { id: id, mode: mode })
+export async function traceOpen(id: string, mode?: string, ctx?: TaskCtx): Promise<TraceParseResponse> {
+  return post<TraceParseResponse>('/api/trace/open', { id: id, mode: mode }, ctx)
 }
 
 
@@ -177,15 +193,15 @@ export interface RegressParseResponse {
 /** 回归解析：测试记录（上传文件或项目库 hash）+ 配对大纲（项目库 hash 或新上传文件） */
 export async function regressParse(
   record: { file?: File; hash?: string },
-  outline?: { hash?: string; file?: File }
+  outline?: { hash?: string; file?: File },
+  ctx?: TaskCtx
 ): Promise<RegressParseResponse> {
   const form = new FormData()
   if (record.file) form.append('file', record.file)
   if (record.hash) form.append('recordHash', record.hash)
   if (outline?.hash) form.append('outlineHash', outline.hash)
   if (outline?.file) form.append('outlineFile', outline.file)
-  const res = await fetch('/api/regress/parse', { method: 'POST', body: form })
-  return (await res.json()) as RegressParseResponse
+  return postForm<RegressParseResponse>('/api/regress/parse', form, ctx)
 }
 
 /** 回归生成：勾选的大纲 caseId + 全局参数 → 回归测试说明与回归记录 docx */
@@ -193,9 +209,10 @@ export async function regressGenerate(
   outline: { name: string; hash: string },
   record: { name: string; hash: string },
   selected: string[],
-  params: import('./types.ts').GlobalParams
+  params: import('./types.ts').GlobalParams,
+  ctx?: TaskCtx
 ): Promise<RegressGenerateResponse> {
-  return post<RegressGenerateResponse>('/api/regress/generate', { outline, record, selected, params })
+  return post<RegressGenerateResponse>('/api/regress/generate', { outline, record, selected, params }, ctx)
 }
 
 /** 预览页一行（V2 人工编辑）：最终文字 + 规则版原文 + 是否人工改过 */
@@ -257,7 +274,8 @@ export interface ReportGenerateResponse {
 /** 工具四生成：大纲 + 首轮记录 +（可选）回归记录 → 软件测评报告（表38 需求符合性对照）。
  *  descMode：需求描述超长处理（smart=智能精简省略流程段（默认）/ clip=400字截断 / full=全文照排） */
 export async function reportGenerate(
-  input: { outline: { hash?: string; file?: File }; record: { hash?: string; file?: File }; regFile?: File | null; descMode?: string; proofMode?: 'lines' | 'merged' }
+  input: { outline: { hash?: string; file?: File }; record: { hash?: string; file?: File }; regFile?: File | null; descMode?: string; proofMode?: 'lines' | 'merged' },
+  ctx?: TaskCtx
 ): Promise<ReportGenerateResponse> {
   const form = new FormData()
   if (input.outline.hash) form.append('outlineHash', input.outline.hash)
@@ -267,8 +285,7 @@ export async function reportGenerate(
   if (input.regFile) form.append('regFile', input.regFile)
   form.append('descMode', input.descMode ?? 'smart')
   if (input.proofMode !== undefined) form.append('proofMode', input.proofMode)
-  const res = await fetch('/api/report/generate', { method: 'POST', body: form })
-  return (await res.json()) as ReportGenerateResponse
+  return postForm<ReportGenerateResponse>('/api/report/generate', form, ctx)
 }
 
 /** 工具四选文件预检：选完立刻识别文档类型（大纲 / 记录 / 说明），返回选错时的提示文案（null = 可以用）。
@@ -387,6 +404,11 @@ export function reportLlmStatus(jobId: string): Promise<ReportLlmStatus> {
   return getJson<ReportLlmStatus>('/api/report/llm/status?id=' + encodeURIComponent(jobId))
 }
 
+/** 不带任务号：当前有没有大模型任务在跑（第二页重新挂载或刷新后据此接着轮询） */
+export function reportLlmCurrent(): Promise<{ ok: boolean; active: boolean; jobId: string; total: number; done: number }> {
+  return getJson('/api/report/llm/status')
+}
+
 /** 停止生成（已完成的行保留） */
 export function reportLlmCancel(jobId: string): Promise<{ ok: boolean }> {
   return post('/api/report/llm/cancel', { jobId })
@@ -410,13 +432,13 @@ export interface ToolsConvertResponse {
 export async function toolsConvert(
   mode: 'spec2rec' | 'rec2spec',
   file: File,
-  params: GlobalParams
+  params: GlobalParams,
+  ctx?: TaskCtx
 ): Promise<ToolsConvertResponse> {
   const form = new FormData()
   form.append('file', file)
   form.append('params', JSON.stringify(params))
-  const res = await fetch('/api/tools/' + mode, { method: 'POST', body: form })
-  return (await res.json()) as ToolsConvertResponse
+  return postForm<ToolsConvertResponse>('/api/tools/' + mode, form, ctx)
 }
 
 /** 单元格填充 / 清空 响应：一律带 base64（doc）供浏览器下载 */
@@ -437,13 +459,13 @@ export interface ToolsCellsResponse {
 export async function toolsCells(
   op: 'fill' | 'clear' | 'extract',
   file: File,
-  fields: Record<string, string>
+  fields: Record<string, string>,
+  ctx?: TaskCtx
 ): Promise<ToolsCellsResponse> {
   const form = new FormData()
   form.append('file', file)
   for (const [k, v] of Object.entries(fields)) form.append(k, v)
-  const res = await fetch('/api/tools/cells/' + op, { method: 'POST', body: form })
-  return (await res.json()) as ToolsCellsResponse
+  return postForm<ToolsCellsResponse>('/api/tools/cells/' + op, form, ctx)
 }
 
 /* ---------------- 记录交付体检（15-小工具集合 tab5） ---------------- */
@@ -475,11 +497,10 @@ export interface ToolsCheckupResponse {
 }
 
 /** 记录交付体检：上传测试记录 → 问题清单（只读，不落盘） */
-export async function toolsCheckup(file: File): Promise<ToolsCheckupResponse> {
+export async function toolsCheckup(file: File, ctx?: TaskCtx): Promise<ToolsCheckupResponse> {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch('/api/tools/checkup', { method: 'POST', body: form })
-  return (await res.json()) as ToolsCheckupResponse
+  return postForm<ToolsCheckupResponse>('/api/tools/checkup', form, ctx)
 }
 
 /* ---------------- 外发清理（15-小工具集合 tab6） ---------------- */
@@ -502,12 +523,11 @@ export interface ToolsCleanupResponse {
 }
 
 /** 外发清理：三项可多选；一律带 base64 供浏览器下载 */
-export async function toolsCleanup(file: File, options: ToolsCleanupOptions): Promise<ToolsCleanupResponse> {
+export async function toolsCleanup(file: File, options: ToolsCleanupOptions, ctx?: TaskCtx): Promise<ToolsCleanupResponse> {
   const form = new FormData()
   form.append('file', file)
   form.append('options', JSON.stringify(options))
-  const res = await fetch('/api/tools/cleanup', { method: 'POST', body: form })
-  return (await res.json()) as ToolsCleanupResponse
+  return postForm<ToolsCleanupResponse>('/api/tools/cleanup', form, ctx)
 }
 
 /* ---------------- 测试项与用例统计（15-小工具集合 tab7） ---------------- */
@@ -548,10 +568,27 @@ export interface ToolsStatsResponse {
 }
 
 /** 测试项与用例统计：上传文档 → 三档数（全部 / 剔除静态 / 各类型）× 两种用例口径（只读，不落盘） */
-export async function toolsStats(file: File, round: StatsRound): Promise<ToolsStatsResponse> {
+export async function toolsStats(file: File, round: StatsRound, ctx?: TaskCtx): Promise<ToolsStatsResponse> {
   const form = new FormData()
   form.append('file', file)
   form.append('round', round)
-  const res = await fetch('/api/tools/stats', { method: 'POST', body: form })
-  return (await res.json()) as ToolsStatsResponse
+  return postForm<ToolsStatsResponse>('/api/tools/stats', form, ctx)
+}
+
+/* ---------------- 长任务通道与打开文件夹 ---------------- */
+
+/** 任务进度（服务端在阶段边界发布；任务不存在返回 ok:false） */
+export interface TaskStatus { ok: boolean; step: number; steps: number; text: string; done: number; total: number; cancelled: boolean; finished: boolean }
+export function taskStatus(id: string): Promise<TaskStatus> {
+  return getJson<TaskStatus>('/api/task?id=' + encodeURIComponent(id))
+}
+
+/** 取消任务：服务端在下一个阶段边界停下，不落盘、不建项目 */
+export function taskCancel(id: string): Promise<{ ok: boolean }> {
+  return post('/api/task/cancel', { id })
+}
+
+/** 在文件管理器里打开数据目录内的文件或文件夹（服务端只接受数据目录内的路径） */
+export function openFolder(path: string): Promise<{ ok: boolean; error?: string; path?: string }> {
+  return post('/api/open-folder', { path })
 }

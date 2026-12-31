@@ -1,10 +1,11 @@
-import { runWithProgress } from './progress.ts'
+import { runWithProgress, isCancelled } from './progress.ts'
 import { reactive, watch } from 'vue'
 import { toast } from '@yusufceng1z/ding-vue'
-import type { CaseRow, GlobalParams, GeneratedFile, Issue, ParseResponse, ProjectMeta, RegressDraft, TraceTable, TraceType } from './types.ts'
+import type { CaseRow, GenerateResponse, GlobalParams, GeneratedFile, Issue, ParseResponse, ProjectMeta, RegressDraft, TraceTable, TraceType } from './types.ts'
 import type { TraceParseResponse, ReportGenerateResponse } from './api.ts'
 import { parseOutline, saveEdits, saveSettings, generate, listProjects, openProject, traceParse, traceGenerate, traceOpen, regressParse, regressGenerate } from './api.ts'
 import { activeSuspects } from './suspect.ts'
+import { applyTraceEdits, countTraceEdits, loadTraceEdits, recordTraceEdit, revertTraceEdits, saveTraceEdits, traceEditsKey, type TraceEdits } from './traceEdits.ts'
 import { DEFAULT_PARAMS } from '../../src/core/domain.ts'
 
 /** 小工具集合的 tab 键（首页小卡直达对应工具用） */
@@ -73,7 +74,14 @@ export const store = reactive({
   /** 生成结果（统计、告警、表38 预览行）：第一页与第二页共用；只在内存，刷新后回第一页 */
   reportResult: null as ReportGenerateResponse | null,
   /** 第二页改过之后还没重新导出：第 1 页文件卡里的报告是改动前的版本 */
-  reportFilesStale: false
+  reportFilesStale: false,
+  /** 编辑存档 / 设置的保存状态（核对屏底栏与参数卡显示）：saving → saved；失败停在 failed，等用户点重试 */
+  saveState: 'idle' as 'idle' | 'saving' | 'saved' | 'failed',
+  /** 最近一次保存成功的时间（毫秒时间戳） */
+  savedAt: 0,
+  /** 追踪表手工修改（执行结果等可编辑列）的处数；traceRestored = 本次解析时从本地留存恢复的处数 */
+  traceEditCount: 0,
+  traceRestored: 0
 })
 
 // 验收深链（2026-10-22 UI 重验用）：?view=convert&screen=2 等让任意屏在首帧直接挂载——
@@ -123,6 +131,16 @@ if (typeof window !== 'undefined') {
  */
 export function showToast(text: string): void {
   toast.info(text, { duration: 2600 })
+}
+
+/** 失败提示：停留 8 秒（错误文案往往较长，2.6 秒读不完）；成功类仍用 showToast */
+export function showError(text: string): void {
+  toast.error(text, { duration: 8000 })
+}
+
+/** 带一个操作按钮的提示（如「撤销」）；duration 到期自动消失 */
+export function showToastAction(text: string, label: string, onClick: () => void, duration = 6000): void {
+  toast.info(text, { duration: duration, action: { label: label, onClick: onClick } })
 }
 
 /** 请求没送达/中途断开时的统一文案（TypeError = fetch 层失败；其余取异常消息） */
@@ -219,11 +237,12 @@ export function requiredParamsMissing(): boolean {
 export async function doParse(file: File): Promise<string | null> {
   store.parsing = true
   try {
-    const res = await parseOutline(file)
+    const res = await runWithProgress(ctx => parseOutline(file, ctx), { text: '正在解析大纲…', inline: true })
     if (!res.ok) return res.error ?? '解析失败'
     applyParseResult(res)
     return null
   } catch (e) {
+    if (isCancelled(e)) throw e // 取消由调用方复位界面，不当错误显示
     return netErr(e)
   } finally {
     store.parsing = false
@@ -310,7 +329,7 @@ export function openTool(tool: 'convert' | 'trace' | 'regress' | 'report' | 'too
   if (tool === 'tools' && toolsTab !== undefined) store.toolsTab = toolsTab
 }
 
-/** 工具内返回首页；两个工具各自的屏号与解析状态都保留 */
+/** 工具内返回首页；各工具各自的屏号与解析状态都保留 */
 export function goHome(): void {
   store.view = 'home'
 }
@@ -340,6 +359,9 @@ export function setTraceType(t: TraceType): void {
 }
 
 function resetTraceParse(): void {
+  traceEdits = {}
+  store.traceEditCount = 0
+  store.traceRestored = 0
   store.traceParsing = false
   store.traceParsed = false
   store.traceLastError = null
@@ -361,9 +383,49 @@ function applyTraceResult(res: TraceParseResponse): void {
   store.traceIssues = res.issues
   store.traceSpec = res.spec
   store.traceCols = loadTraceCols(res.spec)
+  // 同一份文档上次手工改过的可编辑格（执行结果等）自动恢复（刷新、切页签后不丢）
+  traceEditsKeyNow = traceEditsKey(res.traceType, res.primary.hash, res.outline?.hash ?? null)
+  traceEdits = loadTraceEdits(window.localStorage, traceEditsKeyNow)
+  store.traceEditCount = countTraceEdits(traceEdits)
+  store.traceRestored = applyTraceEdits(res.spec, traceEdits)
+  if (store.traceRestored > 0) showToast('已恢复上次手工修改 ' + store.traceRestored + ' 处')
   store.traceParsed = true
   store.traceResult = null
   void loadProjects()
+}
+
+/** 追踪表手工修改的本地留存（按表类型 + 文档哈希分键；见 traceEdits.ts） */
+let traceEdits: TraceEdits = {}
+let traceEditsKeyNow = ''
+
+/** 预览里改了一格可编辑列：写回全量表并留存到本地（刷新 / 切页签后重新解析时恢复） */
+export function setTraceCell(rowIdx: number, varName: string, value: string): void {
+  const spec = store.traceSpec
+  if (spec === null) return
+  const col = spec.vars?.indexOf(varName) ?? -1
+  const row = spec.rows[rowIdx]
+  if (col < 0 || row === undefined || col >= row.cells.length) return
+  const original = traceEdits[String(rowIdx)]?.[varName]?.o ?? row.cells[col]
+  row.cells[col] = value
+  recordTraceEdit(traceEdits, rowIdx, varName, value, original)
+  store.traceEditCount = countTraceEdits(traceEdits)
+  saveTraceEdits(window.localStorage, traceEditsKeyNow, traceEdits)
+}
+
+/** 预览里这一格是否手工改过（读 traceEditCount 让模板跟着刷新） */
+export function isTraceCellEdited(rowIdx: number, varName: string): boolean {
+  return store.traceEditCount >= 0 && traceEdits[String(rowIdx)]?.[varName] !== undefined
+}
+
+/** 清除这份表的全部手工修改（还原成解析原值）；返回还原处数 */
+export function clearTraceEdits(): number {
+  const spec = store.traceSpec
+  if (spec === null) return 0
+  const n = revertTraceEdits(spec, traceEdits)
+  traceEdits = {}
+  store.traceEditCount = 0
+  saveTraceEdits(window.localStorage, traceEditsKeyNow, traceEdits)
+  return n
 }
 
 /** 列配置存取（按 traceType 分键；配置里的变量名不在当前表全量 vars 里 → 视为过期，回全量） */
@@ -395,18 +457,22 @@ export async function doTraceParse(file: File, outline?: { hash?: string; file?:
   store.traceParsing = true
   store.traceLastError = null
   try {
-    const res = await runWithProgress(() => traceParse(store.traceType, file, outline), { text: '正在解析文档…' })
+    const res = await runWithProgress(ctx => traceParse(store.traceType, file, outline, ctx), { text: '正在解析文档…' })
     if (!res.ok) {
       resetTraceParse() // 失败 = 没有解析结果：上一次成功的表不能留在内存里冒充本次结果
       store.traceLastError = res.error ?? '解析失败'
-      showToast(store.traceLastError)
+      showError(store.traceLastError)
       return
     }
     applyTraceResult(res)
   } catch (e) {
     resetTraceParse()
+    if (isCancelled(e)) {
+      showToast('已取消，本次解析没有保存')
+      return
+    }
     store.traceLastError = netErr(e)
-    showToast(store.traceLastError)
+    showError(store.traceLastError)
   } finally {
     store.traceParsing = false
   }
@@ -417,11 +483,11 @@ export async function openTraceProject(id: string): Promise<boolean> {
   store.traceParsing = true
   store.traceLastError = null
   try {
-    const res = await runWithProgress(() => traceOpen(id, store.traceType), { text: '正在打开项目…' })
+    const res = await runWithProgress(ctx => traceOpen(id, store.traceType, ctx), { text: '正在打开项目…' })
     if (!res.ok) {
       resetTraceParse()
       store.traceLastError = res.error ?? '打开失败'
-      showToast(store.traceLastError)
+      showError(store.traceLastError)
       return false
     }
     applyTraceResult(res)
@@ -430,8 +496,12 @@ export async function openTraceProject(id: string): Promise<boolean> {
     return true
   } catch (e) {
     resetTraceParse()
+    if (isCancelled(e)) {
+      showToast('已取消')
+      return false
+    }
     store.traceLastError = netErr(e)
-    showToast(store.traceLastError)
+    showError(store.traceLastError)
     return false
   } finally {
     store.traceParsing = false
@@ -454,18 +524,22 @@ export async function doTraceGenerate(): Promise<boolean> {
     }
     const spec = store.traceSpec
     const r = await runWithProgress(
-      () => traceGenerate(store.traceType, spec.rows, store.tracePrimary, '', store.traceCols ?? undefined, docName),
-      { total: spec.rows.length, label: (d, t) => `正在生成追踪表 ${Math.min(d + 1, t)}/${t} 行` }
+      ctx => traceGenerate(store.traceType, spec.rows, store.tracePrimary, '', store.traceCols ?? undefined, docName, ctx),
+      { text: '正在生成追踪表…' }
     )
     if (!r.ok) {
-      showToast(r.error ?? '生成失败')
+      showError(r.error ?? '生成失败')
       return false
     }
     if (r.saveNote) showToast(r.saveNote)
     store.traceResult = { name: r.name, sizeKB: r.sizeKB, doc: r.doc, path: r.files?.[0]?.path }
     return true
   } catch (e) {
-    showToast(netErr(e))
+    if (isCancelled(e)) {
+      showToast('已取消，本次没有生成文件')
+      return false
+    }
+    showError(netErr(e))
     return false
   } finally {
     store.traceGenerating = false
@@ -478,7 +552,7 @@ export async function doTraceGenerate(): Promise<boolean> {
 export async function doRegressParse(record: { file?: File; hash?: string }, outline?: { hash?: string; file?: File }): Promise<string | null> {
   store.regressParsing = true
   try {
-    const res = await runWithProgress(() => regressParse(record, outline), { text: '正在解析测试记录…' })
+    const res = await runWithProgress(ctx => regressParse(record, outline, ctx), { text: '正在解析测试记录…' })
     if (!res.ok) {
       clearRegressDraft() // 失败 = 没有草稿：上一次成功的草稿不能冒充本次结果
       return res.error ?? '解析失败'
@@ -490,6 +564,7 @@ export async function doRegressParse(record: { file?: File; hash?: string }, out
     void loadProjects()
     return null
   } catch (e) {
+    if (isCancelled(e)) throw e // 取消由调用方复位界面，不当错误显示
     clearRegressDraft()
     return netErr(e)
   } finally {
@@ -515,31 +590,35 @@ export async function doRegressGenerate(selected: string[]): Promise<boolean> {
   store.regressGenerating = true
   try {
     const r = await runWithProgress(
-      () => regressGenerate(store.regressOutline, store.regressPrimary, selected, store.params),
-      { total: selected.length, label: (d, t) => `正在生成回归用例 ${Math.min(d + 1, t)}/${t}` }
+      ctx => regressGenerate(store.regressOutline, store.regressPrimary, selected, store.params, ctx),
+      { text: '正在生成回归测试说明…' }
     )
     if (!r.ok) {
-      showToast(r.error ?? '生成失败')
+      showError(r.error ?? '生成失败')
       return false
     }
     if (r.saveNote) showToast(r.saveNote)
     store.regressResult = r.files.map(f => ({ name: f.name, sizeKB: f.sizeKB, path: f.path, doc: f.doc }))
     return true
   } catch (e) {
-    showToast(netErr(e))
+    if (isCancelled(e)) {
+      showToast('已取消，本次没有生成文件')
+      return false
+    }
+    showError(netErr(e))
     return false
   } finally {
     store.regressGenerating = false
   }
 }
 
-/** 打开已有项目：服务端读源副本重新解析并恢复编辑；失败 toast 统一在此处理，调用方勿重复弹 */
+/** 打开已有项目：服务端读源副本重新解析并恢复编辑；失败提示统一在此处理，调用方勿重复弹 */
 export async function openProjectById(id: string, opts: { silent?: boolean } = {}): Promise<boolean> {
   store.parsing = true
   try {
-    const res = await openProject(id)
+    const res = await runWithProgress(ctx => openProject(id, ctx), { text: '正在打开项目…', inline: true })
     if (!res.ok) {
-      showToast(res.error ?? '打开失败')
+      showError(res.error ?? '打开失败')
       return false
     }
     applyParseResult(res)
@@ -547,7 +626,8 @@ export async function openProjectById(id: string, opts: { silent?: boolean } = {
     if (!opts.silent) showToast('已打开项目')
     return true
   } catch (e) {
-    showToast(netErr(e))
+    if (isCancelled(e)) throw e
+    showError(netErr(e))
     return false
   } finally {
     store.parsing = false
@@ -570,13 +650,46 @@ function editProgress() {
   }
 }
 
+// 保存状态（2026-12-31 易用性优化）：原来失败被静默吞掉，界面一直写着「修改自动保存」；
+// 现在保存中 / 已保存 / 保存失败都落到 store.saveState，失败停在 failed 等用户点「重试」。
+let editsSaving = false
+let settingsSaving = false
+let editsFailed = false
+let settingsFailed = false
+function refreshSaveState(): void {
+  if (editsSaving || settingsSaving) store.saveState = 'saving'
+  else if (editsFailed || settingsFailed) store.saveState = 'failed'
+  else {
+    store.saveState = 'saved'
+    store.savedAt = Date.now()
+  }
+}
+function runEditsSave(): void {
+  // 防抖窗口里项目被删 / 换了：这次没有可存的
+  if (!store.parsed || store.outline.hash === '') return
+  editsSaving = true
+  editsFailed = false
+  refreshSaveState()
+  saveEdits(store.outline, store.cases, editProgress())
+    .then(() => { editsSaving = false; refreshSaveState() })
+    .catch(() => { editsSaving = false; editsFailed = true; refreshSaveState() })
+}
+function runSettingsSave(): void {
+  settingsSaving = true
+  settingsFailed = false
+  refreshSaveState()
+  saveSettings(store.params, store.theme)
+    .then(() => { settingsSaving = false; refreshSaveState() })
+    .catch(() => { settingsSaving = false; settingsFailed = true; refreshSaveState() })
+}
+
 export function scheduleSave(): void {
   if (!store.parsed) return
   editsDirty = true
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
     editsDirty = false
-    saveEdits(store.outline, store.cases, editProgress()).catch(() => {})
+    runEditsSave()
   }, 800)
 }
 
@@ -585,8 +698,22 @@ export function scheduleSettingsSave(): void {
   clearTimeout(settingsTimer)
   settingsTimer = setTimeout(() => {
     settingsDirty = false
-    saveSettings(store.params, store.theme).catch(() => {})
+    runSettingsSave()
   }, 800)
+}
+
+/** 立即保存（保存失败后的「重试」、Ctrl+S）：把还在防抖窗口里的改动马上存掉；上次失败的那一项也重存一次 */
+export function flushSave(): void {
+  clearTimeout(saveTimer)
+  if (editsDirty || editsFailed) {
+    editsDirty = false
+    runEditsSave()
+  }
+  clearTimeout(settingsTimer)
+  if (settingsDirty || settingsFailed) {
+    settingsDirty = false
+    runSettingsSave()
+  }
 }
 
 // 防抖窗口内关标签页/关浏览器：最后一次编辑会随计时器一起丢（审计轮 2026-10-07 确认）。
@@ -616,60 +743,26 @@ function syncPost(path: string, body: unknown): void {
   }
 }
 
-export interface GenLogLine { text: string; done: boolean; warn?: boolean }
-
-export async function doGenerate(onLog: (lines: GenLogLine[], pct: number) => void): Promise<boolean> {
+/** 工具一生成：说明 + 记录两份。进度与取消走长任务通道（页面内的生成卡片显示真实阶段） */
+export async function doGenerate(): Promise<boolean> {
   if (requiredParamsMissing()) {
     showToast(REQUIRED_PARAMS_HINT)
     store.screen = 2
     return false
   }
-  // 按真实测试项生成日志序列（逐表展示）
-  const tableNames: string[] = []
-  let lastName = ''
-  for (const c of store.cases) {
-    if (c.excluded) continue
-    const key = c.typeName + '/' + (c.groupName ?? '') + '/' + c.itemName
-    if (key !== lastName) {
-      tableNames.push(c.itemName + '（' + c.chapter + '）')
-      lastName = key
-    }
-  }
-
-  let genRes: Awaited<ReturnType<typeof generate>> | null = null
-  let genError = ''
-  const request = generate(store.outline, store.cases, store.params)
-    .then(r => {
-      if (!r.ok) genError = r.error ?? '生成失败'
-      return r
-    })
-    .catch(e => {
-      genError = e instanceof Error ? e.message : String(e)
-      return null
-    })
-
-  const total = tableNames.length
-  // 动画封顶（2026-10-09 验证轮）：日志是前端本地节流展示（服务端渲染并发进行），表数上万时
-  // 60ms 下限要放 15 分钟——最多展示 200 条跳跃推进（总时长 ~12s），真实完成以响应为准
-  const step = Math.max(1, Math.ceil(total / 200))
-  for (let i = 0; i < total; i += step) {
-    onLog(
-      [{ text: '处理测试项表格 ' + (i + 1) + '/' + total + '：' + tableNames[i], done: false }],
-      Math.round((i / total) * 92)
-    )
-    await new Promise(r => setTimeout(r, Math.max(60, Math.min(500, 2600 / total))))
-    onLog([], Math.round(((i + step) / total) * 92))
-  }
-
-  const result = await request
-  if (genError || result === null) {
-    showToast(genError || '生成失败')
+  let res: GenerateResponse
+  try {
+    res = await runWithProgress(ctx => generate(store.outline, store.cases, store.params, ctx), { text: '正在准备生成…', inline: true })
+  } catch (e) {
+    if (isCancelled(e)) throw e // 取消由生成屏复位界面
+    showError(netErr(e))
     return false
   }
-  genRes = result
-  onLog([{ text: '两份文档渲染完成', done: false }], 100)
-  // 疑问提醒（2026-10-01 用户反馈）：可疑未确认/用例未核对时日志必须明示，不能只报成功。
-  // 只在此算一次，完成页横幅直接读 store.genWarnings（同一来源，文案不漂移）
+  if (!res.ok) {
+    showError(res.error ?? '生成失败')
+    return false
+  }
+  // 疑问提醒（2026-10-01 用户反馈）：可疑未确认 / 用例未核对时必须明示，不能只报成功
   store.genWarnings = []
   const active = store.cases.filter(c => !c.excluded)
   const warnSus = active.reduce((n, c) => n + activeSuspects(c), 0)
@@ -680,18 +773,15 @@ export async function doGenerate(onLog: (lines: GenLogLine[], pct: number) => vo
   if (warnUnreviewed > 0) {
     store.genWarnings.push(`有 ${warnUnreviewed} 个用例未核对`)
   }
-  for (const w of store.genWarnings) {
-    onLog([{ text: w, done: false, warn: true }], 100)
-  }
-  if (genRes.saveNote) showToast(genRes.saveNote)
+  if (res.saveNote) showToast(res.saveNote)
   store.genResult = {
-    spec: genRes.spec,
-    rec: genRes.rec,
-    specName: genRes.specName,
-    recName: genRes.recName,
-    files: genRes.files,
-    recSkipped: genRes.recSkipped,
-    recNote: genRes.recNote
+    spec: res.spec,
+    rec: res.rec,
+    specName: res.specName,
+    recName: res.recName,
+    files: res.files,
+    recSkipped: res.recSkipped,
+    recNote: res.recNote
   }
   return true
 }

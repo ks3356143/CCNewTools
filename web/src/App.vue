@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref, computed, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, computed, watch } from 'vue'
 import { useTheme } from 'vuetify'
-import { store, scheduleSettingsSave, showToast, goHome, restoreSession, saveSession } from './store.ts'
-import { loadSettings } from './api.ts'
+import { store, scheduleSettingsSave, showToast, showError, goHome, restoreSession, saveSession } from './store.ts'
+import { loadSettings, openFolder } from './api.ts'
 import Screen0 from './screens/Screen0.vue'
 import Screen1 from './screens/Screen1.vue'
 import Screen2 from './screens/Screen2.vue'
@@ -21,6 +21,10 @@ import { Toaster, toast as ding } from '@yusufceng1z/ding-vue'
 // vite define 注入（来源根 package.json）；必须先绑到局部常量——模板里直接写裸标识符
 // 会被 Vue 编译成 _ctx.__APP_VERSION__ 属性访问，define 的标识符替换匹配不上
 const appVersion = __APP_VERSION__
+/** 各视图的标题（顶栏与浏览器标签页共用） */
+const TOOL_TITLE: Record<string, string> = {
+  home: '测试文档工具集', convert: '大纲转换', trace: '追踪文档生成', regress: '回归测试说明', report: '报告统计与需求符合性', tools: '小工具集合'
+}
 
 const theme = useTheme()
 // 顶栏 stepper 随工具切换（11-工具集首页：顶栏三态）
@@ -60,6 +64,56 @@ watch(
   () => [store.view, store.screen, store.outline.hash, store.traceType, store.currentIdx] as const,
   () => saveSession()
 )
+
+// 浏览器标签页标题随工具变化（多开标签时好认）
+watch(() => store.view, v => { document.title = v === 'home' ? TOOL_TITLE.home : (TOOL_TITLE[v] ?? '') + ' · ' + TOOL_TITLE.home }, { immediate: true })
+
+// —— 浏览器后退键：在应用内回退（工具内屏号 / 首页），不再把用户带出应用 ——
+// 每次视图或屏号变化压一条历史记录；后退时按记录恢复，守卫与点步进器相同（stepClick）。
+interface NavState { view: string; screen: number; traceScreen: number; regressScreen: number; reportScreen: number }
+function navSnapshot(): NavState {
+  return { view: store.view, screen: store.screen, traceScreen: store.traceScreen, regressScreen: store.regressScreen, reportScreen: store.reportScreen }
+}
+function sameNav(a: NavState | null, b: NavState): boolean {
+  return a !== null && a.view === b.view && a.screen === b.screen && a.traceScreen === b.traceScreen &&
+    a.regressScreen === b.regressScreen && a.reportScreen === b.reportScreen
+}
+watch(
+  () => [store.view, store.screen, store.traceScreen, store.regressScreen, store.reportScreen] as const,
+  () => {
+    const now = navSnapshot()
+    // 后退 / 前进时状态已经由历史记录带到位（监听器是异步触发的，不能靠标志位区分），不再压新记录
+    if (sameNav(history.state as NavState | null, now)) return
+    history.pushState(now, '')
+  }
+)
+function onPop(e: PopStateEvent): void {
+  const s = e.state as NavState | null
+  if (s === null || typeof s.view !== 'string') return
+  if (s.view === 'home') {
+    goHome()
+    return
+  }
+  if (s.view !== store.view) store.view = s.view as typeof store.view
+  if (s.view === 'tools') return
+  const n = s.view === 'trace' ? s.traceScreen : s.view === 'regress' ? s.regressScreen : s.view === 'report' ? s.reportScreen : s.screen
+  if (n === 1 || n === 2 || n === 3) stepClick(n)
+}
+onMounted(() => {
+  history.replaceState(navSnapshot(), '')
+  window.addEventListener('popstate', onPop)
+})
+onBeforeUnmount(() => window.removeEventListener('popstate', onPop))
+
+/** 在文件管理器里打开数据文件夹（服务端只接受数据目录内的路径；空路径 = 数据目录本身） */
+async function openDataFolder(): Promise<void> {
+  try {
+    const r = await openFolder('')
+    if (!r.ok) showError(r.error ?? '无法打开数据文件夹')
+  } catch {
+    showError('无法打开数据文件夹：服务未响应')
+  }
+}
 
 function toggleTheme(): void {
   store.theme = store.theme === 'dark' ? 'light' : 'dark'
@@ -140,7 +194,7 @@ function stepClick(n: number): void {
       </button>
       <div class="brand">
         <div class="brand-mark"><v-icon size="17">mdi-file-word-box</v-icon></div>
-        <span class="app-title">{{ store.view === 'home' ? '测试文档工具集' : store.view === 'convert' ? '大纲转换' : store.view === 'trace' ? '追踪文档生成' : store.view === 'regress' ? '回归测试说明' : store.view === 'tools' ? '小工具集合' : '报告统计与需求符合性' }}</span>
+        <span class="app-title">{{ TOOL_TITLE[store.view] }}</span>
         <span class="ver">v{{ appVersion }}</span>
         <span class="local-chip" title="解析、核对与生成都在本机完成"><i />本地引擎 · 离线可用</span>
       </div>
@@ -213,12 +267,22 @@ function stepClick(n: number): void {
           <p>双击 exe 启动后会<b>自动打开默认浏览器</b>进入界面；个别机器没设默认浏览器时不弹出，把黑色控制台窗口里显示的地址（默认
             <code>http://127.0.0.1:8300</code>，被占用时自动换下一个端口，以控制台显示为准）抄进浏览器即可。</p>
 
-          <div class="sec">两个工具</div>
-          <p><b>大纲转换</b>：导入测试大纲，自动生成测试说明与测试记录两份 Word 文档。<b>追踪文档生成</b>：导入测试大纲，生成追踪关系文档，复制其中表格贴入自己的文档。</p>
+          <div class="sec">工具有哪些</div>
+          <ul>
+            <li><b>大纲转换</b>：导入测试大纲 → 核对与编辑 → 生成测试说明与测试记录两份 Word。</li>
+            <li><b>追踪文档生成</b>：大纲 / 记录 / 回归说明 → 四类追踪表，复制表格贴入自己的文档。</li>
+            <li><b>回归测试说明</b>：大纲 + 测试记录 → 筛出不通过用例 → 回归说明与回归记录。</li>
+            <li><b>报告统计与需求符合性</b>：大纲 + 首轮 / 回归记录 → 测评报告（表38 可预览与人工编辑）。</li>
+            <li><b>小工具集合</b>：说明↔记录互转、单元格填充 / 清空、提取右侧内容、记录交付体检、外发清理、测试项与用例统计。</li>
+          </ul>
+
+          <div class="sec">核对时的键盘操作</div>
+          <p>Alt+↑ / ↓ 切换用例 · Ctrl+Enter 标记已核对并下一条 · Alt+S 跳到下一个可疑 · Ctrl+S 立即保存。步骤表里按 Esc 放弃本次修改；删除步骤后可在提示里点「撤销」。</p>
 
           <div class="sec">数据保存在哪里</div>
           <p>exe 旁边的 <code>数据/</code> 文件夹（上传的大纲副本、核对修改、参数设置都在里面，全程不联网）。<b>换电脑</b>：把
             exe 和 <code>数据/</code> 文件夹一起拷贝；<b>升级</b>：用新 exe 覆盖旧的，<code>数据/</code> 不用动。</p>
+          <v-btn size="small" variant="tonal" color="primary" prepend-icon="mdi-folder-open-outline" class="mt-1" @click="openDataFolder">打开数据文件夹</v-btn>
 
           <div class="sec">常见问题</div>
           <ul>
@@ -292,8 +356,8 @@ function stepClick(n: number): void {
   transition: background var(--cn-dur-2) var(--cn-ease-out), border-color var(--cn-dur-2) var(--cn-ease-out), color var(--cn-dur-2) var(--cn-ease-out);
 }
 .lbl { font-size: 12px; white-space: nowrap; }
-.step.active { color: var(--cn-accent); font-weight: 650; }
-.step.active .dot { border-color: var(--cn-accent); box-shadow: inset 0 0 0 4px var(--cn-accent-soft); color: var(--cn-accent); }
+.step.active { color: var(--cn-accent-text); font-weight: 650; }
+.step.active .dot { border-color: var(--cn-accent); box-shadow: inset 0 0 0 4px var(--cn-accent-soft); color: var(--cn-accent-text); }
 .step.done { color: var(--cn-success); }
 .step.done .dot { background: var(--cn-success-soft); border-color: #a6d7bf; color: var(--cn-success); }
 .link { width: 22px; height: 1px; background: var(--cn-border); margin: 0 3px; }

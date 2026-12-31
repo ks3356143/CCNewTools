@@ -1,7 +1,7 @@
 /**
  * 界面小工具（各屏共用）：文本格式化、上传取值、两段式确认计时、表格复制到剪贴板。
  */
-import { onBeforeUnmount } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 /** 去掉 .docx 后缀用于展示 */
 export function stripDocx(name: string): string {
@@ -53,6 +53,24 @@ export async function checkDocx(f: File): Promise<string | null> {
     return '「' + name + '」是旧版 .doc 格式（只是改了扩展名），请先在 Word 里另存为 .docx'
   }
   return '「' + name + '」不是有效的 .docx 文件（文件内容不是 Word 文档）'
+}
+
+/**
+ * 长列表折叠（各屏的最近项目、配对候选、告警清单共用）：默认只显示前 limit 项，其余收在「展开全部」后面；
+ * 数据源换了（重新解析 / 换项目）就回到折叠态。模板里直接用返回的 shown / hidden / expanded / toggle。
+ */
+export function useFold<T>(source: () => T[], limit: number): {
+  shown: { value: T[] }
+  hidden: { value: number }
+  expanded: { value: boolean }
+  toggle: () => void
+} {
+  const expanded = ref(false)
+  const all = computed(source)
+  const shown = computed(() => (expanded.value ? all.value : all.value.slice(0, limit)))
+  const hidden = computed(() => Math.max(0, all.value.length - limit))
+  watch(all, () => { expanded.value = false })
+  return { shown, hidden, expanded, toggle: () => { expanded.value = !expanded.value } }
 }
 
 /** 两段式确认的计时器：start() 后 ms 毫秒未再点自动还原；stop() 立即停表；组件卸载时清表 */

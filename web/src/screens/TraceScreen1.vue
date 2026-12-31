@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { ref, computed, useTemplateRef, onMounted, watch, nextTick } from 'vue'
-import { store, TRACE_TABS, traceNeedsOutline, setTraceType, doTraceParse, loadProjects, openTraceProject, showToast } from '../store.ts'
+import { store, TRACE_TABS, traceNeedsOutline, setTraceType, doTraceParse, loadProjects, openTraceProject, showToast, showError } from '../store.ts'
+import { progress, cancelProgress } from '../progress.ts'
 import { deleteProject } from '../api.ts'
 import { dedupeByName, type ProjectMeta, type TraceType } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile, checkDocx, useConfirmTimer } from '../ui.ts'
+import { stripDocx, fmtTime, pickedFile, checkDocx, useConfirmTimer, useFold } from '../ui.ts'
 import UploadZone from '../components/UploadZone.vue'
+import IssueList from '../components/IssueList.vue'
 
 // 四 tab 追踪（12-追踪文档工具 v2）：主文档上传 + report/returnSpec 的大纲配对 + 按类型过滤的最近项目
 const outlineInput = useTemplateRef<HTMLInputElement>('outlineInput')
 /** staged = 记录已放好、还差配对大纲（大纲选好后自动解析，2026-12-29 两个文件谁先谁后都行） */
 const phase = ref<'idle' | 'parsing' | 'done' | 'staged'>('idle')
 const fileName = ref('')
-const progress = ref(0)
-const bigFile = ref(false)
 /** report/returnSpec 配对的大纲：项目库 hash 或新上传文件 */
 const alignProject = ref<ProjectMeta | null>(null)
 const alignFileName = ref('')
@@ -45,6 +45,8 @@ const wantType = computed<'outline' | 'record' | 'returnSpec'>(() =>
   store.traceType === 'report' ? 'record' : store.traceType === 'returnSpec' ? 'returnSpec' : 'outline'
 )
 const visibleProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === wantType.value)))
+/** 最近项目默认只列前 8 个，其余收在「展开全部」后面 */
+const { shown: shownProjects, hidden: hiddenProjects, expanded: projectsExpanded, toggle: toggleProjects } = useFold(() => visibleProjects.value, 8)
 /** 大纲配对候选 = 全部大纲项目 */
 const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => { const st = p.sourceType ?? 'outline'; return st === 'outline' || st === 'spec' })))
 
@@ -104,7 +106,7 @@ async function removeAlignOne(p: ProjectMeta): Promise<void> {
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
-    showToast('删除失败')
+    showError('删除失败')
     return
   }
   if (alignProject.value?.id === p.id) {
@@ -118,13 +120,9 @@ async function removeAlignOne(p: ProjectMeta): Promise<void> {
 async function startParse(f: File): Promise<void> {
   pendingFile = null
   fileName.value = f.name
-  bigFile.value = f.size > 20 * 1024 * 1024
-  progress.value = 0
   phase.value = 'parsing'
-  requestAnimationFrame(() => (progress.value = 70))
   const outline = alignProject.value ? { hash: alignProject.value.hash } : alignFileName.value !== '' && outlineFileRef !== null ? { file: outlineFileRef } : undefined
-  await doTraceParse(f, outline)
-  progress.value = 100
+  await doTraceParse(f, outline) // 进度与取消由长任务通道负责；取消时这里回到 idle
   phase.value = store.traceParsed ? 'done' : 'idle'
 }
 /** 上传的大纲 File 暂存（startParse 用；不能放进 reactive，File 对象代理会丢） */
@@ -146,7 +144,6 @@ watch(phase, p => { if (p !== 'idle') store.traceLastError = null })
 watch(() => store.traceType, () => {
   phase.value = 'idle'
   fileName.value = ''
-  progress.value = 0
   alignProject.value = null
   alignFileName.value = ''
   alignErr.value = ''
@@ -166,13 +163,10 @@ function armConfirm(): void {
 async function openOne(p: ProjectMeta): Promise<void> {
   if (phase.value === 'parsing') return
   fileName.value = p.name
-  progress.value = 0
   phase.value = 'parsing'
-  requestAnimationFrame(() => (progress.value = 70))
   try {
     await openTraceProject(p.id)
   } finally {
-    progress.value = 100
     phase.value = 'idle' // 成功时已切第 2 步，此处仅复位本屏
   }
 }
@@ -186,7 +180,7 @@ async function removeOne(p: ProjectMeta): Promise<void> {
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
-    showToast('删除失败')
+    showError('删除失败')
     return
   }
   if (alignProject.value?.id === p.id) alignProject.value = null
@@ -308,11 +302,15 @@ function issueCounts(): string {
         ? '先在上方选好配对大纲再拖入；也可以先放记录，大纲选好后自动解析'
         : '支持 .docx 格式 · 离线运行，文档内容不出本机' + (store.traceType === 'spec' ? '（大纲或说明均可，自动识别；说明作源时需求章节列留空人工补）' : '')"
       :file-name="fileName"
-      :progress="progress"
-      :note="bigFile ? '文件较大（正文超 20MB 走分块解析），预计需要 1~2 分钟，请耐心等待' : ''"
+      :step-text="progress.text"
+      :elapsed="progress.elapsed"
+      cancellable
+      :cancelling="progress.cancelling"
+      :waiting="phase === 'staged'"
       :done-title="phase === 'staged' ? '已收到，等待配对大纲' : '解析完成'"
       :error="store.traceLastError"
       @select="onRecord"
+      @cancel="cancelProgress"
     />
 
     <!-- 最近项目（按 tab 类型过滤） -->
@@ -324,7 +322,7 @@ function issueCounts(): string {
         </v-btn>
       </div>
       <div class="p-list glass">
-        <div v-for="p in visibleProjects" :key="p.id" class="p-row">
+        <div v-for="p in shownProjects" :key="p.id" class="p-row">
           <v-icon size="19" class="p-icon">mdi-folder-text-outline</v-icon>
           <div class="p-main">
             <div class="p-name">{{ stripDocx(p.name) }}</div>
@@ -338,6 +336,9 @@ function issueCounts(): string {
           </div>
         </div>
       </div>
+      <button v-if="hiddenProjects > 0 || (projectsExpanded && visibleProjects.length > 8)" type="button" class="u-more" @click="toggleProjects">
+        {{ projectsExpanded ? '收起' : '展开全部 ' + visibleProjects.length + ' 个项目' }}
+      </button>
     </div>
     <!-- 空态引导（UX 准则 Empty States：不留空白，给下一步动作） -->
     <div v-else-if="phase === 'idle'" class="p-empty">
@@ -353,13 +354,7 @@ function issueCounts(): string {
             <span v-if="store.traceAlignOutline">；配对{{ store.traceAlignKind === 'spec' ? '说明（SRS 列留空人工补）' : '大纲' }} <b>{{ stripDocx(store.traceAlignOutline.name) }}</b></span>
           </span>
         </v-alert>
-        <v-alert
-          v-for="(iss, i) in store.traceIssues" :key="i"
-          :type="iss.level === 'error' ? 'error' : iss.level === 'warning' ? 'warning' : 'info'"
-          variant="outlined" density="compact" class="row-alert"
-        >
-          <span class="iss-text">{{ iss.context ? '【' + iss.context + '】' : '' }}{{ iss.message }}</span>
-        </v-alert>
+        <IssueList :issues="store.traceIssues" />
 
         <div class="cta">
           <v-btn color="primary" rounded="pill" size="large" @click="store.traceScreen = 2">
@@ -408,7 +403,7 @@ function issueCounts(): string {
   font-family: var(--cn-font-mono); font-size: 11px; font-weight: 650;
   transition: background var(--cn-dur-2) var(--cn-ease-out), color var(--cn-dur-2) var(--cn-ease-out);
 }
-.tab.on .tab-no { background: var(--cn-accent); color: #fff; }
+.tab.on .tab-no { background: var(--cn-accent-strong); color: #fff; }
 .tab-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .tab-label { font-size: 13px; font-weight: 650; color: var(--cn-fg); line-height: 1.3; }
 .tab-doc { font-size: 10.5px; color: var(--cn-subtle); font-family: var(--cn-font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -439,7 +434,7 @@ function issueCounts(): string {
   transition: border-color var(--cn-dur-1) var(--cn-ease-out), color var(--cn-dur-1) var(--cn-ease-out);
 }
 .a-item:hover { border-color: var(--cn-accent-line); color: var(--cn-fg); }
-.a-item.on { border-color: var(--cn-accent); color: var(--cn-accent); background: var(--cn-surface); }
+.a-item.on { border-color: var(--cn-accent); color: var(--cn-accent-text); background: var(--cn-surface); }
 .a-pick { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; background: transparent; border: 0; padding: 0; cursor: pointer; color: inherit; font-size: inherit; }
 .a-x {
   display: inline-grid; place-items: center; flex: none;
@@ -453,7 +448,7 @@ function issueCounts(): string {
 .a-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-item-tag {
   flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1);
-  background: var(--cn-accent-soft); color: var(--cn-accent);
+  background: var(--cn-accent-soft); color: var(--cn-accent-text);
 }
 .a-item-tag.isSpec { background: var(--cn-success-soft); color: var(--cn-success); }
 
@@ -496,8 +491,6 @@ function issueCounts(): string {
 /* ---- 结果 ---- */
 .result { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
 .ok-alert { font-size: 12.5px; text-align: left; }
-.row-alert { font-size: 12.5px; }
-.iss-text { flex: 1; text-align: left; }
 .cta { display: flex; justify-content: flex-start; margin-top: 4px; }
 .foot { margin-top: 18px; text-align: center; color: var(--cn-subtle); font-family: var(--cn-font-mono); font-size: 10px; letter-spacing: 0.03em; }
 

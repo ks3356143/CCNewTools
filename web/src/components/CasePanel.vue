@@ -62,7 +62,7 @@ function onChanged(): void {
     <div class="case-card" :class="{ dim: row.excluded }">
       <div class="case-card-head">
         <strong>测试步骤</strong>
-        <span class="hint">单击单元格修改 · 自动保存</span>
+        <span class="hint">单击单元格修改 · 自动保存 · Esc 放弃本次修改</span>
       </div>
       <StepsTable :row="row" @changed="onChanged" />
     </div>
@@ -83,7 +83,7 @@ function onChanged(): void {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   color: var(--cn-subtle); font-size: 11px;
 }
-.crumb-idx { color: var(--cn-accent); font-size: 10.5px; letter-spacing: 0.08em; margin-right: 2px; }
+.crumb-idx { color: var(--cn-accent-text); font-size: 10.5px; letter-spacing: 0.08em; margin-right: 2px; }
 .sep { opacity: 0.45; }
 
 .title-row { display: flex; align-items: center; gap: 12px; margin-top: 5px; flex-wrap: wrap; }

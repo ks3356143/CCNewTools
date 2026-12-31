@@ -33,7 +33,7 @@ const vuetify = createVuetify({
           surface: '#FFFFFF',
           success: '#1F9975',
           warning: '#C58A22',
-          error: '#D55463',
+          error: '#C9404F', // 白字实心错误按钮（「确认删除」）对比度 4.85:1；原 #D55463 只有 3.98:1
           info: '#397BC5',
           // MD3 outline 色：Vuetify 4 不内置 --v-theme-outline，界面所有细分隔线/边框
           // 引用该 token，缺了会被浏览器整条丢弃（2026-09-30 踩坑）

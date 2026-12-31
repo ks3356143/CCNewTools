@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ref, computed, onBeforeUnmount } from 'vue'
-import { store, showToast } from '../store.ts'
-import { llmGetConfig, llmSaveConfig, llmActivate, llmModels, reportLlmStart, reportLlmStatus, reportLlmCancel, reportEditsSettled, type LlmProfileInfo } from '../api.ts'
+import { ref, computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { store, showToast, showError } from '../store.ts'
+import { llmGetConfig, llmSaveConfig, llmActivate, llmModels, reportLlmStart, reportLlmStatus, reportLlmCurrent, reportLlmCancel, reportEditsSettled, type LlmProfileInfo } from '../api.ts'
 
 /** 内网大模型（只用于需求符合性列3 / 列4 生成）：悬浮按钮 + 配置表单（Vuetify 对话框）。
  *  可以保存多套 Base URL / 密钥并切换（2026-12-31 用户：有 3 个 Base URL、3 个密钥）；密钥只存服务端、不回前端。
  *  生成结果按人工编辑落盘，可逐格恢复规则版。
  *  生成是后台任务：起任务后每秒轮询进度，完成的行实时刷进表格，可随时停止（已完成的行保留）。
+ *  生成中对话框可以收起（表格照常实时刷新，右下角显示进度）；离开本页再回来会自动接上仍在跑的任务。
  *  有失败项时给「只重试失败的 N 项」：只把失败清单里的项重发一次，已成功的行不动。 */
 const running = defineModel<boolean>('running', { default: false })
 const emit = defineEmits<{ flush: []; done: [] }>()
@@ -159,6 +160,11 @@ function stopPolling(): void {
     timer = null
   }
 }
+function startPolling(): void {
+  stopPolling()
+  timer = setInterval(() => { void poll() }, 1000)
+  void poll()
+}
 
 async function poll(): Promise<void> {
   if (polling || jobId === '') return
@@ -188,8 +194,10 @@ async function poll(): Promise<void> {
         ? '已停止：完成 ' + done.value + ' 项' + (failedCount.value > 0 ? '，失败 ' + failedCount.value + ' 项' : '')
         : '大模型已生成 ' + done.value + ' 项' + (failedCount.value > 0 ? '，' + failedCount.value + ' 项失败：' + (s.failed?.[0].error ?? '') + '；可点「只重试失败的 ' + failedCount.value + ' 项」' : '')
       say(text, s.cancelled === true ? 'info' : failedCount.value > 0 ? 'error' : 'success')
-      showToast(text)
-    } else {
+      if (failedCount.value > 0) showError(text)
+      else showToast(text)
+    } else if (changed || msg.value === '' || msg.value.startsWith('正在启动')) {
+      // 进度没变就不刷提示：回到本页时「已接上后台生成」那句能留到第一次有进展
       say('正在生成：已完成 ' + done.value + ' / ' + total.value + ' 项' + (failedCount.value > 0 ? '，失败 ' + failedCount.value + ' 项' : '') + '…')
     }
   } catch {
@@ -229,9 +237,7 @@ async function run(only?: Array<{ key: string; col: number }>): Promise<void> {
     jobId = r.jobId
     total.value = r.total ?? 0
     store.reportFilesStale = true
-    stopPolling()
-    timer = setInterval(() => { void poll() }, 1000)
-    void poll()
+    startPolling()
   } catch {
     running.value = false
     say('生成失败：网络中断或服务未响应', 'error')
@@ -251,18 +257,43 @@ async function stop(): Promise<void> {
   }
 }
 
-onBeforeUnmount(stopPolling)
+/** 挂载时看看有没有任务在跑（离开本页或刷新后回来，接着显示进度） */
+async function resume(): Promise<void> {
+  if (running.value || jobId !== '') return
+  try {
+    const c = await reportLlmCurrent()
+    if (!c.ok || !c.active || c.jobId === '') return
+    jobId = c.jobId
+    total.value = c.total
+    done.value = c.done
+    running.value = true
+    say('已接上后台生成：已完成 ' + c.done + ' / ' + c.total + ' 项')
+    startPolling()
+  } catch {
+    // 服务未响应：按没有任务处理
+  }
+}
+onMounted(() => { void resume() })
+// 生成中收起对话框：任务转后台，右下角按钮显示进度
+watch(open, v => { if (!v && running.value) showToast('已转到后台：右下角显示进度，可随时回来或停止') })
+onBeforeUnmount(() => {
+  stopPolling()
+  if (running.value) showToast('大模型仍在后台生成，回到本页可查看进度')
+})
 </script>
 
 <template>
-  <v-btn
-    class="llm-fab" color="primary" variant="flat" rounded="pill" size="large" elevation="6"
-    aria-haspopup="dialog" title="配置内网大模型并生成列3 / 列4" @click="openDialog"
-  >
-    <v-icon start>mdi-robot-outline</v-icon>大模型
-  </v-btn>
+  <div class="llm-fab">
+    <v-btn
+      color="primary" variant="flat" rounded="pill" size="large" elevation="6"
+      aria-haspopup="dialog" :title="running ? '查看大模型生成进度' : '配置内网大模型并生成列3 / 列4'" @click="openDialog"
+    >
+      <v-icon start>mdi-robot-outline</v-icon>{{ running ? `生成中 ${done} / ${total}` : '大模型' }}
+    </v-btn>
+    <v-btn v-if="running" color="error" variant="tonal" rounded="pill" size="small" :loading="stopping" title="停止生成（已完成的行保留）" @click="stop">停止</v-btn>
+  </div>
 
-  <v-dialog v-model="open" max-width="600" :persistent="running">
+  <v-dialog v-model="open" max-width="600">
     <v-card>
       <v-card-title class="llm-title">内网大模型</v-card-title>
       <v-card-text>
@@ -307,7 +338,7 @@ onBeforeUnmount(stopPolling)
         <v-alert v-if="msg !== ''" :type="msgType" variant="tonal" density="compact" class="mt-3">{{ msg }}</v-alert>
       </v-card-text>
       <v-card-actions>
-        <v-btn variant="text" :disabled="running" @click="open = false">关闭</v-btn>
+        <v-btn variant="text" @click="open = false">{{ running ? '收起（后台继续）' : '关闭' }}</v-btn>
         <span class="llm-gap" />
         <template v-if="running">
           <v-btn color="error" variant="tonal" :loading="stopping" @click="stop">停止</v-btn>
@@ -323,7 +354,7 @@ onBeforeUnmount(stopPolling)
 </template>
 
 <style scoped>
-.llm-fab { position: fixed; right: 28px; bottom: 28px; z-index: 30; }
+.llm-fab { position: fixed; right: 28px; bottom: 28px; z-index: 30; display: flex; align-items: center; gap: 8px; }
 .llm-title { font-size: 16px; font-weight: 650; }
 .llm-hint { margin: 0 0 12px; font-size: 12px; line-height: 1.7; color: var(--cn-muted); }
 .llm-row { display: flex; align-items: center; gap: 10px; }

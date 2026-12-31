@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { store, doTraceGenerate, saveTraceCols, showToast } from '../store.ts'
-import { downloadBase64 } from '../api.ts'
+import { store, doTraceGenerate, saveTraceCols, showToast, showError, setTraceCell, clearTraceEdits, isTraceCellEdited } from '../store.ts'
+import { downloadBase64, openFolder } from '../api.ts'
 import { headRowsOf, applyTraceCols } from '../../../src/core/trace/table.ts'
 import type { TraceTable } from '../../../src/core/trace/table.ts'
 import type { TraceRowVM } from '../types.ts'
@@ -136,43 +136,66 @@ const editableCols = computed<Set<number>>(() => {
  *  rowIdx 必须是全量行下标（预览分页后 = 页码 × 每页 + 页内下标），colIdx 是预览列下标 */
 function onEditResult(rowIdx: number, colIdx: number, e: Event): void {
   const v = (e.target as HTMLInputElement).value
-  const view = viewSpec.value
-  const full = fullSpec.value
-  if (view === null || full === null) return
-  const varName = view.vars?.[colIdx]
-  const fullCol = view.vars && full.vars ? full.vars.indexOf(varName ?? '') : -1
-  const row = full.rows[rowIdx]
-  if (varName !== undefined && fullCol >= 0 && row !== undefined && fullCol < row.cells.length) row.cells[fullCol] = v
+  const varName = viewSpec.value?.vars?.[colIdx]
+  // 写回全量表并留存到本地：刷新或切页签后重新解析同一份文档时自动恢复
+  if (varName !== undefined) setTraceCell(rowIdx, varName, v)
+}
+/** 这一格是否手工改过（改过的格左侧加色条、浅底，一眼看出改了哪些） */
+function cellEdited(rowIdx: number, colIdx: number): boolean {
+  const v = viewSpec.value?.vars?.[colIdx]
+  return v !== undefined && isTraceCellEdited(rowIdx, v)
+}
+/** 清除这份表的全部手工修改（还原成解析原值） */
+function clearAll(): void {
+  const n = clearTraceEdits()
+  showToast(n > 0 ? '已清除 ' + n + ' 处修改' : '没有需要清除的修改')
+}
+/** 在文件管理器里打开产物所在文件夹（服务端只接受数据目录内的路径） */
+async function reveal(path: string | undefined): Promise<void> {
+  if (path === undefined || path === '') return
+  try {
+    const r = await openFolder(path)
+    if (!r.ok) showError(r.error ?? '无法打开文件夹')
+  } catch {
+    showError('无法打开文件夹：服务未响应')
+  }
 }
 
 // —— 搜索定位（300+ 行找标识不用肉眼滚；只定位不过滤——vmerge 合并块一过滤就断裂） ——
 const searchQ = ref('')
 const hitRow = ref(-1)
-function locate(dir: 1 | -1 = 1): void {
+/** 命中行下标清单（只算行、不改表）：用于「第 k / N 处」与上 / 下一个 */
+const matchRows = computed<number[]>(() => {
   const q = searchQ.value.trim().toUpperCase()
-  const all = rows.value
-  if (q === '' || all.length === 0) return
-  let start = hitRow.value + dir
-  if (start >= all.length) start = 0
-  if (start < 0) start = all.length - 1
-  for (let n = 0; n < all.length; n++) {
-    const i = (start + n) % all.length
-    if (all[i].cells.some(c => c.toUpperCase().includes(q))) {
-      hitRow.value = i
-      // 命中行不在当前页 → 切页后再滚动定位
-      const pg = Math.floor(i / PAGE_SIZE)
-      if (pg !== page.value) {
-        page.value = pg
-        void nextTick(() => {
-          document.querySelectorAll('.pv-scroll tbody tr')[i - pg * PAGE_SIZE]?.scrollIntoView({ block: 'center' })
-        })
-      } else {
-        document.querySelectorAll('.pv-scroll tbody tr')[i - pg * PAGE_SIZE]?.scrollIntoView({ block: 'center' })
-      }
-      return
-    }
+  if (q === '') return []
+  const out: number[] = []
+  rows.value.forEach((r, i) => { if (r.cells.some(c => c.toUpperCase().includes(q))) out.push(i) })
+  return out
+})
+const hitPos = computed(() => matchRows.value.indexOf(hitRow.value)) // 0 基；-1 = 还没定位
+function locate(dir: 1 | -1 = 1): void {
+  if (searchQ.value.trim() === '' || rows.value.length === 0) return
+  const list = matchRows.value
+  if (list.length === 0) {
+    hitRow.value = -1
+    showToast('没有包含「' + searchQ.value.trim() + '」的行')
+    return
   }
-  showToast('没有包含「' + searchQ.value.trim() + '」的行')
+  // 从当前命中行的下一个 / 上一个开始；还没定位过就从表头 / 表尾开始
+  const at = hitPos.value < 0 ? (dir === 1 ? 0 : list.length - 1) : (hitPos.value + dir + list.length) % list.length
+  const i = list[at]
+  hitRow.value = i
+  // 命中行不在当前页 → 切页后再滚动定位
+  const pg = Math.floor(i / PAGE_SIZE)
+  const scroll = (): void => {
+    document.querySelectorAll('.pv-scroll tbody tr')[i - pg * PAGE_SIZE]?.scrollIntoView({ block: 'center' })
+  }
+  if (pg !== page.value) {
+    page.value = pg
+    void nextTick(scroll)
+  } else {
+    scroll()
+  }
 }
 function clearSearch(): void {
   searchQ.value = ''
@@ -193,7 +216,7 @@ async function copyMiss(): Promise<void> {
     await navigator.clipboard.writeText(text)
     showToast('已复制 ' + missIssues.value.length + ' 条未对上清单')
   } catch {
-    showToast('复制失败')
+    showError('复制失败')
   }
 }
 
@@ -214,7 +237,8 @@ function isMonoCol(c: number): boolean {
 /** 复制表格：text/html（含 colspan/rowspan，Word 直贴成合并单元格）+ text/plain TSV 兜底 */
 async function copyTable(): Promise<void> {
   const r = await copyMergedTable(headTop.value, headSub.value, rows.value, totalCols.value)
-  showToast(r === 'html' ? '已复制到剪贴板，可直接粘贴进 Word（保留合并单元格）' : r === 'text' ? '已复制为文本表格（制表符分隔），粘贴后可转为表格' : '复制失败：请改用下载文档后从 Word 里复制')
+  if (r === 'failed') showError('复制失败：请改用下载文档后从 Word 里复制')
+  else showToast(r === 'html' ? '已复制到剪贴板，可直接粘贴进 Word（保留合并单元格）' : '已复制为文本表格（制表符分隔），粘贴后可转为表格')
 }
 
 /** 追踪表预览卡 hover 只作用边框（与工具一第二屏同轮移除跟随柔光，用户"挡视野"） */
@@ -240,7 +264,7 @@ async function download(): Promise<void> {
   if (store.traceResult?.doc) {
     downloadBase64(store.traceResult.doc, store.traceResult.name)
   } else {
-    showToast('未收到浏览器下载数据，已同步副本：' + (store.traceResult?.path ?? '数据/生成 目录'))
+    showError('未收到浏览器下载数据，已同步副本：' + (store.traceResult?.path ?? '数据/生成 目录'))
   }
 }
 </script>
@@ -257,6 +281,7 @@ async function download(): Promise<void> {
       </p>
       <p v-if="editableCols.size > 0" class="sub edit-hint">
         <v-icon size="13">mdi-pencil</v-icon> {{ store.traceAlignKind === 'spec' ? '需求章节/描述列可直接编辑（留空待补），' : '' }}执行结果列可直接编辑（默认"通过"，对不上的行已留空），改完再复制或下载
+        <span v-if="store.traceEditCount > 0" class="edit-count">已手工修改 {{ store.traceEditCount }} 处（刷新后自动恢复）<button type="button" @click="clearAll">清除</button></span>
       </p>
     </div>
 
@@ -273,10 +298,11 @@ async function download(): Promise<void> {
           </span>
           <span class="pv-search">
             <input
-              v-model="searchQ" class="s-input" placeholder="搜索标识/名称，回车定位"
-              @keydown.enter.prevent="locate(1)" @keydown.esc.prevent="clearSearch"
+              v-model="searchQ" class="s-input" placeholder="搜索标识/名称，回车定位（Shift+回车上一个）"
+              @keydown.enter.exact.prevent="locate(1)" @keydown.shift.enter.prevent="locate(-1)" @keydown.esc.prevent="clearSearch"
             />
             <v-icon v-if="searchQ !== ''" size="13" class="s-clear" @click="clearSearch">mdi-close-circle</v-icon>
+            <span v-if="searchQ.trim() !== ''" class="s-count">{{ matchRows.length === 0 ? '无匹配' : (hitPos + 1) + ' / ' + matchRows.length }}</span>
           </span>
           <v-btn size="x-small" variant="tonal" rounded="pill" prepend-icon="mdi-view-column" @click="openDrawer">列设置</v-btn>
         </span>
@@ -290,7 +316,7 @@ async function download(): Promise<void> {
           <tbody>
             <tr v-for="(r, i) in previewRows" :key="page * PAGE_SIZE + i" :class="{ hit: page * PAGE_SIZE + i === hitRow }">
               <template v-for="c in totalCols" :key="c">
-                <td v-if="r.span[c - 1] !== 0" :rowspan="r.span[c - 1] > 1 ? r.span[c - 1] : undefined" :class="{ num: c === 1, editable: editableCols.has(c - 1), mono: isMonoCol(c - 1) }">
+                <td v-if="r.span[c - 1] !== 0" :rowspan="r.span[c - 1] > 1 ? r.span[c - 1] : undefined" :class="{ num: c === 1, editable: editableCols.has(c - 1), mono: isMonoCol(c - 1), edited: cellEdited(page * PAGE_SIZE + i, c - 1) }">
                   <input
                     v-if="editableCols.has(c - 1)"
                     class="res-input" :value="r.cells[c - 1]"
@@ -361,6 +387,7 @@ async function download(): Promise<void> {
       </div>
       <div v-if="store.traceResult.path" class="res-path">
         <v-icon size="15" class="mr-1">mdi-folder-outline</v-icon>{{ store.traceResult.path }}
+        <button type="button" class="link" @click="reveal(store.traceResult.path)">打开所在文件夹</button>
       </div>
     </v-card>
 
@@ -380,8 +407,14 @@ async function download(): Promise<void> {
 }
 .sub { margin: 7px 0 0; color: var(--cn-muted); font-size: 12px; line-height: 1.7; }
 .sub b { color: var(--cn-fg-soft); font-weight: 600; }
-.sub .n { color: var(--cn-accent); font-family: var(--cn-font-mono); }
-.edit-hint { display: flex; align-items: center; gap: 4px; color: var(--cn-subtle); font-size: 11.5px; }
+.sub .n { color: var(--cn-accent-text); font-family: var(--cn-font-mono); }
+.edit-hint { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; color: var(--cn-subtle); font-size: 11.5px; }
+.edit-count { margin-left: 8px; color: var(--cn-fg-soft); }
+.edit-count button, .link {
+  border: 0; background: none; padding: 2px 4px; min-height: 24px; margin-left: 4px;
+  color: var(--cn-accent-text); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.edit-count button:hover, .link:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---- 预览表卡（数据区实色承载） ---- */
 .pv-card {
@@ -415,6 +448,7 @@ async function download(): Promise<void> {
 }
 .s-input:focus { outline: none; border-color: var(--cn-accent); box-shadow: 0 0 0 3px rgba(47, 128, 232, 0.16); }
 .s-clear { position: absolute; right: 7px; cursor: pointer; color: var(--cn-subtle); }
+.s-count { flex: none; font-size: 11px; color: var(--cn-muted); font-variant-numeric: tabular-nums; }
 /* 搜索命中行高亮（定位后短暂驻留，改输入再定位即清） */
 .pv-scroll tbody tr.hit td { background: #fdf3d8 !important; }
 .v-theme--dark .pv-scroll tbody tr.hit td { background: #3a2f14 !important; }
@@ -426,7 +460,7 @@ async function download(): Promise<void> {
   background: var(--cn-surface-soft);
 }
 .pg-info { font-size: 11.5px; color: var(--cn-muted); }
-.pg-info b { color: var(--cn-accent); font-family: var(--cn-font-mono); }
+.pg-info b { color: var(--cn-accent-text); font-family: var(--cn-font-mono); }
 
 .pv-scroll { max-height: 60vh; overflow: auto; background: var(--cn-surface); }
 .pv-scroll table {
@@ -461,6 +495,12 @@ async function download(): Promise<void> {
 .v-theme--dark .pv-scroll tbody tr:hover td { background: #12273c; }
 .pv-scroll td { color: var(--cn-fg-soft); }
 .pv-scroll td.num { font-family: var(--cn-font-mono); color: var(--cn-subtle); }
+/* 冻结首列（序号）：列多时横向滚动仍能看到行号；表头首格同时吸顶与吸左，层级最高 */
+.pv-scroll thead th:first-child { left: 0; z-index: 3; }
+.pv-scroll tbody td:first-child { position: sticky; left: 0; z-index: 1; background: var(--cn-surface); }
+/* 手工改过的格：左侧色条 + 浅底 */
+.pv-scroll td.edited { box-shadow: inset 2px 0 0 var(--cn-accent); }
+.pv-scroll td.edited .res-input { background: var(--cn-accent-soft); }
 /* 序号列收窄到 4 位数字宽（2026-11-29 用户反馈）；合并场景 rowspan 格也在首列 */
 .pv-scroll td.num, .pv-scroll tbody td:first-child { width: 44px; min-width: 44px; max-width: 44px; padding: 8px 4px; }
 .pv-scroll thead th:first-child { width: 44px; min-width: 44px; max-width: 44px; padding: 8px 4px; }

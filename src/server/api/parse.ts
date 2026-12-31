@@ -13,6 +13,7 @@ import { loadSettings } from '../store.ts'
 import { loadProjectEdits, saveProjectEdits, projectId, recordParse, loadProject, sourceFileOf, sourceTypeOf } from '../projects.ts'
 import { appendLog } from '../log.ts'
 import { logUploadStart, errMsg, readUpload, type EditProgress } from './shared.ts'
+import { begin, isCancelled, phase, taskOf, type Task } from './task.ts'
 
 /** POST /api/projects/open { id }：从项目库打开测试大纲项目（工具一） */
 export async function apiProjectOpen(req: Request): Promise<Response> {
@@ -30,7 +31,7 @@ export async function apiProjectOpen(req: Request): Promise<Response> {
     return Response.json({ ok: false, needsSource: true, error: '该项目没有源文件副本，请重新上传原大纲', name: p.meta.name })
   }
   const buf = readFileSync(sourceFileOf(p.meta.id))
-  const data = parseAndRestore(p.meta.name, p.meta.hash, new Uint8Array(buf))
+  const data = await parseAndRestoreTask(p.meta.name, p.meta.hash, new Uint8Array(buf), taskOf(req, 4))
   appendLog('打开项目 ' + p.meta.name)
   return Response.json({ ok: true, ...data })
 }
@@ -41,20 +42,28 @@ export function parseOutlineCases(name: string, hash: string, bytes: Uint8Array)
   return { cases: r.cases, stats: r.stats, sysDocName: r.sysDocName }
 }
 
-/** 解析大纲并套回项目内已存编辑（/api/parse 与 打开项目 共用，09） */
-export function parseAndRestore(name: string, hash: string, bytes: Uint8Array) {
+/**
+ * 解析大纲并套回项目内已存编辑的各阶段（生成器，/api/parse 与 打开项目 共用，09）：每步之前先 yield 阶段文字。
+ * 同步入口 parseAndRestore 直接抽干（行为与原来完全一致）；长任务入口 parseAndRestoreTask
+ * 在阶段之间让出事件循环，界面显示真实阶段、取消在阶段边界生效。
+ */
+function* parsePhases(name: string, hash: string, bytes: Uint8Array) {
+  yield '正在读取文档…'
   const t0 = Date.now()
   const office = readDocx(bytes)
+  yield '正在解析测试项表格…'
   const issues = new IssueCollector()
   const parsed = extractOutline(office, issues)
   // 大文档分块模式的耗时随解析日志落盘（10-大文档处理 4.4 验收项）
   const mode = office.chunked ? `，大文档分块解析 ${Date.now() - t0}ms` : ''
 
+  yield '正在转换用例…'
   const settings = loadSettings()
   // 老设置文件可能缺新字段（如 configName），合并默认值
   const params: GlobalParams = { ...DEFAULT_PARAMS, ...(settings.params ?? {}) }
   const fresh = convertToTemplateData(parsed, params)
 
+  yield '正在恢复上次编辑…'
   const state = loadProjectEdits(projectId(hash))
   let cases: CaseRow[] = fresh.cases
   let restored = { cases: 0, steps: 0, skipped: 0 }
@@ -82,8 +91,29 @@ export function parseAndRestore(name: string, hash: string, bytes: Uint8Array) {
   }
 }
 
+/** 同步解析（现有调用方与测试的行为不变） */
+export function parseAndRestore(name: string, hash: string, bytes: Uint8Array) {
+  const it = parsePhases(name, hash, bytes)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+  }
+}
+
+/** 带任务通道的解析：每步之前让出事件循环、发布阶段文字，已取消就在这一步之前停下（不建项目、不落盘） */
+export async function parseAndRestoreTask(name: string, hash: string, bytes: Uint8Array, t: Task | null) {
+  const it = parsePhases(name, hash, bytes)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+    await begin(t, r.value)
+  }
+}
+
 export async function apiParse(req: Request): Promise<Response> {
   logUploadStart(req, '工具一')
+  const t = taskOf(req, 6)
+  await begin(t, '正在接收上传…')
   const form = await req.formData()
   // 上传抵达日志（内网 35MB 记录 "failed to fetch" 取证 2026-11-21）：日志里有这条 = 请求已达服务
   const up = await readUpload(form, 'file', '')
@@ -94,10 +124,12 @@ export async function apiParse(req: Request): Promise<Response> {
   const hash = sha132(bytes)
 
   try {
-    const data = parseAndRestore(name, hash, bytes)    // 解析成功自动建档/更新（09）：写源副本、刷统计，已有编辑保留
-    recordParse(name, hash, bytes, data.stats)
+    const data = await parseAndRestoreTask(name, hash, bytes, t)
+    // 解析成功自动建档/更新（09）：写源副本、刷统计，已有编辑保留
+    await phase(t, '正在保存项目…', () => recordParse(name, hash, bytes, data.stats))
     return Response.json({ ok: true, ...data })
   } catch (e) {
+    if (isCancelled(e)) throw e
     // 外层 catch 只记 ERROR 无上下文；这里补上文件名与大小，内网排障一眼定位是哪份文件、多大
     const msg = errMsg(e)
     appendLog(`解析 ${name}（${(bytes.length / 1048576).toFixed(1)}MB）失败：${msg}`)

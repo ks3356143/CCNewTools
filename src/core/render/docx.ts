@@ -68,16 +68,14 @@ const rowAnchorXml = (name: string) =>
   '<w:tr><w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p><w:r><w:t>' + name + '</w:t></w:r></w:p></w:tc></w:tr>'
 
 /**
- * 分批渲染。data 中 loops 声明的字段按 batchSize 拆批，其余变量整场共用。
- * 逐区处理：当前 XML 定位锚点 → 逐批渲染（其余区喂空，片段即用即弃）→ 组装删锚点。
- * 返回与 renderTemplate 同构的 docx buffer。
+ * 分批渲染的批循环（生成器）：每渲染完一批 yield 一次 { done, total }。
+ * 同步版直接抽干；服务端长任务用异步版在批与批之间让出事件循环（上报真实进度、响应取消）。
  */
-export function renderTemplateBatched(
+function* renderBatches(
   template: Buffer,
   data: Record<string, unknown>,
-  loops: LoopSpec[],
-  onProgress?: (done: number, total: number) => void
-): Buffer {
+  loops: LoopSpec[]
+): Generator<{ done: number; total: number }, Buffer> {
   // 1. 骨架：所有循环区喂空
   const skeletonData: Record<string, unknown> = { ...data }
   for (const l of loops) skeletonData[l.field] = []
@@ -109,7 +107,7 @@ export function renderTemplateBatched(
       // 批间书签 id 会重复：自配对书签整体迁到唯一号段（悬空 end 保持原 id，组装后统一 fix）
       chunks.push(remapBookmarks(raw, 100000 + done * 1000))
       done++
-      onProgress?.(done, totalBatches)
+      yield { done: done, total: totalBatches }
       // 批产物即弃。内存兜底（06 哲学：宁可明确报错不可拖垮系统）：
       // docxtemplater 循环展开的内部分配是批输出的 10~20 倍，JSC 在内存充裕的机器上
       // 倾向扩堆不回收（32GB 实测 RSS 可到 12GB，其中绝大部分是可回收垃圾页）。
@@ -127,6 +125,40 @@ export function renderTemplateBatched(
   // 3. 写回同一 zip（避免二次解包），统一清理悬空书签结束标记
   skeletonZip.file('word/document.xml', finalXml)
   return fixOrphanBookmarkEnds(skeletonZip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }) as Buffer)
+}
+
+/**
+ * 分批渲染。data 中 loops 声明的字段按 batchSize 拆批，其余变量整场共用。
+ * 逐区处理：当前 XML 定位锚点 → 逐批渲染（其余区喂空，片段即用即弃）→ 组装删锚点。
+ * 返回与 renderTemplate 同构的 docx buffer。
+ */
+export function renderTemplateBatched(
+  template: Buffer,
+  data: Record<string, unknown>,
+  loops: LoopSpec[],
+  onProgress?: (done: number, total: number) => void
+): Buffer {
+  const it = renderBatches(template, data, loops)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+    onProgress?.(r.value.done, r.value.total)
+  }
+}
+
+/** 分批渲染的异步版：每批之间 await between（服务端据此让出事件循环、上报进度、响应取消）。产物与同步版逐字节相同 */
+export async function renderTemplateBatchedAsync(
+  template: Buffer,
+  data: Record<string, unknown>,
+  loops: LoopSpec[],
+  between: (done: number, total: number) => Promise<void>
+): Promise<Buffer> {
+  const it = renderBatches(template, data, loops)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+    await between(r.value.done, r.value.total)
+  }
 }
 
 /**

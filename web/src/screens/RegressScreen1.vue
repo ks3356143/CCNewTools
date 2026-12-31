@@ -1,19 +1,19 @@
 <script setup lang="ts">
 import { ref, computed, useTemplateRef, onMounted } from 'vue'
-import { store, doRegressParse, loadProjects, showToast, clearRegressDraft } from '../store.ts'
+import { store, doRegressParse, loadProjects, showToast, showError, clearRegressDraft } from '../store.ts'
+import { progress, cancelProgress, isCancelled } from '../progress.ts'
 import { loadSettings, deleteProject } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
 import { dedupeByName, type ProjectMeta } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile, checkDocx, useConfirmTimer } from '../ui.ts'
+import { stripDocx, fmtTime, pickedFile, checkDocx, useConfirmTimer, useFold } from '../ui.ts'
 import UploadZone from '../components/UploadZone.vue'
+import IssueList from '../components/IssueList.vue'
 
 // 回归测试说明 第 1 步（F11/13）：配对大纲 + 上传测试记录（或从最近记录项目打开）
 const outlineInput = useTemplateRef<HTMLInputElement>('outlineInput')
 /** staged = 记录已放好、还差配对大纲（大纲选好后自动解析，2026-12-29 两个文件谁先谁后都行） */
 const phase = ref<'idle' | 'parsing' | 'done' | 'staged'>('idle')
 const fileName = ref('')
-const progress = ref(0)
-const bigFile = ref(false)
 /** 解析失败原因常驻显示在上传区下方 */
 const parseError = ref('')
 /** 配对的大纲：项目库或新上传 */
@@ -36,6 +36,9 @@ const alignReady = computed(() => alignProject.value !== null || alignFileName.v
 const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
 const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline')))
 const recordProjects = computed(() => dedupeByName(store.projects.filter(p => p.sourceType === 'record')))
+/** 配对候选与最近记录默认各列前 8 个，其余收在「展开全部」后面 */
+const { shown: shownOutlines, hidden: hiddenOutlines, expanded: outlinesExpanded, toggle: toggleOutlines } = useFold(() => outlineProjects.value, 8)
+const { shown: shownRecords, hidden: hiddenRecords, expanded: recordsExpanded, toggle: toggleRecords } = useFold(() => recordProjects.value, 8)
 const parsed = computed(() => store.regressDraft !== null)
 
 /** 必填测试信息（2026-11-22 用户拍板"没填不能进下一步"）：人员 + 时间范围（工具按范围在用例间自动铺开测试时间） */
@@ -129,14 +132,15 @@ async function onOutlineFile(e: Event): Promise<void> {
 async function startParse(f: File): Promise<void> {
   pendingFile = null
   fileName.value = f.name
-  bigFile.value = f.size > 20 * 1024 * 1024
-  progress.value = 0
   parseError.value = ''
   phase.value = 'parsing'
-  requestAnimationFrame(() => (progress.value = 70))
   const outline = alignProject.value ? { hash: alignProject.value.hash } : outlineFileRef !== null ? { file: outlineFileRef } : undefined
-  parseError.value = (await doRegressParse({ file: f }, outline)) ?? ''
-  progress.value = 100
+  try {
+    parseError.value = (await doRegressParse({ file: f }, outline)) ?? ''
+  } catch (e) {
+    if (!isCancelled(e)) throw e
+    showToast('已取消，本次解析没有保存')
+  }
   phase.value = parsed.value ? 'done' : 'idle'
 }
 
@@ -149,15 +153,15 @@ async function openOne(p: ProjectMeta): Promise<void> {
     return
   }
   fileName.value = p.name
-  progress.value = 0
   parseError.value = ''
   phase.value = 'parsing'
-  requestAnimationFrame(() => (progress.value = 70))
   const outline = alignProject.value ? { hash: alignProject.value.hash } : outlineFileRef !== null ? { file: outlineFileRef } : undefined
   try {
     parseError.value = (await doRegressParse({ hash: p.hash }, outline)) ?? ''
+  } catch (e) {
+    if (!isCancelled(e)) throw e
+    showToast('已取消')
   } finally {
-    progress.value = 100
     phase.value = parsed.value ? 'done' : 'idle'
   }
 }
@@ -203,7 +207,7 @@ async function removeOne(p: ProjectMeta): Promise<void> {
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
-    showToast('删除失败')
+    showError('删除失败')
     return
   }
   await loadProjects()
@@ -229,7 +233,7 @@ async function removeOutline(p: ProjectMeta): Promise<void> {
   delArmed.value = null
   const ok = await deleteProject(p.id).catch(() => false)
   if (!ok) {
-    showToast('删除失败')
+    showError('删除失败')
     return
   }
   if (alignProject.value?.id === p.id) {
@@ -296,7 +300,7 @@ async function clearAll(): Promise<void> {
         </v-btn>
       </div>
       <div v-if="outlineProjects.length > 0" class="a-list">
-        <div v-for="p in outlineProjects" :key="p.id" class="a-item" :class="{ on: alignProject?.id === p.id }">
+        <div v-for="p in shownOutlines" :key="p.id" class="a-item" :class="{ on: alignProject?.id === p.id }">
           <button type="button" class="a-pick" @click="pickAlign(p)">
             <v-icon size="14">{{ alignProject?.id === p.id ? 'mdi-check-circle' : 'mdi-folder-text-outline' }}</v-icon>
             <span class="a-item-name">{{ stripDocx(p.name) }}</span>
@@ -311,6 +315,9 @@ async function clearAll(): Promise<void> {
           </button>
         </div>
       </div>
+      <button v-if="hiddenOutlines > 0 || (outlinesExpanded && outlineProjects.length > 8)" type="button" class="u-more" @click="toggleOutlines">
+        {{ outlinesExpanded ? '收起' : '展开全部 ' + outlineProjects.length + ' 个配对候选' }}
+      </button>
       <div v-if="alignErr !== ''" class="a-err">{{ alignErr }}</div>
       <div v-if="phase === 'staged'" class="a-wait">记录「{{ fileName }}」已放好，还差这一步：选好配对大纲后自动开始解析</div>
     </div>
@@ -326,12 +333,16 @@ async function clearAll(): Promise<void> {
       title="拖入测试记录，或点击选择"
       :hint="alignReady ? '支持 .docx 格式 · 只读文字，截图不参与 · 离线运行，文档内容不出本机' : '先在上方选好配对大纲再拖入；也可以先放记录，大纲选好后自动解析'"
       :file-name="fileName"
-      :progress="progress"
-      :note="bigFile ? '文件较大（正文超 20MB 走分块解析），预计需要 1~2 分钟，请耐心等待' : ''"
+      :step-text="progress.text"
+      :elapsed="progress.elapsed"
+      cancellable
+      :cancelling="progress.cancelling"
+      :waiting="phase === 'staged'"
       busy-title="正在解析记录…"
       :done-title="phase === 'staged' ? '已收到，等待配对大纲' : '解析完成'"
       :error="parseError"
       @select="onRecord"
+      @cancel="cancelProgress"
     />
 
     <!-- 最近记录项目 -->
@@ -343,7 +354,7 @@ async function clearAll(): Promise<void> {
         </v-btn>
       </div>
       <div class="p-list glass">
-        <div v-for="p in recordProjects" :key="p.id" class="p-row">
+        <div v-for="p in shownRecords" :key="p.id" class="p-row">
           <v-icon size="19" class="p-icon">mdi-folder-text-outline</v-icon>
           <div class="p-main">
             <div class="p-name">{{ stripDocx(p.name) }}</div>
@@ -357,6 +368,9 @@ async function clearAll(): Promise<void> {
           </div>
         </div>
       </div>
+      <button v-if="hiddenRecords > 0 || (recordsExpanded && recordProjects.length > 8)" type="button" class="u-more" @click="toggleRecords">
+        {{ recordsExpanded ? '收起' : '展开全部 ' + recordProjects.length + ' 个项目' }}
+      </button>
     </div>
 
     <!-- 测试信息（两份产物共用，生成前必填；卡片形式内嵌页面） -->
@@ -383,13 +397,7 @@ async function clearAll(): Promise<void> {
         <v-alert v-if="store.regressDraft.stats.failed === 0" type="info" variant="outlined" density="compact" class="row-alert">
           <span class="iss-text">记录中所有步骤均「通过」——没有需要回归的用例。若这是第二轮记录，请确认上传的文档正确。</span>
         </v-alert>
-        <v-alert
-          v-for="(iss, i) in store.regressDraft.issues" :key="i"
-          :type="iss.level === 'error' ? 'error' : iss.level === 'warning' ? 'warning' : 'info'"
-          variant="outlined" density="compact" class="row-alert"
-        >
-          <span class="iss-text">{{ iss.context ? '【' + iss.context + '】' : '' }}{{ iss.message }}</span>
-        </v-alert>
+        <IssueList :issues="store.regressDraft.issues" />
 
         <div class="cta">
           <v-btn color="primary" rounded="pill" size="large" @click="goNext">
@@ -409,7 +417,7 @@ async function clearAll(): Promise<void> {
 .hero { text-align: left; margin-bottom: 14px; animation: rise var(--cn-dur-4) var(--cn-ease-out) both; }
 .hero h1 { margin: 0; font-family: var(--cn-font-display); font-size: 24px; font-weight: 650; letter-spacing: -0.025em; color: var(--cn-fg); }
 .hero p { margin: 7px 0 0; color: var(--cn-muted); font-size: 12px; line-height: 1.7; }
-.hero p b { color: var(--cn-accent); }
+.hero p b { color: var(--cn-accent-text); }
 
 .align { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--cn-accent-line); border-radius: var(--cn-r-2); background: var(--cn-surface); box-shadow: inset 2px 0 0 var(--cn-accent); padding-left: 16px; }
 .a-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--cn-fg); }
@@ -428,13 +436,13 @@ async function clearAll(): Promise<void> {
 }
 .a-item:hover { border-color: var(--cn-accent-line); }
 .a-item.on { border-color: var(--cn-accent); }
-.a-item.on .a-pick { color: var(--cn-accent); }
+.a-item.on .a-pick { color: var(--cn-accent-text); }
 .a-pick {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 2px 4px 0;
   border: 0; background: none; color: inherit; font-size: inherit; cursor: pointer; text-align: left;
 }
 .a-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.a-item-tag { flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1); background: var(--cn-accent-soft); color: var(--cn-accent); }
+.a-item-tag { flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1); background: var(--cn-accent-soft); color: var(--cn-accent-text); }
 
 /* 测试信息卡片：字段复用 ParamsCard（headless），页内固定两列 */
 .info-card { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--cn-border); border-radius: var(--cn-r-2); background: var(--cn-surface); }
@@ -487,8 +495,6 @@ async function clearAll(): Promise<void> {
 
 .result { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
 .ok-alert { font-size: 12.5px; text-align: left; }
-.row-alert { font-size: 12.5px; }
-.iss-text { flex: 1; text-align: left; }
 .cta { display: flex; justify-content: flex-start; margin-top: 4px; }
 .foot { margin-top: 18px; text-align: center; color: var(--cn-subtle); font-family: var(--cn-font-mono); font-size: 10px; letter-spacing: 0.03em; }
 

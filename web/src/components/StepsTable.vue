@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { CaseRow } from '../types.ts'
 import { stepSuspectActive, remapDismissed } from '../suspect.ts'
-import { store } from '../store.ts'
+import { store, showToastAction } from '../store.ts'
 
 const props = defineProps<{ row: CaseRow }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -35,6 +35,12 @@ function onBlur(e: FocusEvent, idx: number, field: 'action' | 'expect'): void {
   props.row.steps[idx][field] = el.innerText
   emit('changed')
 }
+/** Esc：放弃这次编辑（模型值还是进入编辑前的文字），格子恢复原样后失焦 */
+function onEsc(e: KeyboardEvent, idx: number, field: 'action' | 'expect'): void {
+  const el = e.target as HTMLElement
+  el.textContent = props.row.steps[idx][field]
+  el.blur()
+}
 
 const suspectCount = computed(() => props.row.steps.reduce((n, _s, i) => n + (isSuspect(i) ? 1 : 0), 0))
 
@@ -45,12 +51,22 @@ function addRow(idx: number): void {
   renumber()
   emit('changed')
 }
+/** 删行可撤销：提示里带「撤销」（2026-12-31 易用性优化）。撤销绑在删的那一行上，中途切了用例也不会插错地方 */
 function delRow(idx: number): void {
   if (props.row.steps.length <= 1) return
-  props.row.steps.splice(idx, 1)
-  props.row.dismissedSuspects = remapDismissed(props.row.dismissedSuspects, 'delete', idx)
+  const row = props.row
+  const step = { ...row.steps[idx] }
+  row.steps.splice(idx, 1)
+  row.dismissedSuspects = remapDismissed(row.dismissedSuspects, 'delete', idx)
   renumber()
   emit('changed')
+  showToastAction('已删除第 ' + (idx + 1) + ' 步', '撤销', () => {
+    const at = Math.min(idx, row.steps.length)
+    row.steps.splice(at, 0, step)
+    row.dismissedSuspects = remapDismissed(row.dismissedSuspects, 'insert', at)
+    renumber()
+    emit('changed')
+  })
 }
 function moveRow(idx: number, dir: -1 | 1): void {
   const j = idx + dir
@@ -80,10 +96,10 @@ function renumber(): void {
       <tr v-for="(s, i) in row.steps" :key="i" :class="{ suspect: isSuspect(i), flash: store.suspectFlash === i }">
         <td class="c no u-mono">{{ i + 1 }}</td>
         <td>
-          <div class="edit" contenteditable="true" @paste="onPaste" @blur="onBlur($event, i, 'action')">{{ s.action }}</div>
+          <div class="edit" contenteditable="true" @paste="onPaste" @blur="onBlur($event, i, 'action')" @keydown.esc.prevent="onEsc($event, i, 'action')">{{ s.action }}</div>
         </td>
         <td>
-          <div class="edit" contenteditable="true" @paste="onPaste" @blur="onBlur($event, i, 'expect')">{{ s.expect }}</div>
+          <div class="edit" contenteditable="true" @paste="onPaste" @blur="onBlur($event, i, 'expect')" @keydown.esc.prevent="onEsc($event, i, 'expect')">{{ s.expect }}</div>
           <div v-if="isSuspect(i)" class="sus-tag">
             <v-icon size="12">mdi-alert</v-icon>
             切分可疑 · {{ suspectReason(i) }}
@@ -128,7 +144,7 @@ function renumber(): void {
 .steps tr:last-child td { border-bottom: none; }
 .c { text-align: center; }
 .c-no { width: 48px; }
-td.no { color: var(--cn-accent); font-weight: 650; font-size: 12px; }
+td.no { color: var(--cn-accent-text); font-weight: 650; font-size: 12px; }
 .c-act { width: 42%; }
 /* 操作列：4×32 + gap6 + 盒内边距 = 138，列宽 156（v5 评审值） */
 .c-ops { width: 156px; }
@@ -150,7 +166,7 @@ tr.suspect td:first-child { box-shadow: inset 3px 0 0 var(--cn-danger); }
   background: rgba(168, 59, 52, 0.1); border-radius: 999px; padding: 2px 9px;
 }
 .v-theme--dark .sus-tag { background: rgba(255, 147, 139, 0.12); }
-.fix { margin-left: 4px; text-decoration: underline; text-underline-offset: 3px; font-size: 10.5px; color: var(--cn-accent); }
+.fix { margin-left: 4px; text-decoration: underline; text-underline-offset: 3px; font-size: 10.5px; color: var(--cn-accent-text); }
 .ops { width: 156px; padding-left: 4px; padding-right: 6px; text-align: right; }
 .steps th.c:last-child { text-align: right; }
 .ops .ops-box {

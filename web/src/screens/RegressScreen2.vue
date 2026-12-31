@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { store, doRegressGenerate, showToast } from '../store.ts'
-import { downloadBase64 } from '../api.ts'
+import { ref, computed, onMounted, watch } from 'vue'
+import { store, doRegressGenerate, showToast, showError } from '../store.ts'
+import { downloadBase64, openFolder } from '../api.ts'
 import type { RegFailCase } from '../types.ts'
 
 // 回归测试说明 第 2 步（F11/13）：不通过用例勾选 → 生成 → 结果卡
@@ -13,6 +13,46 @@ onMounted(() => {
   // 默认全选命中用例（未匹配项本就不在 types 里，不参与勾选）
   selected.value = [...allRowKeys.value]
 })
+
+/** 搜索（按用例名称 / 标识 / 所属测试项过滤；只影响显示，不影响勾选） */
+const q = ref('')
+const shownTypes = computed(() => {
+  const d = store.regressDraft
+  if (d === null) return []
+  const k = q.value.trim().toLowerCase()
+  if (k === '') return d.types
+  return d.types
+    .map(t => ({ ...t, cases: t.cases.filter(c => (c.mingcheng + ' ' + c.caseId + ' ' + c.itemName + ' ' + c.itemId).toLowerCase().includes(k)) }))
+    .filter(t => t.cases.length > 0)
+})
+const shownCount = computed(() => shownTypes.value.reduce((n, t) => n + t.cases.length, 0))
+/** 用例多时只渲染前 200 个，点「再显示」继续；搜索或草稿变了回到前 200 个 */
+const ROW_STEP = 200
+const limit = ref(ROW_STEP)
+const visibleTypes = computed(() => {
+  let left = limit.value
+  const out: Array<{ typeName: string; reqChapter: string; cases: RegFailCase[] }> = []
+  for (const t of shownTypes.value) {
+    if (left <= 0) break
+    const cases = t.cases.slice(0, left)
+    out.push({ typeName: t.typeName, reqChapter: t.reqChapter, cases: cases })
+    left -= cases.length
+  }
+  return out
+})
+const hiddenCount = computed(() => shownCount.value - visibleTypes.value.reduce((n, t) => n + t.cases.length, 0))
+watch([q, () => store.regressDraft], () => { limit.value = ROW_STEP })
+
+/** 在文件管理器里打开产物所在文件夹（服务端只接受数据目录内的路径） */
+async function reveal(path: string | undefined): Promise<void> {
+  if (path === undefined || path === '') return
+  try {
+    const r = await openFolder(path)
+    if (!r.ok) showError(r.error ?? '无法打开文件夹')
+  } catch {
+    showError('无法打开文件夹：服务未响应')
+  }
+}
 
 function toggle(c: RegFailCase): void {
   const i = selected.value.indexOf(c.rowKey)
@@ -75,6 +115,7 @@ function regenerate(): void {
             <div class="rc-path">{{ f.path }}</div>
           </div>
           <span class="rc-size">{{ f.sizeKB }} KB</span>
+          <button v-if="f.path" type="button" class="link" @click="reveal(f.path)">打开所在文件夹</button>
           <v-btn v-if="f.doc" size="small" variant="tonal" color="primary" @click="download(f)">
             <v-icon size="15" class="mr-1">mdi-download</v-icon>下载
           </v-btn>
@@ -105,6 +146,11 @@ function regenerate(): void {
           {{ allSelected ? '取消全选' : '全选' }}
         </v-btn>
         <span class="count">已勾选 <b>{{ selected.length }}</b> / {{ allRowKeys.length }} 个用例</span>
+        <v-text-field
+          v-model="q" placeholder="搜索用例名称 / 标识 / 测试项" prepend-inner-icon="mdi-magnify"
+          variant="solo-filled" density="compact" hide-details flat clearable class="q"
+        />
+        <span v-if="q.trim() !== ''" class="count">显示 {{ shownCount }} / {{ allRowKeys.length }}</span>
         <v-spacer />
         <v-btn color="primary" size="large" rounded="pill" :loading="store.regressGenerating" @click="generate">
           生成回归测试说明<v-icon size="17" class="ml-2">mdi-file-word-box</v-icon>
@@ -120,7 +166,8 @@ function regenerate(): void {
       </div>
 
       <!-- 类型分组清单 -->
-      <div v-for="t in store.regressDraft.types" :key="t.typeName" class="group glass">
+      <div v-if="shownTypes.length === 0" class="no-match">没有匹配「{{ q.trim() }}」的用例</div>
+      <div v-for="t in visibleTypes" :key="t.typeName" class="group glass">
         <div class="g-head">
           <v-icon size="15" color="primary">mdi-bookmark-outline</v-icon>
           <b>{{ t.typeName }}</b>
@@ -130,7 +177,7 @@ function regenerate(): void {
           v-for="c in t.cases" :key="c.rowKey"
           class="row" :class="{ on: checked(c) }"
           role="checkbox" :aria-checked="checked(c)" tabindex="0"
-          @click="toggle(c)" @keydown.enter="toggle(c)"
+          @click="toggle(c)" @keydown.enter="toggle(c)" @keydown.space.prevent="toggle(c)"
         >
           <span class="cb" :class="{ on: checked(c) }" aria-hidden="true">
             <v-icon v-if="checked(c)" size="13">mdi-check</v-icon>
@@ -146,6 +193,9 @@ function regenerate(): void {
           </div>
         </div>
       </div>
+      <button v-if="hiddenCount > 0" type="button" class="u-more" @click="limit += ROW_STEP">
+        再显示 {{ Math.min(ROW_STEP, hiddenCount) }} 个用例（已显示 {{ shownCount - hiddenCount }} / {{ shownCount }}）
+      </button>
 
       <div class="foot">用例属性一律「继承」（沿用上一轮步骤原文）；未勾选的用例不出现在产物中。</div>
     </template>
@@ -159,12 +209,19 @@ function regenerate(): void {
 .hero h1 { margin: 0; font-family: var(--cn-font-display); font-size: 24px; font-weight: 650; letter-spacing: -0.025em; color: var(--cn-fg); }
 .hero p { margin: 7px 0 0; color: var(--cn-muted); font-size: 12px; line-height: 1.7; }
 .hero p b { color: var(--cn-fg-soft); font-weight: 600; }
-.back1 { margin-left: 10px; border: 0; background: none; color: var(--cn-accent); font-size: 11.5px; cursor: pointer; }
+.back1 { margin-left: 10px; border: 0; background: none; color: var(--cn-accent-text); font-size: 11.5px; cursor: pointer; }
 .back1:hover { text-decoration: underline; }
 
 .toolbar { display: flex; align-items: center; gap: 12px; margin: 10px 0 12px; }
-.count { font-size: 12px; color: var(--cn-muted); }
-.count b { color: var(--cn-accent); }
+.count { font-size: 12px; color: var(--cn-muted); white-space: nowrap; }
+.q { flex: 0 1 280px; min-width: 180px; }
+.no-match { padding: 18px 14px; border: 1px dashed var(--cn-border-strong); border-radius: var(--cn-r-3); color: var(--cn-muted); font-size: 12px; text-align: center; }
+.link {
+  flex: none; border: 0; background: none; padding: 4px 2px; min-height: 24px;
+  color: var(--cn-accent-text); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.count b { color: var(--cn-accent-text); }
 
 .u-alerts { margin-bottom: 12px; border: 1px solid var(--cn-warning); border-radius: var(--cn-r-2); background: var(--cn-surface); overflow: hidden; }
 .u-row { display: flex; align-items: center; gap: 8px; padding: 9px 13px; font-size: 12px; color: var(--cn-fg-soft); }
@@ -191,7 +248,7 @@ function regenerate(): void {
 .r-id { margin-left: 8px; font-size: 11px; color: var(--cn-subtle); font-weight: 450; }
 .r-meta { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--cn-subtle); }
 .r-fail { color: var(--cn-danger-text); }
-.r-req { color: var(--cn-accent); }
+.r-req { color: var(--cn-accent-text); }
 
 .hero-empty { margin: 60px auto 0; max-width: 420px; padding: 30px 24px; }
 .result-card { padding: 18px 20px; max-width: 760px; }

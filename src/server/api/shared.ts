@@ -6,7 +6,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import PizZip from 'pizzip'
 import type { CaseRow } from '../../core/convert/rows.ts'
-import { renderTemplate, renderTemplateBatched, stripAnchorMarks, type LoopSpec } from '../../core/render/docx.ts'
+import { renderTemplate, renderTemplateBatched, renderTemplateBatchedAsync, stripAnchorMarks, type LoopSpec } from '../../core/render/docx.ts'
+import { begin, phase, tick, type Task } from './task.ts'
 import { appendLog } from '../log.ts'
 import { dataRoot } from '../store.ts'
 import { EMBEDDED_TEMPLATES } from '../assets.ts'
@@ -146,6 +147,21 @@ export function trySaveGenerated(
 /** 渲染一份 docx：分批（大数据量，内存与总数脱钩）或整体（成熟路径） */
 export function renderDoc(template: Buffer, data: Record<string, unknown>, loops: LoopSpec[], batched: boolean): Buffer {
   return batched ? renderTemplateBatched(template, data, loops) : stripAnchorMarks(renderTemplate(template, data))
+}
+
+/** 带任务通道的渲染（长任务用）：分批时每批之间让出事件循环、上报真实进度并响应取消；整体渲染按一个阶段处理 */
+export async function renderDocTask(
+  t: Task | null,
+  text: string,
+  template: Buffer,
+  data: Record<string, unknown>,
+  loops: LoopSpec[],
+  batched: boolean
+): Promise<Buffer> {
+  if (!batched) return phase(t, text, () => renderDoc(template, data, loops, false))
+  if (t === null) return renderDoc(template, data, loops, true)
+  await begin(t, text)
+  return renderTemplateBatchedAsync(template, data, loops, (done, total) => tick(t, done, total))
 }
 
 /** 测试说明的用例清单与追踪表行（工具一生成与说明↔记录转换共用） */
