@@ -89,6 +89,9 @@ export interface ConfData {
   rows: ConfRow[]
   /** 行键 → 依据材料（只给大模型用，不进报告产物） */
   evidence: Map<string, ConfEvidence>
+  /** 功能性能展示（2027-01-01）：大纲里的功能测试项与「性能指标列表」，渲染在表38 之前的两张小表 */
+  fpFuncRows: Array<{ fpNo: string; fpName: string; fpNote: string }>
+  fpPerfRows: Array<{ ppNo: string; ppText: string; ppSource: string }>
   t26Rows: T26Row[]
   /** 未测试项逐项诊断（结果页展示） */
   untestedDiag: UntestedDiag[]
@@ -576,7 +579,7 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     if (FIG_RE.test(it.reqDesc)) figReqNames.push(it.name)
     let result: string
     /** 列4 = 逐子项证明行 + 结论「经过测试，符合需求」（2026-12-25 韩总口径 + 用户看样后口径） */
-    const proof = proofText(it, myRows, key, f, proofMode)
+    const proof = proofText(it, myRows, key, f, proofMode, parsed.perfIndicators)
     const ending = proofMode === 'merged' ? '；经过测试，符合需求' : '\n经过测试，符合需求'
     // 有记录的项一律输出证明文字 + 结论（用户硬性口径：不能只剩「经过测试，符合需求」）；证明取不到时退到项名
     const body = proof !== '' ? proof : shortSubName(it.name) + '测试已执行'
@@ -749,7 +752,12 @@ export function buildConfData(parsed: ParsedOutline, first: RecordCase[], reg: R
     ...q34
   }
 
-  return { rows: out, t26Rows, vars, stats, issues: issues.issues, untestedDiag, evidence }
+  // 功能性能展示：功能列表取大纲的功能测试项（用途与说明 = 需求描述精简，没有就写「—」），性能指标取大纲「性能指标列表」
+  const fpFuncRows = parsed.items
+    .filter(it => it.typeName === '功能测试')
+    .map((it, i) => ({ fpNo: String(i + 1), fpName: it.name, fpNote: metricOf(it.reqDesc, 'brief') || '—' }))
+  const fpPerfRows = (parsed.perfIndicators ?? []).map((p, i) => ({ ppNo: String(i + 1), ppText: p.text, ppSource: p.source === '' ? '—' : p.source }))
+  return { rows: out, t26Rows, vars, stats, issues: issues.issues, untestedDiag, evidence, fpFuncRows, fpPerfRows }
 }
 
 /** 告警里的人名列表：全量太长，前 6 个 + 「等 N 项」 */

@@ -103,6 +103,8 @@ export interface RegressGenerateResponse {
   stats?: { items: number; cases: number; steps: number }
   issues?: Issue[]
   saveNote?: string
+  /** 功能性能展示写进报告的条数（表38 之前的两张小表） */
+  fp?: { funcs: number; perfs: number }
 }
 
 /** 追踪解析响应（12-追踪文档工具 v2）：统一 TraceTable + 问题清单 + 配对文档信息 */
@@ -116,6 +118,8 @@ export interface TraceParseResponse {
   outline: { name: string; hash: string } | null
   /** 配对文档的识别类型（大纲=报告表 SRS 自动填；说明=SRS 留空人工补） */
   alignKind?: 'outline' | 'spec' | null
+  /** 打开时发现项目类型不对（记录错存成说明）并已改归记录类 */
+  migrated?: boolean
   primary: { name: string; hash: string }
 }
 

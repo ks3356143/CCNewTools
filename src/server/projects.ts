@@ -76,6 +76,15 @@ export function sourceTypeOf(meta: ProjectMeta): 'outline' | 'spec' | 'record' |
   return meta.sourceType ?? 'outline'
 }
 
+/** 改项目的源文档类型（除大纲外源副本都叫 源文档.docx，不用搬文件）；项目不存在返回 false */
+export function setProjectSourceType(id: string, sourceType: 'outline' | 'spec' | 'record' | 'returnSpec'): boolean {
+  const f = loadProject(id)
+  if (f === null) return false
+  f.meta.sourceType = sourceType
+  saveProjectFile(id, f)
+  return true
+}
+
 /** 按 hash 读项目源副本：项目不存在 / 没有源副本 / 类型不符 → null（调用方各自给提示文案） */
 export function readProjectSource(
   hash: string,

@@ -1,11 +1,11 @@
-import { textOf, numPrOf, localName, bodyElements, INVISIBLE_RE, type OfficeFile } from './docx.ts'
+import { textOf, numPrOf, localName, bodyElements, children, W, INVISIBLE_RE, type OfficeFile } from './docx.ts'
 import { parseNumbering, createChapterCounter } from './numbering.ts'
 import { parseStyles, headingLevel, styleNumPr } from './styles.ts'
 import { extractItemTable } from './table.ts'
 import { parseMethod, expandSoftBreaks } from './cases.ts'
 import { parseDescription, resolveSummaries } from './describe.ts'
 import { parseCriteriaCell, resolveCriteria } from './criteria.ts'
-import { IssueCollector, KNOWN_TYPE_NAMES, STATIC_TYPE_NAMES, type ParsedOutline, type TestItem, type PathEntry } from '../domain.ts'
+import { IssueCollector, KNOWN_TYPE_NAMES, STATIC_TYPE_NAMES, type ParsedOutline, type TestItem, type PathEntry, type PerfIndicator } from '../domain.ts'
 
 export interface HeadingRef {
   level: number
@@ -34,6 +34,24 @@ function warnIfDropped(h: HeadingRef, issues: IssueCollector): void {
  * 解析大纲：定位「测试项及方法」节，产出领域模型（01 数据流）。
  * 不含业务规则（用例标识生成、动作/期望拆分都在转换层）。
  */
+/** 「性能指标列表」表（序号 | 性能指标 | 指标来源）：整篇大纲里找，不限章节；报告性能类行的「要求值」取这里 */
+function collectPerfIndicators(tbl: Element, out: PerfIndicator[]): void {
+  const rows = children(tbl, W, 'tr')
+  if (rows.length < 2) return
+  const head = children(rows[0], W, 'tc').map(c => textOf(c).replace(/\s+/g, ''))
+  const iText = head.findIndex(h => h.includes('性能指标'))
+  const iSrc = head.findIndex(h => h.includes('指标来源'))
+  if (iText < 0 || iSrc < 0) return
+  for (let i = 1; i < rows.length; i++) {
+    const cells = children(rows[i], W, 'tc')
+    if (cells.length <= Math.max(iText, iSrc)) continue
+    const text = textOf(cells[iText]).replace(/\s+/g, ' ').trim()
+    const source = textOf(cells[iSrc]).replace(/\s+/g, ' ').trim()
+    if (text === '' || text === '--') continue
+    if (!out.some(o => o.text === text && o.source === source)) out.push({ text, source })
+  }
+}
+
 export function extractOutline(office: OfficeFile, issues: IssueCollector): ParsedOutline {
   const counters = createChapterCounter(parseNumbering(office.numbering))
   const styles = parseStyles(office.styles)
@@ -44,6 +62,9 @@ export function extractOutline(office: OfficeFile, issues: IssueCollector): Pars
   let sectionLevel = 0
   let sawTable = false
   let manualChapterCount = 0
+  // 「测试项及方法」节结束后不再收测试项表，但后面还可能有性能指标列表，所以继续扫完整篇
+  let sectionDone = false
+  const perfIndicators: PerfIndicator[] = []
 
   // body 顶层元素序列（≤20MB 整份 DOM / >20MB 分块即用即弃，对消费者同构——10-大文档处理 4.3）
   for (const node of bodyElements(office)) {
@@ -84,13 +105,18 @@ export function extractOutline(office: OfficeFile, issues: IssueCollector): Pars
       }
       // 被顶掉的标题若无表也无子标题 = 悬空（用户写漏测试项表，2026-10-01 用户要求显式告警）。
       // 先弹栈检查再判节终止：本节最后一个悬空标题由终结本节的同级标题顶掉，不能漏
+      if (sectionDone) continue
       while (stack.length > 0 && stack[stack.length - 1].level >= lvl) {
         warnIfDropped(stack.pop()!, issues)
       }
-      if (lvl <= sectionLevel) break
+      if (lvl <= sectionLevel) { sectionDone = true; continue }
       for (const h of stack) h.hasChild = true
       stack.push({ level: lvl, num: num, text: hText })
-    } else if (tag === 'tbl' && inSection) {
+    } else if (tag === 'tbl') {
+      if (!inSection || sectionDone) {
+        collectPerfIndicators(node, perfIndicators)
+        continue
+      }
       const top = stack[stack.length - 1]
       if (top) top.sawTblAny = true
       const t = extractItemTable(node)
@@ -123,7 +149,7 @@ export function extractOutline(office: OfficeFile, issues: IssueCollector): Pars
     caseCount += it.cases.length
     for (const c of it.cases) stepCount += c.steps.length
   }
-  return { items: items, issues: issues.issues, stats: { items: items.length, cases: caseCount, steps: stepCount } }
+  return { items: items, issues: issues.issues, stats: { items: items.length, cases: caseCount, steps: stepCount }, perfIndicators: perfIndicators }
 }
 
 function assembleItem(

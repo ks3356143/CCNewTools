@@ -103,6 +103,8 @@ export interface CaseRecordTable {
   stepActuals: string[]
   /** 一格判定都没读到时的原因（空串 = 读到了或无需说明） */
   resultNote: string
+  /** 步骤表表头带「通过与否 / 实测结果」列（记录形态的标志，格值为空也算） */
+  hasResultCols: boolean
 }
 
 /**
@@ -142,6 +144,7 @@ export function parseCaseRecordTable(tbl: Element): CaseRecordTable | null {
   const stepResults: string[] = []
   const stepExpects: string[] = []
   const stepActuals: string[] = []
+  let hasResultCols = false
   /** 一格判定都没读到时的原因（报告告警点名用，避免只说「未识别到」让人无从查起） */
   let resultNote = ''
   if (headIdx >= 0) {
@@ -151,6 +154,7 @@ export function parseCaseRecordTable(tbl: Element): CaseRecordTable | null {
     const pIdx = headCells.findIndex(c => normLabel(textOf(c).trim()) === '通过与否')
     const eIdx = headCells.findIndex(c => normLabel(textOf(c).trim()) === '期望结果与评估标准')
     const aIdx = headCells.findIndex(c => normLabel(textOf(c).trim()) === '实测结果')
+    hasResultCols = pIdx >= 0 || aIdx >= 0
     for (let r = headIdx + 1; r < labelRows.length; r++) {
       const cells = labelRows[r]
       if (cells.length === 0) continue
@@ -190,8 +194,23 @@ export function parseCaseRecordTable(tbl: Element): CaseRecordTable | null {
     stepResults: stepResults,
     stepExpects: stepExpects,
     stepActuals: stepActuals,
-    resultNote: resultNote,
+    hasResultCols: hasResultCols,
+    resultNote: resultNote
   }
+}
+
+/**
+ * 文档里是否有「记录」形态的用例表：表内有「执行状态」行，或步骤表表头带「通过与否 / 实测结果」列（格值为空也算）。
+ * 说明 / 回归说明的用例表同构但没有这些；追踪工具用它拦下「把测试记录传到说明 / 大纲 / 配对位置」。
+ */
+export function hasRecordCaseTable(office: OfficeFile): boolean {
+  for (const node of bodyElements(office)) {
+    if (localName(node) !== 'tbl') continue
+    const rec = parseCaseRecordTable(node)
+    if (rec === null) continue
+    if (rec.labels.has('执行状态') || rec.hasResultCols) return true
+  }
+  return false
 }
 
 /** heading 栈节点（记录/回归说明解析共用：带层级与文本） */

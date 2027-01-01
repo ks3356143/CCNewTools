@@ -121,6 +121,11 @@ function deliver(outlineId: string, rows: PreviewRow[], data: ConfData, extra: R
   const docBuf = reportPost(renderTemplate(templateFile('报告模板.docx'), {
     confRows: rows.map(r => ({ no: r.no, source: r.source, metric: r.col3, result: r.col4 })),
     t26Rows: data.t26Rows,
+    // 功能性能展示：两张小表各有条件块，没有数据时整块不渲染
+    showFuncList: data.fpFuncRows.length > 0,
+    fpFuncRows: data.fpFuncRows,
+    showPerfList: data.fpPerfRows.length > 0,
+    fpPerfRows: data.fpPerfRows,
     ...data.vars
   }))
   const sr = trySaveGenerated(outlineId, '软件测评报告-生成.docx', docBuf)
@@ -128,6 +133,7 @@ function deliver(outlineId: string, rows: PreviewRow[], data: ConfData, extra: R
     ok: true,
     ...(sr.note ? { saveNote: sr.note } : {}),
     files: [{ ...sr.info, doc: docBuf.toString('base64') }],
+    fp: { funcs: data.fpFuncRows.length, perfs: data.fpPerfRows.length },
     ...extra
   })
 }

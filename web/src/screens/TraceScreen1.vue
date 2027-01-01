@@ -39,6 +39,9 @@ function moveTab(dir: number): void {
 const needAlign = computed(() => traceNeedsOutline(store.traceType))
 const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
 const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
+/** 文件名中间截断：前半段可省略，后半段（带扩展名与版本号）始终显示 */
+function nameHead(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(0, -6) : '' }
+function nameTail(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(-6) : s }
 
 /** 最近项目按 tab 源类型过滤（outline 大纲项目两个大纲 tab 共用） */
 const wantType = computed<'outline' | 'record' | 'returnSpec'>(() =>
@@ -245,25 +248,27 @@ function issueCounts(): string {
       <div :key="store.traceType" class="tab-body">
         <p class="tab-hint">{{ tab.hint }}</p>
 
+    <div class="steps" :class="{ two: needAlign }">
     <!-- 大纲配对（报告/回归说明 tab） -->
     <div v-if="needAlign" class="align" :class="{ miss: alignPulse }">
       <div class="a-head">
-        <v-icon size="16" color="primary">mdi-file-document-outline</v-icon>
-        <span>第 1 步 · 配对大纲<b class="req">*</b></span>
-        <span class="a-note">从项目库选大纲或说明，或上传新文档自动识别；说明作源时 SRS 列留空人工补</span>
+        <span class="b-no">1</span>
+        <span class="b-title">配对大纲<b class="req">*</b></span>
+        <span class="b-state" :class="{ on: !!alignLabel }">{{ alignLabel ? '已就绪' : '待选' }}</span>
       </div>
+      <div class="a-note">从项目库选大纲或说明，或上传新文档自动识别；说明作源时 SRS 列留空人工补</div>
       <div class="a-body">
         <div class="a-picked">
           <template v-if="alignLabel">
             <v-icon size="15" color="success">mdi-check-circle</v-icon>
-            <span class="a-name">{{ stripDocx(alignLabel) }}</span>
+            <span class="a-name"><span class="b-name-h">{{ nameHead(alignLabel) }}</span><span class="b-name-t">{{ nameTail(alignLabel) }}</span></span>
             <v-btn size="x-small" variant="text" @click="resetAlign">重选</v-btn>
           </template>
           <template v-else>
             <span class="a-empty">未选择</span>
           </template>
         </div>
-        <v-btn size="small" variant="tonal" color="primary" @click="pickOutline">
+        <v-btn class="b-up" size="small" variant="tonal" color="primary" @click="pickOutline">
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传新大纲
         </v-btn>
       </div>
@@ -291,7 +296,12 @@ function issueCounts(): string {
     <input ref="outlineInput" id="trace-outline" type="file" accept=".docx" hidden @change="onOutlineFile" />
 
     <!-- 主文档上传 -->
-    <div v-if="needAlign" class="step-label">第 2 步 · 上传{{ tab.doc }}</div>
+    <div class="main-doc" :class="{ card: needAlign }">
+      <div v-if="needAlign" class="a-head">
+        <span class="b-no">2</span>
+        <span class="b-title">上传{{ tab.doc }}</span>
+        <span class="b-state" :class="{ on: phase === 'done' }">{{ phase === 'done' ? '已就绪' : phase === 'staged' ? '待配对' : '待选' }}</span>
+      </div>
     <UploadZone
       class="uz-block"
       input-id="trace-record"
@@ -312,6 +322,8 @@ function issueCounts(): string {
       @select="onRecord"
       @cancel="cancelProgress"
     />
+    </div>
+    </div>
 
     <!-- 最近项目（按 tab 类型过滤） -->
     <div v-if="visibleProjects.length > 0" class="projects">
@@ -351,7 +363,7 @@ function issueCounts(): string {
         <v-alert type="success" variant="tonal" rounded="lg" density="compact" class="ok-alert">
           <span>
             解析完成，识别 <b>{{ store.traceStats.cases }}</b> 个用例，追踪表 <b>{{ store.traceSpec?.rows.length ?? 0 }}</b> 行{{ issueCounts() }}
-            <span v-if="store.traceAlignOutline">；配对{{ store.traceAlignKind === 'spec' ? '说明（SRS 列留空人工补）' : '大纲' }} <b>{{ stripDocx(store.traceAlignOutline.name) }}</b></span>
+            <span v-if="needAlign && store.traceAlignOutline">；配对{{ store.traceAlignKind === 'spec' ? '说明（SRS 列留空人工补）' : '大纲' }} <b>{{ stripDocx(store.traceAlignOutline.name) }}</b></span>
           </span>
         </v-alert>
         <IssueList :issues="store.traceIssues" />
@@ -419,15 +431,15 @@ function issueCounts(): string {
 }
 .a-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--cn-fg); }
 .a-head .req { color: var(--cn-danger); margin-left: 1px; }
-.a-note { font-weight: 450; font-size: 11px; color: var(--cn-muted); }
+.a-note { display: block; margin-top: 4px; line-height: 1.6; font-weight: 450; font-size: 11px; color: var(--cn-muted); }
 .a-body { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; gap: 10px; }
 .a-picked { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.a-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--cn-fg-soft); }
+.a-name { display: flex; min-width: 0; flex: 1; font-size: 12px; color: var(--cn-fg-soft); }
 .a-empty { font-size: 11.5px; color: var(--cn-subtle); }
 .a-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .a-item {
   display: inline-flex; align-items: center; gap: 6px;
-  max-width: 300px; padding: 4px 9px;
+  max-width: 100%; padding: 4px 9px;
   border: 1px solid var(--cn-border); border-radius: var(--cn-r-1);
   background: var(--cn-surface); color: var(--cn-muted);
   font-size: 11.5px; cursor: pointer;
@@ -445,7 +457,7 @@ function issueCounts(): string {
 }
 .a-x:hover { color: var(--cn-danger); background: var(--cn-surface-soft); }
 .a-x.armed { color: #fff; background: var(--cn-danger); }
-.a-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-item-tag {
   flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1);
   background: var(--cn-accent-soft); color: var(--cn-accent-text);
@@ -456,6 +468,27 @@ function issueCounts(): string {
 /* ---- 两个文件时的步骤标签、配对区提示 ---- */
 .step-label { margin-top: 14px; font-size: 12.5px; font-weight: 600; color: var(--cn-fg); }
 .uz-block { margin-top: 10px; }
+/* 两段上传（配对大纲 + 主文档）：宽屏左右并排、卡片头与工具四一致，窄屏竖排（2027-01-01） */
+.steps.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; margin-top: 12px; }
+.steps.two > * { min-width: 0; }
+.steps.two .align, .steps.two .uz-block { margin-top: 0; }
+.main-doc { min-width: 0; display: flex; flex-direction: column; }
+.main-doc.card { padding: 12px 14px 14px 16px; border: 1px solid var(--cn-accent-line); border-radius: var(--cn-r-2); background: var(--cn-surface); box-shadow: inset 2px 0 0 var(--cn-accent); }
+.main-doc .uz-block { flex: 1; }
+.b-no { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--cn-border-strong); border-radius: var(--cn-r-1); font-size: 11px; font-weight: 500; color: var(--cn-muted); }
+.b-title { white-space: nowrap; }
+.b-state { margin-left: auto; flex: none; padding: 1px 7px; border-radius: var(--cn-r-1); font-size: 11px; font-weight: 500; background: var(--cn-surface-soft); color: var(--cn-subtle); }
+.b-state.on { background: var(--cn-success-soft); color: var(--cn-success-text); }
+.steps.two .a-body { flex-direction: column; align-items: stretch; gap: 8px; }
+.steps.two .a-picked { flex: none; }
+.steps.two .b-up { width: 100%; }
+.b-name-h { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-name-t { flex: none; white-space: nowrap; }
+@media (max-width: 1080px) {
+  .steps.two { grid-template-columns: 1fr; }
+  .steps.two .a-body { flex-direction: row; align-items: center; }
+  .steps.two .b-up { width: auto; }
+}
 .align.miss { animation: align-pulse 0.85s var(--cn-ease-out) 2; }
 @keyframes align-pulse {
   0%, 100% { border-color: var(--cn-accent-line); box-shadow: none; }

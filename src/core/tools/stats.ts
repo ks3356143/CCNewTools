@@ -58,7 +58,8 @@ function blockOf(entries: Array<{ typeName: string; count: number }>): CountBloc
   return { total: total, dynamic: dynamic, byType: order.map(n => ({ typeName: n, count: byName.get(n)! })) }
 }
 
-export function countDocStats(buf: Buffer, round: StatsRound, issues: IssueCollector): DocStats {
+function* statsStages(buf: Buffer, round: StatsRound, issues: IssueCollector): Generator<string, DocStats> {
+  yield '正在试解析大纲…'
   // 非大纲文档没有「测试项及方法」章节，extractOutline 会抛错；抛错前不写任何告警（表格分支受 inSection 限制），
   // 所以直接用真实收集器试一次即可，不必二次解析
   let parsed: ParsedOutline | null = null
@@ -81,13 +82,33 @@ export function countDocStats(buf: Buffer, round: StatsRound, issues: IssueColle
     return finish('outline', round, blockOf(itemEntries), blockOf(caseEntries), blockOf(stepEntries), caseEntries, issues)
   }
 
+  yield '正在解析用例表…'
   const scan = extractDocCases(buf, DEFAULT_PARAMS, issues)
   if (scan.cases.length === 0) {
     throw new Error('未识别到测试项或用例表，请确认上传的是测试大纲 / 测试说明 / 测试记录')
   }
   const caseEntries = scan.cases.map(r => ({ typeName: r.typeName, count: 1 }))
   const stepEntries = scan.cases.map(r => ({ typeName: r.typeName, count: r.steps.length }))
+  yield '正在统计…'
   return finish('doc', round, null, blockOf(caseEntries), blockOf(stepEntries), caseEntries, issues)
+}
+
+export function countDocStats(buf: Buffer, round: StatsRound, issues: IssueCollector): DocStats {
+  const it = statsStages(buf, round, issues)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+  }
+}
+
+/** 分阶段版：每个子步骤之前 await between（服务端据此让出事件循环、查取消、换阶段文字）；结果与同步版相同 */
+export async function countDocStatsStaged(buf: Buffer, round: StatsRound, issues: IssueCollector, between: (text: string) => Promise<void>): Promise<DocStats> {
+  const it = statsStages(buf, round, issues)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+    await between(r.value)
+  }
 }
 
 function finish(

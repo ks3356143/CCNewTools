@@ -34,6 +34,9 @@ let outlineFileRef: File | null = null
 
 const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
 const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
+/** 文件名中间截断：前半段可省略，后半段（带扩展名与版本号）始终显示 */
+function nameHead(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(0, -6) : '' }
+function nameTail(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(-6) : s }
 const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline')))
 const recordProjects = computed(() => dedupeByName(store.projects.filter(p => p.sourceType === 'record')))
 /** 配对候选与最近记录默认各列前 8 个，其余收在「展开全部」后面 */
@@ -277,25 +280,27 @@ async function clearAll(): Promise<void> {
       <p>配对测试大纲，上传测试记录，筛出<b>不通过的用例</b>，生成 4.1 回归测试需求 / 5 用例概述 / 6 测试用例三章。</p>
     </div>
 
+    <div class="steps two">
     <!-- 配对大纲（必选） -->
     <div class="align" :class="{ miss: alignPulse }">
       <div class="a-head">
-        <v-icon size="16" color="primary">mdi-file-document-outline</v-icon>
-        <span>第 1 步 · 配对测试大纲<b class="req">*</b></span>
-        <span class="a-note">从项目库选择大纲，或上传新大纲（4.1 需求表的名称/标识/优先级/追踪关系/需求描述全部原文照抄自大纲）</span>
+        <span class="b-no">1</span>
+        <span class="b-title">配对测试大纲<b class="req">*</b></span>
+        <span class="b-state" :class="{ on: !!alignLabel }">{{ alignLabel ? '已就绪' : '待选' }}</span>
       </div>
+      <div class="a-note">从项目库选择大纲，或上传新大纲（4.1 需求表的名称/标识/优先级/追踪关系/需求描述全部原文照抄自大纲）</div>
       <div class="a-body">
         <div class="a-picked">
           <template v-if="alignLabel">
             <v-icon size="15" color="success">mdi-check-circle</v-icon>
-            <span class="a-name">{{ stripDocx(alignLabel) }}</span>
+            <span class="a-name"><span class="b-name-h">{{ nameHead(alignLabel) }}</span><span class="b-name-t">{{ nameTail(alignLabel) }}</span></span>
             <v-btn size="x-small" variant="text" @click="resetAlign">重选</v-btn>
           </template>
           <template v-else>
             <span class="a-empty">未选择</span>
           </template>
         </div>
-        <v-btn size="small" variant="tonal" color="primary" @click="pickOutline">
+        <v-btn class="b-up" size="small" variant="tonal" color="primary" @click="pickOutline">
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传新大纲
         </v-btn>
       </div>
@@ -324,7 +329,12 @@ async function clearAll(): Promise<void> {
     <input ref="outlineInput" id="reg-outline" type="file" accept=".docx" hidden @change="onOutlineFile" />
 
     <!-- 测试记录上传 -->
-    <div class="step-label">第 2 步 · 上传测试记录</div>
+    <div class="main-doc card">
+      <div class="a-head">
+        <span class="b-no">2</span>
+        <span class="b-title">上传测试记录</span>
+        <span class="b-state" :class="{ on: phase === 'done' }">{{ phase === 'done' ? '已就绪' : phase === 'staged' ? '待配对' : '待选' }}</span>
+      </div>
     <UploadZone
       class="uz-block"
       input-id="reg-record"
@@ -344,6 +354,8 @@ async function clearAll(): Promise<void> {
       @select="onRecord"
       @cancel="cancelProgress"
     />
+    </div>
+    </div>
 
     <!-- 最近记录项目 -->
     <div v-if="recordProjects.length > 0" class="projects">
@@ -422,14 +434,14 @@ async function clearAll(): Promise<void> {
 .align { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--cn-accent-line); border-radius: var(--cn-r-2); background: var(--cn-surface); box-shadow: inset 2px 0 0 var(--cn-accent); padding-left: 16px; }
 .a-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--cn-fg); }
 .a-head .req { color: var(--cn-danger); margin-left: 1px; }
-.a-note { font-weight: 450; font-size: 11px; color: var(--cn-muted); }
+.a-note { display: block; margin-top: 4px; line-height: 1.6; font-weight: 450; font-size: 11px; color: var(--cn-muted); }
 .a-body { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; gap: 10px; }
 .a-picked { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.a-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--cn-fg-soft); }
+.a-name { display: flex; min-width: 0; flex: 1; font-size: 12px; color: var(--cn-fg-soft); }
 .a-empty { font-size: 11.5px; color: var(--cn-subtle); }
 .a-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .a-item {
-  display: inline-flex; align-items: center; gap: 0; max-width: 320px; padding: 0 0 0 9px;
+  display: inline-flex; align-items: center; gap: 0; max-width: 100%; padding: 0 0 0 9px;
   border: 1px solid var(--cn-border); border-radius: var(--cn-r-1); background: var(--cn-surface);
   color: var(--cn-muted); font-size: 11.5px;
   transition: border-color var(--cn-dur-1) var(--cn-ease-out), color var(--cn-dur-1) var(--cn-ease-out);
@@ -441,7 +453,7 @@ async function clearAll(): Promise<void> {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 2px 4px 0;
   border: 0; background: none; color: inherit; font-size: inherit; cursor: pointer; text-align: left;
 }
-.a-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-item-tag { flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1); background: var(--cn-accent-soft); color: var(--cn-accent-text); }
 
 /* 测试信息卡片：字段复用 ParamsCard（headless），页内固定两列 */
@@ -474,6 +486,27 @@ async function clearAll(): Promise<void> {
 /* ---- 两个文件时的步骤标签、配对区提示 ---- */
 .step-label { margin-top: 14px; font-size: 12.5px; font-weight: 600; color: var(--cn-fg); }
 .uz-block { margin-top: 10px; }
+/* 两段上传（配对大纲 + 主文档）：宽屏左右并排、卡片头与工具四一致，窄屏竖排（2027-01-01） */
+.steps.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; margin-top: 12px; }
+.steps.two > * { min-width: 0; }
+.steps.two .align, .steps.two .uz-block { margin-top: 0; }
+.main-doc { min-width: 0; display: flex; flex-direction: column; }
+.main-doc.card { padding: 12px 14px 14px 16px; border: 1px solid var(--cn-accent-line); border-radius: var(--cn-r-2); background: var(--cn-surface); box-shadow: inset 2px 0 0 var(--cn-accent); }
+.main-doc .uz-block { flex: 1; }
+.b-no { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--cn-border-strong); border-radius: var(--cn-r-1); font-size: 11px; font-weight: 500; color: var(--cn-muted); }
+.b-title { white-space: nowrap; }
+.b-state { margin-left: auto; flex: none; padding: 1px 7px; border-radius: var(--cn-r-1); font-size: 11px; font-weight: 500; background: var(--cn-surface-soft); color: var(--cn-subtle); }
+.b-state.on { background: var(--cn-success-soft); color: var(--cn-success-text); }
+.steps.two .a-body { flex-direction: column; align-items: stretch; gap: 8px; }
+.steps.two .a-picked { flex: none; }
+.steps.two .b-up { width: 100%; }
+.b-name-h { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-name-t { flex: none; white-space: nowrap; }
+@media (max-width: 1080px) {
+  .steps.two { grid-template-columns: 1fr; }
+  .steps.two .a-body { flex-direction: row; align-items: center; }
+  .steps.two .b-up { width: auto; }
+}
 .align.miss { animation: info-pulse 0.85s var(--cn-ease-out) 2; }
 .a-err { margin-top: 8px; font-size: 12px; color: var(--cn-danger); }
 .a-wait { margin-top: 8px; font-size: 12px; color: var(--cn-warning-text); font-weight: 550; }

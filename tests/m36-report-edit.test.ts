@@ -199,7 +199,8 @@ describe.skipIf(!HAS_REPORT_TPL)('M36 /api/report 生成与导出（需报告模
     expect(text).toContain('人工改的列3')
     expect(text).toContain('人工改的列4')
     expect(text).toContain('第二行')
-    expect(text).not.toContain(row.rule3)
+    // 规则版列3 原文只允许出现在表38 之前的「功能列表」（用途与说明取需求描述），表38 里必须是人工改过的值
+    expect(text.slice(text.indexOf('表38'))).not.toContain(row.rule3)
   })
 
   test('重新生成沿用已保存的编辑', async () => {

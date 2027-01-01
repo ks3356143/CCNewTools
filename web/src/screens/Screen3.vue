@@ -9,7 +9,8 @@ const showLog = ref(false)
 /** 真实阶段记录（服务端每一步的文字 + 到达时的已用时），完成页「查看生成日志」用 */
 const log = ref<Array<{ text: string; at: number }>>([])
 watch(() => progress.value.text, text => {
-  if (phase.value !== 'gen' || text === '') return
+  // 第一秒内的文字（占位「正在准备生成…」和一闪而过的阶段）不记：生成很快时日志只显示「生成很快，没有记录到阶段」
+  if (phase.value !== 'gen' || text === '' || progress.value.elapsed < 1) return
   const last = log.value[log.value.length - 1]
   if (last !== undefined && last.text === text) return
   log.value.push({ text: text, at: progress.value.elapsed })

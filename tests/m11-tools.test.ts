@@ -12,7 +12,9 @@ import { convertToTemplateData } from '../src/core/convert/index.ts'
 import { DEFAULT_PARAMS, IssueCollector, type GlobalParams, type ParsedOutline, type TestItem, type RawCase } from '../src/core/domain.ts'
 import type { CaseRow } from '../src/core/convert/rows.ts'
 import { extractDocCases } from '../src/core/tools/doc2doc.ts'
-import { swapCaseTables } from '../src/core/tools/swap.ts'
+import { swapCaseTables, swapCaseTablesStaged } from '../src/core/tools/swap.ts'
+import { cleanupDocx, cleanupDocxStaged } from '../src/core/tools/cleanup.ts'
+import { countDocStats, countDocStatsStaged } from '../src/core/tools/stats.ts'
 import { fillCells, clearCells, extractCells } from '../src/core/tools/cells.ts'
 import { readDocXml, bodyChunks, isTableChunk, chunkElement } from '../src/core/tools/xmlio.ts'
 import { readDocx, bodyElements, localName, textOf, W, children } from '../src/core/parse/docx.ts'
@@ -263,6 +265,39 @@ describe('doc2doc：扫描用例表 → 数据 + 区间', () => {
     expect(scan.cases[0].head2).toBe('L2')
     expect(scan.cases[0].head9).toBe('L9')
     expect(issues.issues.some(i => i.code === 'PATH_TOO_DEEP')).toBe(true)
+  })
+})
+
+describe('分阶段版与同步版结果一致（长任务在子步骤之间响应取消）', () => {
+  /** 产物里凡是在源文档中存在的 part，条目修改时间都保持原样（不取当前时间，同步版与分阶段版才能逐字节相同） */
+  function expectDatesKept(src: Buffer, out: Buffer): void {
+    const s = new PizZip(src)
+    for (const [name, f] of Object.entries(new PizZip(out).files)) {
+      const o = s.file(name)
+      if (o !== null) expect(f.date.getTime()).toBe(o.date.getTime())
+    }
+  }
+
+  test('原地换表 / 外发清理 / 统计：逐字节相同', async () => {
+    const { spec } = products()
+    const scan = extractDocCases(spec, PARAMS, new IssueCollector())
+    const rendered = renderTarget('spec2rec', scan.cases)
+    const a = swapCaseTables(spec, scan, rendered, 'spec2rec')
+    const texts: string[] = []
+    const b = await swapCaseTablesStaged(spec, scan, rendered, 'spec2rec', async (t) => { texts.push(t) })
+    expect(b.swapped).toBe(a.swapped)
+    expect(b.doc.equals(a.doc)).toBe(true)
+    expectDatesKept(spec, a.doc)
+    expect(texts.length).toBeGreaterThan(1)
+    const opts = { acceptRevisions: true, clearComments: true, clearProps: true }
+    const c = cleanupDocx(spec, opts)
+    const d = await cleanupDocxStaged(spec, opts, async () => {})
+    expect(d.stats).toEqual(c.stats)
+    expect(d.doc.equals(c.doc)).toBe(true)
+    expectDatesKept(spec, c.doc)
+    const e = countDocStats(spec, 'first', new IssueCollector())
+    const f = await countDocStatsStaged(spec, 'first', new IssueCollector(), async () => {})
+    expect(f).toEqual(e)
   })
 })
 

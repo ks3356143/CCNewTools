@@ -462,6 +462,7 @@ export async function doTraceParse(file: File, outline?: { hash?: string; file?:
       resetTraceParse() // 失败 = 没有解析结果：上一次成功的表不能留在内存里冒充本次结果
       store.traceLastError = res.error ?? '解析失败'
       showError(store.traceLastError)
+      if (res.migrated === true) void loadProjects() // 配对候选其实是记录，已改归：刷新列表
       return
     }
     applyTraceResult(res)
@@ -488,6 +489,7 @@ export async function openTraceProject(id: string): Promise<boolean> {
       resetTraceParse()
       store.traceLastError = res.error ?? '打开失败'
       showError(store.traceLastError)
+      if (res.migrated === true) void loadProjects() // 项目已改归别的页签：刷新最近项目列表
       return false
     }
     applyTraceResult(res)

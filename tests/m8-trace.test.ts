@@ -6,6 +6,9 @@ import PizZip from 'pizzip'
 import { DOMParser } from '@xmldom/xmldom'
 import { buildDocxBuffer, itemTable, recordTable as recordTableOf, DESC, METHOD } from './helpers/ooxml.ts'
 import { handle } from '../src/server/app.ts'
+import { listProjects, recordParse } from '../src/server/projects.ts'
+import { sha132 } from '../src/core/persistence.ts'
+import { traceEditsKey } from '../web/src/traceEdits.ts'
 import { renderTemplate, stripAnchorMarks } from '../src/core/render/docx.ts'
 import { applyVmergeToDocx } from '../src/core/render/vmerge.ts'
 import { buildTraceTable, TYPE_VARS } from '../src/core/trace/build.ts'
@@ -258,6 +261,137 @@ describe('M8 /api/trace/parse（四 tab 第 1 步）', () => {
   test('未知类型 → 400', async () => {
     const r = await postForm('/api/trace/parse', formWithFile('bogus', sampleOutline(), 'x.docx'))
     expect(r.status).toBe(400)
+  })
+})
+
+describe('M8 追踪走查修复（2027-01-01）', () => {
+  const outlineForm = (): FormData => {
+    const f = new FormData()
+    f.append('file', new File([new Uint8Array(sampleOutline())], '大纲T.docx'))
+    return f
+  }
+
+  test('open：记录项目回 report，与上传解析算出同一个手工修改留存键', async () => {
+    const pr = await (await fetch(URL0 + '/api/parse', { method: 'POST', body: outlineForm() })).json()
+    const form = new FormData()
+    form.append('mode', 'report')
+    form.append('file', new File([new Uint8Array(sampleRecord())], '记录T.docx'))
+    form.append('outlineHash', pr.outline.hash)
+    const r = await postForm('/api/trace/parse', form)
+    expect(r.status).toBe(200)
+    expect(r.body.traceType).toBe('report')
+    const o = await (await fetch(URL0 + '/api/trace/open', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: r.body.primary.hash.slice(0, 12) })
+    })).json()
+    expect(o.ok).toBe(true)
+    expect(o.traceType).toBe('report')
+    expect(traceEditsKey(o.traceType, o.primary.hash, o.outline?.hash ?? null))
+      .toBe(traceEditsKey(r.body.traceType, r.body.primary.hash, r.body.outline?.hash ?? null))
+  })
+
+  test('spec / outline：上传测试记录 → 400 点名，不建说明项目', async () => {
+    for (const mode of ['spec', 'outline']) {
+      const r = await postForm('/api/trace/parse', formWithFile(mode, sampleRecord(), '记录X.docx'))
+      expect(r.status).toBe(400)
+      expect(r.body.ok).toBe(false)
+      expect(r.body.error).toContain('测试记录')
+    }
+    expect(listProjects().some(p => p.name === '记录X.docx')).toBe(false)
+  })
+
+  test('report：配对文档传测试记录 → 400', async () => {
+    const form = new FormData()
+    form.append('mode', 'report')
+    form.append('file', new File([new Uint8Array(sampleRecord())], '记录Y.docx'))
+    form.append('outlineFile', new File([new Uint8Array(sampleRecord())], '记录Z.docx'))
+    const r = await postForm('/api/trace/parse', form)
+    expect(r.status).toBe(400)
+    expect(r.body.error).toContain('测试记录')
+  })
+
+  test('spec：真正的测试说明（无执行状态 / 通过与否）照常解析', async () => {
+    const spec = buildDocxBuffer({
+      content: [
+        { kind: 'p', para: { text: '测试说明', heading: 1 } },
+        { kind: 'p', para: { text: '测试用例', heading: 2, numId: 1, ilvl: 1 } },
+        {
+          kind: 'tbl',
+          rows: [
+            [{ text: '测试用例名称' }, { text: '用例一' }, { text: '标识' }, { text: 'YL_A_B_001' }],
+            [{ text: '追踪关系' }, { text: '软件测试依据：软件测评大纲\n测试需求分析：6.2.1.1 某测试项\n测试需求标识：XQ_A_B' }],
+            [{ text: '序号' }, { text: '输入及操作' }, { text: '期望结果与评估标准' }],
+            [{ text: '1' }, { text: '打开界面' }, { text: '显示正确' }],
+            [{ text: '终止条件' }, { text: '测试结束' }],
+            [{ text: '设计人员' }, { text: 'XX' }]
+          ]
+        }
+      ]
+    })
+    const r = await postForm('/api/trace/parse', formWithFile('spec', spec, '说明T.docx'))
+    expect(r.status).toBe(200)
+    expect(r.body.traceType).toBe('spec')
+    expect((r.body.spec as TraceTable).rows.length).toBe(1)
+  })
+
+  test('spec：没有「执行状态」行、判定列全空的记录也拦（按列判定，不看格值）', async () => {
+    const bare = buildDocxBuffer({
+      content: [
+        { kind: 'p', para: { text: '测试记录', heading: 1 } },
+        {
+          kind: 'tbl',
+          rows: [
+            [{ text: '测试用例名称' }, { text: '用例一' }, { text: '标识' }, { text: 'YL_A_B_001' }],
+            [{ text: '追踪关系' }, { text: '软件测试依据：软件测评大纲\n测试需求分析：6.2.1.1 某测试项\n测试需求标识：XQ_A_B' }],
+            [{ text: '序号' }, { text: '输入及操作' }, { text: '期望结果与评估标准' }, { text: '实测结果' }, { text: '通过与否' }],
+            [{ text: '1' }, { text: '打开界面' }, { text: '显示正确' }, { text: '' }, { text: '' }]
+          ]
+        }
+      ]
+    })
+    const r = await postForm('/api/trace/parse', formWithFile('spec', bare, '空记录.docx'))
+    expect(r.status).toBe(400)
+    expect(r.body.error).toContain('测试记录')
+  })
+
+  test('open：旧记录错存成说明项目 → 改归记录类并点名', async () => {
+    const old = buildDocxBuffer({
+      content: [
+        { kind: 'p', para: { text: '测试记录', heading: 1 } },
+        sampleRecordTable('YL_OLD_001', '旧用例', ['通过'], '/')
+      ]
+    })
+    const hash = sha132(new Uint8Array(old))
+    const id = hash.slice(0, 12)
+    recordParse('旧记录.docx', hash, new Uint8Array(old), { items: 1, cases: 1, steps: 1 }, 'spec')
+    expect(listProjects().find(p => p.id === id)?.sourceType).toBe('spec')
+    const res = await fetch(URL0 + '/api/trace/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) })
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.migrated).toBe(true)
+    expect(body.error).toContain('测试记录')
+    expect(listProjects().find(p => p.id === id)?.sourceType).toBe('record')
+  })
+
+  test('配对候选：错存成说明项目的旧记录 → 改归记录类并点名', async () => {
+    const old = buildDocxBuffer({
+      content: [
+        { kind: 'p', para: { text: '测试记录', heading: 1 } },
+        sampleRecordTable('YL_OLD_002', '旧用例二', ['通过'], '/')
+      ]
+    })
+    const hash = sha132(new Uint8Array(old))
+    const id = hash.slice(0, 12)
+    recordParse('旧记录2.docx', hash, new Uint8Array(old), { items: 1, cases: 1, steps: 1 }, 'spec')
+    const form = new FormData()
+    form.append('mode', 'report')
+    form.append('file', new File([new Uint8Array(sampleRecord())], '记录T.docx'))
+    form.append('outlineHash', hash)
+    const r = await postForm('/api/trace/parse', form)
+    expect(r.status).toBe(400)
+    expect(r.body.migrated).toBe(true)
+    expect(r.body.error).toContain('测试记录')
+    expect(listProjects().find(p => p.id === id)?.sourceType).toBe('record')
   })
 })
 

@@ -11,7 +11,7 @@
  */
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
 import { localName } from '../parse/docx.ts'
-import { readDocXml, bodyChunks, chunkElement, serializeEl, applyReplacements, writeDocXml, type Replacement } from './xmlio.ts'
+import { readDocXml, bodyChunks, chunkElement, serializeEl, applyReplacements, putPart, writeDocXml, type Replacement } from './xmlio.ts'
 
 export interface CleanupOptions {
   acceptRevisions: boolean
@@ -191,11 +191,13 @@ function processStoryPart(text: string, opts: CleanupOptions, stats: CleanupStat
   return { next: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + body, failed: false }
 }
 
-export function cleanupDocx(buf: Buffer, opts: CleanupOptions): CleanupResult {
+function* cleanupStages(buf: Buffer, opts: CleanupOptions): Generator<string, CleanupResult> {
+  yield '正在读取文档…'
   const { zip, xml } = readDocXml(buf)
   let docXml = xml
   const stats: CleanupStats = { revisions: 0, comments: 0, props: 0, cellMarks: 0, unparsed: 0 }
 
+  yield '正在处理正文…'
   /* ① 正文：按顶层块处理，只重序列化含标记的块 */
   if (opts.acceptRevisions || opts.clearComments) {
     const parser = new DOMParser()
@@ -215,10 +217,12 @@ export function cleanupDocx(buf: Buffer, opts: CleanupOptions): CleanupResult {
       if (needRev) acceptRevisionsIn(c.el, stats)
       if (needCmt) clearCommentsIn(c.el, stats)
       reps.push({ from: r.from, to: r.to, xml: serializeEl(c.el, docOpen) })
+      if (reps.length % 500 === 0) yield '正在处理正文…'
     }
     if (reps.length > 0) docXml = applyReplacements(xml, reps)
   }
 
+  yield '正在处理页眉页脚与批注…'
   /* ①-b 页眉/页脚/脚注/尾注：整份解析（部件小），含标记才重写 */
   if (opts.acceptRevisions || opts.clearComments) {
     for (const name of Object.keys(zip.files)) {
@@ -227,7 +231,7 @@ export function cleanupDocx(buf: Buffer, opts: CleanupOptions): CleanupResult {
       if (text === null) continue
       const r = processStoryPart(text, opts, stats)
       if (r.failed) stats.unparsed++
-      else if (r.next !== null) zip.file(name, r.next)
+      else if (r.next !== null) putPart(zip, name, r.next)
     }
   }
 
@@ -235,7 +239,7 @@ export function cleanupDocx(buf: Buffer, opts: CleanupOptions): CleanupResult {
   if (opts.acceptRevisions) {
     const settings = partText(zip, 'word/settings.xml')
     if (settings !== null && settings.includes('trackChanges')) {
-      zip.file('word/settings.xml', settings
+      putPart(zip, 'word/settings.xml', settings
         .replace(/<w:trackChanges\s*\/>/g, '')
         .replace(/<w:trackChanges\b[^>]*>[\s\S]*?<\/w:trackChanges>/g, ''))
     }
@@ -254,29 +258,49 @@ export function cleanupDocx(buf: Buffer, opts: CleanupOptions): CleanupResult {
     const rels = partText(zip, 'word/_rels/document.xml.rels')
     if (rels !== null) {
       const re = new RegExp('<Relationship\\b[^>]*Type="[^"]*/(?:' + COMMENT_REL_TYPES.join('|') + ')"[^>]*/>', 'g')
-      zip.file('word/_rels/document.xml.rels', rels.replace(re, ''))
+      putPart(zip, 'word/_rels/document.xml.rels', rels.replace(re, ''))
     }
     const ct = partText(zip, '[Content_Types].xml')
     if (ct !== null) {
-      zip.file('[Content_Types].xml', ct.replace(/<Override\b[^>]*PartName="\/word\/comments[^"]*"[^>]*\/>/g, ''))
+      putPart(zip, '[Content_Types].xml', ct.replace(/<Override\b[^>]*PartName="\/word\/comments[^"]*"[^>]*\/>/g, ''))
     }
   }
 
+  yield '正在清理文档属性…'
   /* ③ 文档属性：作者、最后修改者、修订次数、公司、管理者（标题/主题/关键词保留） */
   if (opts.clearProps) {
     const core = partText(zip, 'docProps/core.xml')
     if (core !== null) {
       const r = stripTags(core, ['dc:creator', 'cp:lastModifiedBy', 'cp:revision'])
       stats.props += r.hit
-      zip.file('docProps/core.xml', r.xml)
+      putPart(zip, 'docProps/core.xml', r.xml)
     }
     const app = partText(zip, 'docProps/app.xml')
     if (app !== null) {
       const r = stripTags(app, ['Company', 'Manager'])
       stats.props += r.hit
-      zip.file('docProps/app.xml', r.xml)
+      putPart(zip, 'docProps/app.xml', r.xml)
     }
   }
 
+  yield '正在打包…'
   return { doc: writeDocXml(zip, docXml), stats: stats }
+}
+
+export function cleanupDocx(buf: Buffer, opts: CleanupOptions): CleanupResult {
+  const it = cleanupStages(buf, opts)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+  }
+}
+
+/** 分阶段版：每个子步骤之前 await between（服务端据此让出事件循环、查取消、换阶段文字）；产物与同步版逐字节相同 */
+export async function cleanupDocxStaged(buf: Buffer, opts: CleanupOptions, between: (text: string) => Promise<void>): Promise<CleanupResult> {
+  const it = cleanupStages(buf, opts)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+    await between(r.value)
+  }
 }

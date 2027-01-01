@@ -3,7 +3,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { readDocx } from '../../core/parse/docx.ts'
-import { extractRecordCases } from '../../core/parse/record.ts'
+import { extractRecordCases, hasRecordCaseTable } from '../../core/parse/record.ts'
 import { extractReturnSpec, type ReturnSpecData } from '../../core/parse/returnspec.ts'
 import type { CaseRow } from '../../core/convert/rows.ts'
 import { applyVmergeToDocx } from '../../core/render/vmerge.ts'
@@ -13,7 +13,7 @@ import type { TraceRowVM, TraceTable } from '../../core/trace/table.ts'
 import { IssueCollector } from '../../core/domain.ts'
 import { sha132 } from '../../core/persistence.ts'
 import { loadSettings } from '../store.ts'
-import { loadProject, recordParse, recordGenerated, projectId, sourceFileOf, sourceTypeOf, isProjectId } from '../projects.ts'
+import { loadProject, recordParse, recordGenerated, projectId, sourceFileOf, sourceTypeOf, isProjectId, setProjectSourceType } from '../projects.ts'
 import { appendLog } from '../log.ts'
 import { templateFile, readTemplateGrid, fixFileName, logUploadStart, BATCH_RENDER_THRESHOLD, TRACE_LOOPS, TRACE_MODES, errMsg, readUpload, renderDocTask, trySaveGenerated, type TraceMode } from './shared.ts'
 import { begin, isCancelled, phase, taskOf } from './task.ts'
@@ -27,7 +27,7 @@ import { parseOutlineCases } from './parse.ts'
 async function resolveAlign(
   outlineHash: string,
   outlineFile: File | null
-): Promise<{ kind: 'outline'; cases: CaseRow[]; sysDocName?: string; info: { name: string; hash: string } } | { kind: 'spec'; rs: ReturnSpecData; info: { name: string; hash: string } } | { err: string }> {
+): Promise<{ kind: 'outline'; cases: CaseRow[]; sysDocName?: string; info: { name: string; hash: string } } | { kind: 'spec'; rs: ReturnSpecData; info: { name: string; hash: string } } | { err: string; migrated?: boolean }> {
   if (outlineHash !== '') {
     const p = loadProject(outlineHash.slice(0, 12))
     if (p === null || !p.meta.hasSource) {
@@ -42,7 +42,13 @@ async function resolveAlign(
     if (st === 'spec') {
       const ob = new Uint8Array(readFileSync(sourceFileOf(p.meta.id, 'spec')))
       const iss = new IssueCollector()
-      const rs = extractReturnSpec(readDocx(ob), iss)
+      const office = readDocx(ob)
+      if (hasRecordCaseTable(office)) {
+        // 修复前把测试记录存成了说明项目：改归记录类（源副本文件名不变），从「报告追踪」的最近项目里打开
+        setProjectSourceType(p.meta.id, 'record')
+        return { err: '所选配对项目是测试记录，已改归「报告追踪」；配对文档请选测试大纲或测试说明', migrated: true }
+      }
+      const rs = extractReturnSpec(office, iss)
       if (rs.cases.length === 0 && rs.items.length === 0) {
         return { err: '说明项目解析失败，请重新选择或上传' }
       }
@@ -61,7 +67,11 @@ async function resolveAlign(
       return { kind: 'outline', cases: r.cases, sysDocName: r.sysDocName, info: { name: n, hash: oh } }
     } catch {
       const iss = new IssueCollector()
-      const rs = extractReturnSpec(readDocx(ob), iss)
+      const office = readDocx(ob)
+      if (hasRecordCaseTable(office)) {
+        return { err: '配对文档是测试记录（需要测试大纲或测试说明）' }
+      }
+      const rs = extractReturnSpec(office, iss)
       if (rs.cases.length === 0 && rs.items.length === 0) {
         return { err: '配对文档既不是测试大纲也不是测试说明（未识别到测试项表格或用例表）' }
       }
@@ -109,7 +119,7 @@ export async function apiTraceParse(req: Request): Promise<Response> {
       const outlineFile = form.get('outlineFile')
       const aligned = await phase(t, '正在解析配对文档…', () => resolveAlign(String(form.get('outlineHash') ?? ''), outlineFile instanceof File ? outlineFile : null))
       if ('err' in aligned) {
-        return Response.json({ ok: false, error: aligned.err }, { status: 400 })
+        return Response.json({ ok: false, error: aligned.err, ...(aligned.migrated === true ? { migrated: true } : {}) }, { status: 400 })
       }
       if (mode === 'returnSpec' && aligned.kind === 'spec') {
         return Response.json({ ok: false, error: '回归说明追踪的配对文档请选择测试大纲（回归说明自身编号不能替代大纲章节号）' }, { status: 400 })
@@ -133,7 +143,11 @@ export async function apiTraceParse(req: Request): Promise<Response> {
         r = await phase(t, '正在解析主文档…', () => parseOutlineCases(name, hash, bytes))
       } catch (e) {
         if (isCancelled(e)) throw e
-        const rs = extractReturnSpec(readDocx(bytes), issues)
+        const office = readDocx(bytes)
+        if (hasRecordCaseTable(office)) {
+          return Response.json({ ok: false, error: mode === 'spec' ? '说明追踪需要测试说明或测试大纲（识别到的是测试记录，请切到「报告追踪」）' : '大纲追踪需要测试大纲（识别到的是测试记录，请切到「报告追踪」）' }, { status: 400 })
+        }
+        const rs = extractReturnSpec(office, issues)
         if (rs.cases.length === 0 && rs.items.length === 0) throw e
         parsedAs = 'spec'
         specAlign = rs
@@ -223,7 +237,13 @@ export async function apiTraceOpen(req: Request): Promise<Response> {
       const mode: TraceMode = st === 'spec' ? 'spec' : body.mode === 'outline' ? 'outline' : 'spec'
       if (st === 'spec') {
         const iss = new IssueCollector()
-        const rs = extractReturnSpec(readDocx(buf), iss)
+        const office = readDocx(buf)
+        if (hasRecordCaseTable(office)) {
+          // 修复前把测试记录存成了说明项目：改归记录类（源副本文件名不变），下次从「报告追踪」打开
+          setProjectSourceType(p.meta.id, 'record')
+          return Response.json({ ok: false, migrated: true, error: '该项目是测试记录，已改归「报告追踪」；请到报告追踪页签选好配对大纲后重新上传这份记录' }, { status: 400 })
+        }
+        const rs = extractReturnSpec(office, iss)
         if (rs.cases.length === 0 && rs.items.length === 0) {
           return Response.json({ ok: false, error: '说明项目解析失败，请重新上传' }, { status: 400 })
         }
@@ -247,7 +267,7 @@ export async function apiTraceOpen(req: Request): Promise<Response> {
     }
     const aligned = await phase(t, '正在解析配对文档…', () => resolveAlign(body.alignHash ?? p.meta.alignHash ?? '', null))
     if ('err' in aligned) {
-      return Response.json({ ok: false, alignMissing: true, error: '打开该项目需要重新配对文档：' + aligned.err }, { status: 400 })
+      return Response.json({ ok: false, alignMissing: true, error: '打开该项目需要重新配对文档：' + aligned.err, ...(aligned.migrated === true ? { migrated: true } : {}) }, { status: 400 })
     }
     let spec: TraceTable
     let stats: { items: number; cases: number; steps: number }
@@ -272,7 +292,7 @@ export async function apiTraceOpen(req: Request): Promise<Response> {
     }
     appendLog(`追踪打开[${st}] ` + p.meta.name + '，配对' + (aligned.kind === 'spec' ? '说明' : '大纲') + ' ' + aligned.info.name)
     return Response.json({
-      ok: true, traceType: st, spec: spec, issues: issues.issues, stats: stats,
+      ok: true, traceType: st === 'record' ? 'report' : st, spec: spec, issues: issues.issues, stats: stats,
       alignKind: aligned.kind,
       outline: aligned.info, primary: { name: p.meta.name, hash: p.meta.hash }
     })

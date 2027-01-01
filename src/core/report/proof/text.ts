@@ -1,5 +1,5 @@
 /** 列4 证明文字 · 编排：逐子项分行（lines）与合并成段（merged）。 */
-import type { TestItem } from '../../domain.ts'
+import type { PerfIndicator, TestItem } from '../../domain.ts'
 import type { CaseRow } from '../../convert/rows.ts'
 import type { ProofEvidence, ProofMode } from '../proof.ts'
 import { shortSubName, plainDesc, CLAIM_LEAD_RE } from './marks.ts'
@@ -119,9 +119,9 @@ function complexText(subs: ProofSub[], ifaceNote: boolean): string {
  *  lines=逐子项一行「子项名：结果要点」；merged=合并成段（见 mergedText）。
  *  描述给不出要点时取记录期望，再取大纲步骤期望；不编号、不写导语与计数。无子项返回空串。
  *  没匹配到记录的子项不进证明文字（2026-12-25 口径）→ 2026-12-26 用户改口：按大纲子项描述原文写出。 */
-export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: ProofEvidence, mode: ProofMode): string {
+export function proofText(it: TestItem, myRows: CaseRow[], key: string, f: ProofEvidence, mode: ProofMode, indicators: readonly PerfIndicator[] = []): string {
   if (myRows.length === 0) return ''
-  if (QUANT_TYPES.has(it.typeName)) return quantText(it, myRows, key, f, mode)
+  if (QUANT_TYPES.has(it.typeName)) return quantText(it, myRows, key, f, mode, indicators)
   const passed = f.passedCases.get(key) ?? new Set<string>()
   const failed = f.failedCases.get(key) ?? new Set<string>()
   const descById = new Map(it.description.entries.map(e => [e.itemId.toUpperCase(), e.summary]))

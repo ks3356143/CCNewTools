@@ -110,14 +110,16 @@ function prepareRawTable(chunk: string, renderedOpen: string, srcOpen: string): 
  * 把渲染产物里的用例表按序换进源文档。
  * 渲染表数与源文档命中表数不一致时**直接抛错**——宁可明确失败，不可错位替换（06 哲学）。
  */
-export function swapCaseTables(
+function* swapStages(
   srcBuf: Buffer,
   scan: DocScan,
   renderedBuf: Buffer,
   mode: 'spec2rec' | 'rec2spec'
-): SwapResult {
+): Generator<string, SwapResult> {
+  yield '正在读取源文档…'
   const src = readDocXml(srcBuf)
   const srcChunks = bodyChunks(src.xml)
+  yield '正在读取渲染产物…'
   const rendered = readDocXml(renderedBuf)
   const renderedChunks = bodyChunks(rendered.xml)
   const parser = new DOMParser()
@@ -128,6 +130,7 @@ export function swapCaseTables(
     if (!isTableChunk(chunk)) continue
     if (!isCaseTableChunk(parser, renderedChunks.docOpen, chunk)) continue
     tables.push(chunk)
+    if (tables.length % 500 === 0) yield '正在读取渲染产物…'
   }
 
   if (tables.length !== scan.ranges.length) {
@@ -137,8 +140,10 @@ export function swapCaseTables(
     )
   }
 
+  yield '正在逐表替换…'
   const reps: Replacement[] = []
   for (let i = 0; i < tables.length; i++) {
+    if (i > 0 && i % 500 === 0) yield '正在逐表替换…'
     const srcCase = scan.cases[i]
     let xml = ''
     if (mode === 'rec2spec' && srcCase.chapter === '') {
@@ -155,5 +160,30 @@ export function swapCaseTables(
     reps.push({ from: scan.ranges[i].from, to: scan.ranges[i].to, xml: xml })
   }
 
+  yield '正在写回并打包…'
   return { doc: writeDocXml(src.zip, applyReplacements(src.xml, reps)), swapped: reps.length }
+}
+
+export function swapCaseTables(srcBuf: Buffer, scan: DocScan, renderedBuf: Buffer, mode: 'spec2rec' | 'rec2spec'): SwapResult {
+  const it = swapStages(srcBuf, scan, renderedBuf, mode)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+  }
+}
+
+/** 分阶段版：每个子步骤之前 await between（服务端据此让出事件循环、查取消、换阶段文字）；产物与同步版逐字节相同 */
+export async function swapCaseTablesStaged(
+  srcBuf: Buffer,
+  scan: DocScan,
+  renderedBuf: Buffer,
+  mode: 'spec2rec' | 'rec2spec',
+  between: (text: string) => Promise<void>
+): Promise<SwapResult> {
+  const it = swapStages(srcBuf, scan, renderedBuf, mode)
+  for (;;) {
+    const r = it.next()
+    if (r.done) return r.value
+    await between(r.value)
+  }
 }

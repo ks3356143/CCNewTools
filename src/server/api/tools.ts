@@ -2,17 +2,28 @@
  * 小工具集合（工具五，15）：无状态，不进项目库；产物一律浏览器下载，同时尽力落盘副本到 数据/生成/小工具-<hash>/。
  */
 import { extractDocCases, detectDocKind } from '../../core/tools/doc2doc.ts'
-import { swapCaseTables } from '../../core/tools/swap.ts'
+import { swapCaseTables, swapCaseTablesStaged } from '../../core/tools/swap.ts'
 import { fillCells, clearCells, extractCells } from '../../core/tools/cells.ts'
 import { checkRecord } from '../../core/tools/checkup.ts'
-import { cleanupDocx } from '../../core/tools/cleanup.ts'
-import { countDocStats } from '../../core/tools/stats.ts'
+import { cleanupDocx, cleanupDocxStaged } from '../../core/tools/cleanup.ts'
+import { countDocStats, countDocStatsStaged } from '../../core/tools/stats.ts'
 
 import { IssueCollector, DEFAULT_PARAMS, type GlobalParams } from '../../core/domain.ts'
 import { sha132 } from '../../core/persistence.ts'
 import { appendLog } from '../log.ts'
 import { templateFile, logUploadStart, BATCH_RENDER_THRESHOLD, RECORD_CASE_LIMIT, SPEC_LOOPS, REC_LOOPS, errMsg, readUpload, renderDocTask, specAuxRows, trySaveGenerated } from './shared.ts'
-import { begin, isCancelled, phase, taskOf } from './task.ts'
+import { begin, isCancelled, phase, taskOf, tick, type Task } from './task.ts'
+
+/** 阶段本体自带子步骤（分阶段版）：子步骤之间让出事件循环、查取消、换阶段文字（不另计步骤）；没有任务号就直接同步跑 */
+async function staged<T>(t: Task | null, text: string, sync: () => T, run: (between: (text: string) => Promise<void>) => Promise<T>): Promise<T> {
+  if (t === null) return sync()
+  await begin(t, text)
+  return run(async (sub) => {
+    await tick(t)
+    t.text = sub
+  })
+}
+
 
 /* ------------------------------------------------------------------ *
  * 小工具集合（工具五，15-小工具集合）：无状态，不进项目库；产物一律浏览器下载，同时尽力落盘副本到 数据/生成/小工具-<hash>/
@@ -110,7 +121,7 @@ export async function apiToolsConvert(req: Request, mode: 'spec2rec' | 'rec2spec
       batched
     )
     // 原地换表：只把用例表换进源文档，封面/标题/章节号/其他表逐字节不变
-    const swapped = await phase(t, '正在替换用例表…', () => swapCaseTables(srcBuf, scan, rendered, mode))
+    const swapped = await staged(t, '正在替换用例表…', () => swapCaseTables(srcBuf, scan, rendered, mode), between => swapCaseTablesStaged(srcBuf, scan, rendered, mode, between))
     const steps = cases.reduce((a, c) => a + c.steps.length, 0)
     const outName = mode === 'rec2spec' ? '测试说明-转换.docx' : '测试记录-转换.docx'
     const { delivery, sizeKB, savedTo } = await phase(t, '正在保存产物…', () => deliverToolDoc(srcBuf, swapped.doc, outName))
@@ -263,7 +274,7 @@ export async function apiToolsCleanup(req: Request): Promise<Response> {
   try {
     const srcBuf = Buffer.from(bytes)
     const issues = new IssueCollector()
-    const r = await phase(t, '正在清理文档…', () => cleanupDocx(srcBuf, opts))
+    const r = await staged(t, '正在清理文档…', () => cleanupDocx(srcBuf, opts), between => cleanupDocxStaged(srcBuf, opts, between))
     if (r.stats.cellMarks > 0) {
       issues.warning('CLEANUP_CELL_MARKS', `有 ${r.stats.cellMarks} 处单元格插入/删除修订只剥掉了标记、单元格结构保持原样，请人工确认`)
     }
@@ -304,7 +315,7 @@ export async function apiToolsStats(req: Request): Promise<Response> {
   const round = form.get('round') === 'regress' ? 'regress' : 'first'
   try {
     const issues = new IssueCollector()
-    const stats = await phase(t, '正在统计…', () => countDocStats(Buffer.from(bytes), round, issues))
+    const stats = await staged(t, '正在统计…', () => countDocStats(Buffer.from(bytes), round, issues), between => countDocStatsStaged(Buffer.from(bytes), round, issues, between))
     appendLog(`小工具·测试项与用例统计：${name}，${stats.kind === 'outline' ? '测试大纲' : '说明/记录'}，用例 ${stats.cases.total}（步骤行口径 ${stats.stepCases.total}）`)
     return Response.json({ ok: true, stats: stats, issues: issues.issues })
   } catch (e) {

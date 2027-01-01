@@ -1,5 +1,5 @@
 /** 列4 证明文字 · 性能类（性能/余量/强度）量化实测整理。 */
-import type { TestItem } from '../../domain.ts'
+import type { PerfIndicator, TestItem } from '../../domain.ts'
 import type { CaseRow } from '../../convert/rows.ts'
 import type { ProofEvidence, ProofMode } from '../proof.ts'
 import { stripClaimMarks, shortSubName, plainDesc } from './marks.ts'
@@ -135,12 +135,68 @@ function condenseQuant(cells: string[]): string[] {
   return out
 }
 
-/** 性能类列4：逐子项「子项名：量化实测」；量化取不到时按 测试项描述 → 记录期望 → 大纲步骤 兜底；没匹配到记录的按大纲子项描述写出 */
-export function quantText(it: TestItem, myRows: CaseRow[], key: string, f: ProofEvidence, mode: ProofMode): string {
+const REQUIRE_RE = /不小于|不大于|不超过|不低于|不高于|不少于|小于|大于|等于|达到|满足|≥|≤|＞|＜|>|<|=/
+/** 指标名核心：剥掉要求值部分（「不小于20%」「100％」…），没有要求值短语就整条 */
+function indicatorCore(text: string): string {
+  const i = text.search(REQUIRE_RE)
+  if (i > 0) return text.slice(0, i)
+  const j = text.search(/[0-9０-９]/)
+  return j > 0 ? text.slice(0, j) : text
+}
+const normKey = (s: string): string => s.replace(/[\s\u3000·・,，。；;：:、（）()【】[\]《》"“”\-—_]/g, '').toLowerCase()
+/** 最长公共连续片段的长度 */
+function lcsLen(a: string, b: string): number {
+  let best = 0
+  const dp = new Array<number>(b.length + 1).fill(0)
+  for (let i = 1; i <= a.length; i++) {
+    let prev = 0
+    for (let j = 1; j <= b.length; j++) {
+      const cur = dp[j]
+      dp[j] = a[i - 1] === b[j - 1] ? prev + 1 : 0
+      if (dp[j] > best) best = dp[j]
+      prev = cur
+    }
+  }
+  return best
+}
+
+/** 指标来源里的章节号（「软件需求规格说明4.4节」→ 4.4；「--」→ 空） */
+function sourceChapter(src: string): string {
+  const m = /(\d+(?:\.\d+)+)/.exec(src)
+  return m !== null ? m[1].replace(/\.+$/, '') : ''
+}
+
+/**
+ * 性能类专用模板·最小版（2027-01-01）：大纲「性能指标列表」里对得上这个测试项的那一条（要求值）。
+ * ① 名称：指标名核心与测试项名（去掉末尾「测试」）的最长公共片段 ≥4 字且占短的一边 60% 以上；对上多条取最长的一条，一样长算歧义。
+ * ② 名称对不上或歧义时，按指标来源的章节号对测试项追踪关系的章节号，两边都有且唯一才算。
+ * 都对不上 → null（列4 保持现状）。
+ */
+export function matchPerfIndicator(it: TestItem, indicators: readonly PerfIndicator[]): string | null {
+  if (indicators.length === 0) return null
+  const clean = (t: string): string => t.replace(/[；;。]+$/, '')
+  const item = normKey(it.name.replace(/测试$/, ''))
+  const scored = item.length < 3 ? [] : indicators.map(p => ({ p: p, ind: normKey(indicatorCore(p.text)) }))
+    .filter(x => x.ind.length >= 3)
+    .map(x => ({ p: x.p, n: lcsLen(item, x.ind), floor: Math.min(item.length, x.ind.length) * 0.6 }))
+    .filter(x => x.n >= 4 && x.n >= x.floor)
+    .sort((a, b) => b.n - a.n)
+  if (scored.length > 0 && (scored.length === 1 || scored[0].n > scored[1].n)) return clean(scored[0].p.text)
+  const chapters = new Set([it.traceSrs?.chapter, it.traceSys?.chapter, it.traceTask?.chapter]
+    .map(c => (c ?? '').replace(/\.+$/, '')).filter(c => c.split('.').length >= 2))
+  const bySrc = indicators.filter(p => { const c = sourceChapter(p.source); return c !== '' && chapters.has(c) })
+  return bySrc.length === 1 ? clean(bySrc[0].text) : null
+}
+
+/** 性能类列4：逐子项「子项名：量化实测」；量化取不到时按 测试项描述 → 记录期望 → 大纲步骤 兜底；没匹配到记录的按大纲子项描述写出。
+ *  指标列表里有对得上的要求值时开头补「要求值：…」；各行都是量化实测才接着写「实测：」，否则只写要求值（最小版专用模板） */
+export function quantText(it: TestItem, myRows: CaseRow[], key: string, f: ProofEvidence, mode: ProofMode, indicators: readonly PerfIndicator[] = []): string {
   const passed = f.passedCases.get(key) ?? new Set<string>()
   const failed = f.failedCases.get(key) ?? new Set<string>()
   const descById = new Map(it.description.entries.map(e => [e.itemId.toUpperCase(), e.summary]))
   const lines: string[] = []
+  /** 各行是否都是量化实测（没记录 / 首轮不通过 / 取不到量化而走兜底的行不算） */
+  let allQuant = true
   for (const r of myRows) {
     const name = shortSubName(r.mingcheng) || shortSubName(it.name) || it.name
     const desc = descById.get(r.itemId.toUpperCase()) || r.summary || ''
@@ -149,16 +205,21 @@ export function quantText(it: TestItem, myRows: CaseRow[], key: string, f: Proof
     if (!passed.has(r.caseId) && !failed.has(r.caseId)) {
       const d = plainDesc(desc !== '' ? desc : it.description.shared ?? '')
       body = d !== '' ? d : '/'
+      allQuant = false
     } else {
       const sub: ProofSub = { name: name, rawName: r.mingcheng, desc: desc, expects: [rec?.expects ?? [], r.steps.map(st => st.expect)], actuals: [] }
       // 首轮有不通过步骤的子项：实测结果是失败那一轮的数据，不写进「符合需求」的结论
       const cells = rec !== undefined && rec.fail === 0 ? quantCells(rec.actuals, rec.expects) : []
+      if (cells.length === 0) allQuant = false
       const base = cells.length > 0 ? condenseQuant(cells).join('，') : mergedClaim(sub)
       body = cells.length > 0 ? base : [base, ...pickExtras([sub], [base]).map(p => p.text)].join('，')
       // 取不到任何要点：只写子项名（与功能行一致，不重复成「子项名：子项名测试已执行」）
-      if (body === '') { lines.push(name + '测试已执行'); continue }
+      if (body === '') { allQuant = false; lines.push(name + '测试已执行'); continue }
     }
     lines.push(name === '' ? body : name + '：' + body)
   }
-  return [...new Set(lines)].join(mode === 'merged' ? '；' : '\n')
+  const body = [...new Set(lines)].join(mode === 'merged' ? '；' : '\n')
+  const req = lines.length > 0 ? matchPerfIndicator(it, indicators) : null
+  if (req === null) return body
+  return allQuant ? '要求值：' + req + '；实测：' + body : '要求值：' + req + '；' + body
 }

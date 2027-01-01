@@ -5,16 +5,19 @@ import { CHANGELOG } from '../changelog.ts'
 /** 首页顶栏的「更新日志」：按钮在「使用说明」左边，点开列出最近 10 个二段版本的更新内容。 */
 const open = ref(false)
 const bodyEl = ref<HTMLElement | null>(null)
-// 每次打开都从最新一条看起（2026-12-31 已知：首次打开曾停在最底部）。
-// 滚动容器是 v-card-text 里的原生 div（ref 放在组件上拿到的是组件实例，不是元素）；
-// 对话框内容在打开后的下一拍挂载，再补一次 60ms 后的归零，覆盖入场过渡期间的布局。
-function resetScroll(): void {
+// 每次打开都从最新一条看起。滚动容器是 v-card-text 里的原生 div（ref 放在组件上拿到的是组件实例，不是元素）。
+// 2026-12-31 曾出现一次「首次打开停在最底部」且没能复现，原因不明（入场过渡期间的布局或焦点滚动都可能）；
+// 所以打开后的半秒内每帧把滚动位置按回顶部，把晚到的滚动兜住；用户一动手（滚轮 / 触摸 / 按下）就放手。
+let guardUntil = 0
+function guard(): void {
+  if (!open.value || Date.now() >= guardUntil) return // 已关闭或用户已接手：这一帧不再按回顶部
   if (bodyEl.value !== null) bodyEl.value.scrollTop = 0
+  requestAnimationFrame(guard)
 }
 watch(open, v => {
   if (!v) return
-  void nextTick(resetScroll)
-  setTimeout(resetScroll, 60)
+  guardUntil = Date.now() + 500
+  void nextTick(guard)
 })
 </script>
 
@@ -32,7 +35,7 @@ watch(open, v => {
         </v-btn>
       </v-card-title>
       <v-card-text class="log-text">
-        <div ref="bodyEl" class="log-body">
+        <div ref="bodyEl" class="log-body" @wheel="guardUntil = 0" @touchstart="guardUntil = 0" @pointerdown="guardUntil = 0">
           <p class="log-hint">最近 10 个版本的更新内容（三段版本累计到所属的二段版本）。</p>
           <section v-for="e in CHANGELOG" :key="e.version" class="log-sec">
             <h3>v{{ e.version }}<span>{{ e.date }}</span></h3>

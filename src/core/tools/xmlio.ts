@@ -118,8 +118,14 @@ export function applyReplacements(xml: string, reps: Replacement[]): string {
   return parts.join('')
 }
 
+/** 替换 zip 里的一个 part，保留原条目的修改时间（不传 date 时 PizZip 取当前时间，同一份输入隔一个 2 秒边界再处理一次字节就不同） */
+export function putPart(zip: PizZip, name: string, data: string): void {
+  const old = zip.file(name)
+  zip.file(name, data, old !== null ? { date: old.date } : {})
+}
+
 /** 把改好的 document.xml 写回 zip 并打包 */
 export function writeDocXml(zip: PizZip, xml: string): Buffer {
-  zip.file(DOC_PART, xml)
+  putPart(zip, DOC_PART, xml)
   return zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }) as Buffer
 }

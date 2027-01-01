@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { store, doTraceGenerate, saveTraceCols, showToast, showError, setTraceCell, clearTraceEdits, isTraceCellEdited } from '../store.ts'
+import { store, doTraceGenerate, saveTraceCols, showToast, showError, setTraceCell, clearTraceEdits, isTraceCellEdited, traceNeedsOutline } from '../store.ts'
 import { downloadBase64, openFolder } from '../api.ts'
 import { headRowsOf, applyTraceCols } from '../../../src/core/trace/table.ts'
 import type { TraceTable } from '../../../src/core/trace/table.ts'
@@ -276,7 +276,7 @@ async function download(): Promise<void> {
       <h1 class="amb-title">追踪表</h1>
       <p class="sub">
         来源：<b>{{ store.tracePrimary.name }}</b>
-        <template v-if="store.traceAlignOutline"> · 配对大纲：<b>{{ store.traceAlignOutline.name }}</b></template>
+        <template v-if="traceNeedsOutline(store.traceType) && store.traceAlignOutline"> · 配对大纲：<b>{{ store.traceAlignOutline.name }}</b></template>
         · 追踪表 <b class="n">{{ rows.length }}</b> 行
       </p>
       <p v-if="editableCols.size > 0" class="sub edit-hint">

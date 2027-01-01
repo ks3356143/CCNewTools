@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { runWithProgress, isCancelled } from '../progress.ts'
-import { ref, computed, useTemplateRef, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, useTemplateRef, onMounted, onBeforeUnmount } from 'vue'
 import { store, loadProjects, showToast, showError } from '../store.ts'
 import { reportGenerate, reportPrecheck, reportEditsSettled, downloadBase64, deleteProject, openFolder } from '../api.ts'
 import { dedupeByName, type ProjectMeta } from '../types.ts'
@@ -27,6 +27,9 @@ const recordBusy = ref('')
 const regBusy = ref('')
 const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
 const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
+/** 文件名中间截断：前半段可省略，后半段（带扩展名与版本号）始终显示 */
+function nameHead(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(0, -6) : '' }
+function nameTail(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(-6) : s }
 const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline')))
 
 /** 首轮测试记录：项目库或新上传 */
@@ -193,12 +196,19 @@ function clearReg(): void {
   if (regInput.value !== null) regInput.value.value = ''
 }
 
+/** 预检（识别文件）期间点了「生成报告」：记下来，识别完自动继续（2027-01-01） */
+const pendingGenerate = ref(false)
+watch(() => [outlineBusy.value, recordBusy.value, regBusy.value], v => {
+  if (v.every(x => x === '') && pendingGenerate.value && !generating.value) void generate()
+})
 async function generate(): Promise<void> {
   if (generating.value) return
   if (outlineBusy.value !== '' || recordBusy.value !== '' || regBusy.value !== '') {
-    showToast('正在识别文件，请稍候')
+    pendingGenerate.value = true
+    showToast('正在识别文件，识别完自动生成')
     return
   }
+  pendingGenerate.value = false
   if (!alignReady.value) {
     showToast('请先选择或上传测试大纲')
     return
@@ -311,26 +321,29 @@ onBeforeUnmount(() => {
       <p>配对测试大纲与测试记录，生成软件测评报告的<b>需求符合性情况对照表</b>（表38）。</p>
     </div>
 
+    <!-- 三步输入：宽屏一行三列，窄屏竖排（2027-01-01 用户拍板） -->
+    <div class="steps">
     <!-- 配对大纲 -->
     <div
       class="block req" :class="{ over: over === 'outline' }"
       @dragenter.prevent="dragEnter('outline')" @dragover.prevent @dragleave.prevent="dragLeave('outline')" @drop.prevent="drop('outline', $event)"
     >
       <div class="b-head">
-        <v-icon size="16" color="primary">mdi-file-document-outline</v-icon>
-        <span>第 1 步 · 配对测试大纲<b class="req">*</b></span>
-        <span class="b-note">表38 的指标来源与指标两列取自大纲</span>
+        <span class="b-no">1</span>
+        <span class="b-title">配对测试大纲<b class="req">*</b></span>
+        <span class="b-state" :class="{ on: !!alignLabel }">{{ alignLabel ? '已就绪' : '待选' }}</span>
       </div>
+      <div class="b-note">表38 的指标来源与指标两列取自大纲</div>
       <div class="b-body">
         <div class="b-picked">
           <template v-if="alignLabel">
             <v-icon size="15" color="success">mdi-check-circle</v-icon>
-            <span class="b-name">{{ stripDocx(alignLabel) }}</span>
+            <span class="b-name"><span class="b-name-h">{{ nameHead(alignLabel) }}</span><span class="b-name-t">{{ nameTail(alignLabel) }}</span></span>
             <v-btn size="x-small" variant="text" @click="resetAlign">重选</v-btn>
           </template>
           <template v-else><span class="b-empty">未选择 · 可把文件拖到这里</span></template>
         </div>
-        <v-btn size="small" variant="tonal" color="primary" @click="outlineInput?.click()">
+        <v-btn class="b-up" size="small" variant="tonal" color="primary" @click="outlineInput?.click()">
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传新大纲
         </v-btn>
       </div>
@@ -358,28 +371,27 @@ onBeforeUnmount(() => {
       <div v-if="outlineBusy !== ''" class="b-busy">正在识别「{{ outlineBusy }}」…<span class="b-bar" aria-hidden="true"><i /></span></div>
       <div v-if="outlineErr !== ''" class="b-err">{{ outlineErr }}</div>
     </div>
-    <input ref="outlineInput" id="rep-outline" type="file" accept=".docx" hidden @change="onOutlineFile" />
-
     <!-- 首轮测试记录 -->
     <div
       class="block req" :class="{ over: over === 'record' }"
       @dragenter.prevent="dragEnter('record')" @dragover.prevent @dragleave.prevent="dragLeave('record')" @drop.prevent="drop('record', $event)"
     >
       <div class="b-head">
-        <v-icon size="16" color="primary">mdi-file-table-outline</v-icon>
-        <span>第 2 步 · 首轮测试记录<b class="req">*</b></span>
-        <span class="b-note">只认步骤「通过与否」列判定通过</span>
+        <span class="b-no">2</span>
+        <span class="b-title">首轮测试记录<b class="req">*</b></span>
+        <span class="b-state" :class="{ on: !!recordLabel }">{{ recordLabel ? '已就绪' : '待选' }}</span>
       </div>
+      <div class="b-note">只认步骤「通过与否」列判定通过</div>
       <div class="b-body">
         <div class="b-picked">
           <template v-if="recordLabel">
             <v-icon size="15" color="success">mdi-check-circle</v-icon>
-            <span class="b-name">{{ stripDocx(recordLabel) }}</span>
+            <span class="b-name"><span class="b-name-h">{{ nameHead(recordLabel) }}</span><span class="b-name-t">{{ nameTail(recordLabel) }}</span></span>
             <v-btn size="x-small" variant="text" @click="resetRecord">重选</v-btn>
           </template>
           <template v-else><span class="b-empty">未选择 · 可把文件拖到这里</span></template>
         </div>
-        <v-btn size="small" variant="tonal" color="primary" @click="recordInput?.click()">
+        <v-btn class="b-up" size="small" variant="tonal" color="primary" @click="recordInput?.click()">
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传新记录
         </v-btn>
       </div>
@@ -406,34 +418,36 @@ onBeforeUnmount(() => {
       <div v-if="recordBusy !== ''" class="b-busy">正在识别「{{ recordBusy }}」…<span class="b-bar" aria-hidden="true"><i /></span></div>
       <div v-if="recordErr !== ''" class="b-err">{{ recordErr }}</div>
     </div>
-    <input ref="recordInput" id="rep-record" type="file" accept=".docx" hidden @change="onRecordFile" />
-
     <!-- 回归测试记录（可选） -->
     <div
       class="block" :class="{ over: over === 'reg' }"
       @dragenter.prevent="dragEnter('reg')" @dragover.prevent @dragleave.prevent="dragLeave('reg')" @drop.prevent="drop('reg', $event)"
     >
       <div class="b-head">
-        <v-icon size="16" color="primary">mdi-history</v-icon>
-        <span>第 3 步 · 回归测试记录（可选）</span>
-        <span class="b-note">首轮有不通过时提供，用于核验问题是否归零</span>
+        <span class="b-no">3</span>
+        <span class="b-title">回归测试记录</span>
+        <span class="b-state" :class="{ on: !!regFileName }">{{ regFileName ? '已就绪' : '可选' }}</span>
       </div>
+      <div class="b-note">首轮有不通过时提供，用于核验问题是否归零</div>
       <div class="b-body">
         <div class="b-picked">
           <template v-if="regFileName">
             <v-icon size="15" color="success">mdi-check-circle</v-icon>
-            <span class="b-name">{{ stripDocx(regFileName) }}</span>
+            <span class="b-name"><span class="b-name-h">{{ nameHead(regFileName) }}</span><span class="b-name-t">{{ nameTail(regFileName) }}</span></span>
             <v-btn size="x-small" variant="text" @click="clearReg">清除</v-btn>
           </template>
           <template v-else><span class="b-empty">未提供 · 可把文件拖到这里</span></template>
         </div>
-        <v-btn size="small" variant="tonal" color="primary" @click="regInput?.click()">
+        <v-btn class="b-up" size="small" variant="tonal" color="primary" @click="regInput?.click()">
           <v-icon size="15" class="mr-1">mdi-upload</v-icon>上传回归记录
         </v-btn>
       </div>
       <div v-if="regBusy !== ''" class="b-busy">正在识别「{{ regBusy }}」…<span class="b-bar" aria-hidden="true"><i /></span></div>
       <div v-if="regErr !== ''" class="b-err">{{ regErr }}</div>
     </div>
+    </div>
+    <input ref="outlineInput" id="rep-outline" type="file" accept=".docx" hidden @change="onOutlineFile" />
+    <input ref="recordInput" id="rep-record" type="file" accept=".docx" hidden @change="onRecordFile" />
     <input ref="regInput" id="rep-reg" type="file" accept=".docx" hidden @change="onRegFile" />
 
     <!-- 生成设置（2026-12-30 用户反馈第一页太挤）：两组选项收成一行，点开才展开 -->
@@ -488,6 +502,7 @@ onBeforeUnmount(() => {
             <div class="pv-entry-text">
               <div class="pv-title">表38 预览与人工编辑</div>
               <div class="pv-note">共 {{ result.rows.length }} 行，已人工修改 {{ editedCount }} 行 · 列3 / 列4 可改</div>
+              <div v-if="result.fp" class="pv-note">功能性能展示：功能 {{ result.fp.funcs }} 项、性能指标 {{ result.fp.perfs }} 条，已写入报告（表38 之前）</div>
               <div v-if="stale" class="pv-stale">设置已变更，当前预览与报告仍是旧设置，点「生成报告」更新。</div>
               <div v-if="inputsChanged" class="pv-stale">输入已变更，下方是上一组输入的结果，点「生成报告」更新。</div>
             </div>
@@ -575,12 +590,31 @@ onBeforeUnmount(() => {
   box-shadow: inset 2px 0 0 var(--cn-accent);
   padding-left: 16px;
 }
+/* 三步输入卡片：宽屏一行三列，窄屏竖排 */
+.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: stretch; margin-top: 12px; }
+.steps .block { margin-top: 0; min-width: 0; display: flex; flex-direction: column; }
+.steps .b-note { margin-top: 4px; line-height: 1.6; }
+.steps .b-body { flex-direction: column; align-items: stretch; gap: 8px; }
+.steps .b-picked { flex: none; }
+.steps .b-up { width: 100%; }
+.steps .r-row { gap: 8px; }
+@media (max-width: 1080px) {
+  .steps { grid-template-columns: 1fr; }
+  .steps .b-body { flex-direction: row; align-items: center; }
+  .steps .b-up { width: auto; }
+}
 .b-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--cn-fg); }
+.b-no { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--cn-border-strong); border-radius: var(--cn-r-1); font-size: 11px; font-weight: 500; color: var(--cn-muted); }
+.b-title { white-space: nowrap; }
+.b-state { margin-left: auto; flex: none; padding: 1px 7px; border-radius: var(--cn-r-1); font-size: 11px; font-weight: 500; background: var(--cn-surface-soft); color: var(--cn-subtle); }
+.b-state.on { background: var(--cn-success-soft); color: var(--cn-success-text); }
 .b-head .req { color: var(--cn-danger); margin-left: 1px; }
 .b-note { font-weight: 450; font-size: 11px; color: var(--cn-muted); }
 .b-body { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; gap: 10px; }
 .b-picked { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.b-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--cn-fg-soft); }
+.b-name { display: flex; min-width: 0; flex: 1; font-size: 12px; color: var(--cn-fg-soft); }
+.b-name-h { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-name-t { flex: none; white-space: nowrap; }
 .b-empty { font-size: 11.5px; color: var(--cn-subtle); }
 .b-err { margin-top: 8px; font-size: 12px; color: var(--cn-danger); }
 .b-busy { margin-top: 8px; font-size: 12px; color: var(--cn-muted); }
@@ -593,14 +627,14 @@ onBeforeUnmount(() => {
 
 .b-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .chip {
-  display: inline-flex; align-items: center; gap: 6px; max-width: 320px; padding: 4px 9px;
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 9px;
   border: 1px solid var(--cn-border); border-radius: var(--cn-r-1); background: var(--cn-surface);
   color: var(--cn-muted); font-size: 11.5px; cursor: pointer; text-align: left;
   transition: border-color var(--cn-dur-1) var(--cn-ease-out), color var(--cn-dur-1) var(--cn-ease-out);
 }
 .chip:hover { border-color: var(--cn-accent-line); }
 .chip.on { border-color: var(--cn-accent); color: var(--cn-accent-text); }
-.chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip-tag { flex: none; font-size: 10px; padding: 0 5px; border-radius: var(--cn-r-1); background: var(--cn-accent-soft); color: var(--cn-accent-text); }
 
 /* 需求描述较长时：四选项分段选择（选中 = 集中色轨 + 浅底） */
@@ -711,8 +745,8 @@ onBeforeUnmount(() => {
 }
 
 .chip-x {
-  display: inline-grid; place-items: center;
-  width: 16px; height: 16px; margin-left: 2px; margin-right: -2px;
+  display: inline-grid; place-items: center; flex: none;
+  width: 18px; height: 18px; margin-left: 2px; margin-right: -3px;
   border-radius: var(--cn-r-1); color: var(--cn-subtle);
   transition: color var(--cn-dur-1) var(--cn-ease-out), background var(--cn-dur-1) var(--cn-ease-out);
 }

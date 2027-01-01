@@ -151,10 +151,20 @@ export interface TestItem {
   criteriaRaw: string
 }
 
+/** 大纲「性能指标列表」表的一行（序号 | 性能指标 | 指标来源） */
+export interface PerfIndicator {
+  /** 性能指标格原文（指标名 + 要求值，如「甲指标余量不小于20%」） */
+  text: string
+  /** 指标来源格原文（如「软件需求规格说明4.4节」，常为「--」） */
+  source: string
+}
+
 export interface ParsedOutline {
   items: TestItem[]
   issues: Issue[]
   stats: { items: number; cases: number; steps: number }
+  /** 大纲里的「性能指标列表」表（报告性能类行的「要求值」来源；老夹具没有这个字段） */
+  perfIndicators?: PerfIndicator[]
 }
 
 /** 静态三类型名（转换层固定话术的键，解析层类型识别共用；03 转换层 STATIC_TEMPLATES 的键必须与此一致） */

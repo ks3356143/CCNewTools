@@ -167,7 +167,8 @@ describe('M4 编辑持久化（05）', () => {
     const cases = first.cases
     cases[0].steps.push({ no: 3, action: '手动新增的步骤甲。', expect: '手动新增的期望甲。' })
     cases[0].steps.push({ no: 4, action: '手动新增的步骤乙。', expect: '手动新增的期望乙。' })
-    await fetch(URL0 + '/api/edits', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outline: first.outline, cases: cases }) })
+    const saved = await fetch(URL0 + '/api/edits', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outline: first.outline, cases: cases }) })
+    expect(saved.status).toBe(200)
     const second = await parse('测试大纲A.docx', sampleDocx())
     expect(second.cases[0].steps.length).toBe(3)
     expect(second.cases[0].steps[1].action).toBe('手动新增的步骤甲。')
