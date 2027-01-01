@@ -25,7 +25,7 @@ import { handle } from '../src/server/app.ts'
  * ③ 表26 超执行导语数字与 p244Cases 自洽；表34 非固定四类型告警指向真实的归零/遗留列；
  * ④ 工具二范围标识优先按起头对齐，不被整串末段数字当子项号序数截胡；
  * ⑤ 产物落盘原子写且被 Word 锁定时 ≤10MB 降级给 base64 下载 + 提示；
- * ⑥ 回归/报告配对项目类型不符给专属提示；日志 tag 反引号插值；API 跨站 Origin 拦截。
+ * ⑥ 回归/报告配对项目类型不符给专属提示；流水 tag 反引号插值；API 跨站 Origin 拦截。
  */
 
 let dataDir = ''
@@ -153,7 +153,7 @@ describe('M29 ④ 工具二范围标识优先按起头对齐', () => {
       content: [
         { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
         { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
-        { kind: 'tbl', rows: itemTable('指令管理', 'XQ_KZ', [
+        { kind: 'tbl', rows: itemTable('命令管理', 'XQ_KZ', [
           [DESC, '1.甲（XQ_KZ001）\n述。\n2.乙（XQ_KZ002）\n述。\n3.丙（XQ_KZ003）\n述。\n4.丁（XQ_KZ004）\n述。\n5.戊（XQ_KZ005）\n述。'],
           [METHOD, '1.甲（XQ_KZ001）\n1）操作；\n2.乙（XQ_KZ002）\n1）操作；\n3.丙（XQ_KZ003）\n1）操作；\n4.丁（XQ_KZ004）\n1）操作；\n5.戊（XQ_KZ005）\n1）操作；']
         ]) }
@@ -161,7 +161,7 @@ describe('M29 ④ 工具二范围标识优先按起头对齐', () => {
     }), new IssueCollector())
     const conv = convertToTemplateData(outline, DEFAULT_PARAMS)
     const first = recsOf([
-      recordTable({ caseId: 'YL_KZ_001～005', caseName: '与大纲各用例名都不相同的记录名', traceItemId: 'XQ_KZ', traceName: '指令管理', results: ['通过'] })
+      recordTable({ caseId: 'YL_KZ_001～005', caseName: '与大纲各用例名都不相同的记录名', traceItemId: 'XQ_KZ', traceName: '命令管理', results: ['通过'] })
     ])
     const iss = new IssueCollector()
     const tbl = buildTraceTable({ type: 'report', outlineCases: conv.cases, records: first }, iss)
@@ -223,7 +223,7 @@ describe('M29 ⑤ 产物落盘原子写与 Word 占用降级', () => {
   })
 })
 
-describe('M29 ⑥ 项目类型提示、日志插值与跨站 Origin 防护', () => {
+describe('M29 ⑥ 项目类型提示、流水插值与跨站 Origin 防护', () => {
   test('回归/报告把记录项目当大纲配对时给专属提示「不是测试大纲」', async () => {
     const bytes = new Uint8Array([1, 2, 3, 4])
     const h = sha132(bytes)
@@ -233,7 +233,7 @@ describe('M29 ⑥ 项目类型提示、日志插值与跨站 Origin 防护', () 
     if ('err' in r) expect(r.err).toContain('不是测试大纲')
   })
 
-  test('小工具上传日志 tag 正常插值，不打印字面量 ${tag}/${op}', async () => {
+  test('小工具上传流水 tag 正常插值，不打印字面量 ${tag}/${op}', async () => {
     const fd = new FormData()
     fd.append('file', new File([new Uint8Array([80, 75, 3, 4])], '坏.docx'))
     const req = new Request('http://127.0.0.1/api/tools/cells/clear?label=x', { method: 'POST', body: fd })

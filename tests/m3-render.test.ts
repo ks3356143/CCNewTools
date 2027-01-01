@@ -15,26 +15,26 @@ const REC = readFileSync(join(TPL_DIR, '测试记录模板.docx'))
 
 function makeOutline(): ParsedOutline {
   const c1: RawCase = {
-    itemId: 'XQ_SU_ZLPA_SU01', name: '参数查询正常功能', summary: '查询综述。',
+    itemId: 'XQ_SU_ZLPA_SU01', name: '配置查询正常功能', summary: '查询综述。',
     steps: [
-      { no: 1, text: '启动软件，进入参数管理界面。' },
-      { no: 2, text: '输入参数标识，点击查询按钮，查看查询结果是否正确显示；' }
+      { no: 1, text: '启动软件，进入配置管理界面。' },
+      { no: 2, text: '输入配置标识，点击查询键，查看查询结果是否正确显示；' }
     ]
   }
   const c2: RawCase = {
-    itemId: 'XQ_SU_ZLPA_SU02', name: '参数新增正常功能', summary: '新增综述。',
-    steps: [{ no: 1, text: '点击新增按钮，查看新增参数是否显示；' }]
+    itemId: 'XQ_SU_ZLPA_SU02', name: '配置新增正常功能', summary: '新增综述。',
+    steps: [{ no: 1, text: '点击新增按钮，查看新增配置是否显示；' }]
   }
   const item1: TestItem = {
-    name: 'A星指令参数管理', itemId: 'XQ_SU_ZLPA', chapter: '6.2.1.4.1.1',
+    name: 'A星命令配置管理', itemId: 'XQ_SU_ZLPA', chapter: '6.2.1.4.1.1',
     path: [
       { level: 4, text: '功能测试' },
       { level: 5, text: 'A星模板功能测试' },
-      { level: 6, text: 'A星指令参数管理' }
+      { level: 6, text: 'A星命令配置管理' }
     ],
-    typeName: '功能测试', groupName: 'A星模板功能测试', itemName: 'A星指令参数管理',
+    typeName: '功能测试', groupName: 'A星模板功能测试', itemName: 'A星命令配置管理',
     description: { shared: null, entries: [] }, cases: [c1, c2], criteriaCases: [],
-    traceSrs: { chapter: '4.3.1.2', desc: 'A星指令参数管理' }, traceRaw: '', priority: '', reqDesc: '', descRaw: '', methodRaw: '', sufficientRaw: '', criteriaRaw: ''
+    traceSrs: { chapter: '4.3.1.2', desc: 'A星命令配置管理' }, traceRaw: '', priority: '', reqDesc: '', descRaw: '', methodRaw: '', sufficientRaw: '', criteriaRaw: ''
   }
   const item2: TestItem = {
     name: '文档审查', itemId: 'XQ_DC', chapter: '6.2.1.1',
@@ -46,16 +46,16 @@ function makeOutline(): ParsedOutline {
     traceSrs: { chapter: '/', desc: '/' }, traceRaw: '', priority: '', reqDesc: '', descRaw: '', methodRaw: '', sufficientRaw: '', criteriaRaw: ''
   }
   const item3: TestItem = {
-    name: '指令边界测试', itemId: 'XQ_BJ_ZL', chapter: '6.2.1.7.1.1',
+    name: '命令边界测试', itemId: 'XQ_BJ_ZL', chapter: '6.2.1.7.1.1',
     path: [
       { level: 4, text: '边界测试' },
-      { level: 5, text: '指令边界测试' }
+      { level: 5, text: '命令边界测试' }
     ],
-    typeName: '边界测试', groupName: null, itemName: '指令边界测试',
+    typeName: '边界测试', groupName: null, itemName: '命令边界测试',
     description: { shared: null, entries: [] },
-    cases: [{ itemId: 'XQ_BJ_ZL001', name: '指令边界测试用例', summary: '边界综述。', steps: [{ no: 1, text: '输入超长指令，查看是否正确拦截；' }] }],
+    cases: [{ itemId: 'XQ_BJ_ZL001', name: '命令边界测试用例', summary: '边界综述。', steps: [{ no: 1, text: '输入超长命令，查看是否正确拦截；' }] }],
     criteriaCases: [],
-    traceSrs: { chapter: '4.3.2', desc: '指令边界测试' }, traceRaw: '', priority: '', reqDesc: '', descRaw: '', methodRaw: '', sufficientRaw: '', criteriaRaw: ''
+    traceSrs: { chapter: '4.3.2', desc: '命令边界测试' }, traceRaw: '', priority: '', reqDesc: '', descRaw: '', methodRaw: '', sufficientRaw: '', criteriaRaw: ''
   }
   return { items: [item1, item2, item3], issues: [], stats: { items: 3, cases: 4, steps: 5 } }
 }
@@ -100,10 +100,10 @@ describe('M3 渲染：测试说明模板', () => {
       { level: '1', text: '测试用例' },
       { level: '2', text: '功能测试' },
       { level: '3', text: 'A星模板功能测试' },
-      { level: '4', text: 'A星指令参数管理' },
+      { level: '4', text: 'A星命令配置管理' },
       { level: '2', text: '文档审查' },
       { level: '2', text: '边界测试' },
-      { level: '3', text: '指令边界测试' },
+      { level: '3', text: '命令边界测试' },
       { level: '1', text: '需求的可追踪性' },
       { level: '2', text: '某软件配置项需求追踪表' }
     ])
@@ -119,7 +119,7 @@ describe('M3 渲染：测试说明模板', () => {
     expect(text).toContain('YL_SU_ZLPA_001')
     expect(text).toContain('YL_SU_ZLPA_002')
     expect(text).toContain('YL_DC_001')
-    expect(text).toContain('启动软件，进入参数管理界面，输入参数标识，点击查询按钮，查看查询结果是否正确显示')
+    expect(text).toContain('启动软件，进入配置管理界面，输入配置标识，点击查询键，查看查询结果是否正确显示')
     expect(text).toContain('需求规格说明审查单')
     expect(text).not.toContain('{#cases')
     expect(text).not.toContain('{#caselist')
@@ -151,12 +151,12 @@ describe('M3 渲染：测试记录模板', () => {
       '1:测试记录',
       '2:功能测试',
       '30:A星模板功能测试',
-      '4:A星指令参数管理',
+      '4:A星命令配置管理',
       '2:文档审查',
       '2:边界测试',
-      '30:指令边界测试'
+      '30:命令边界测试'
     ])
-    // 其后是附录静态标题（文档审查单等，模板自带）
+    // 其后是附录静态标题（文档审查表等，模板自带）
     expect(got.slice(7)).toEqual([
       '1:文档审查单',
       '2:软件文档齐套性检查单',
@@ -177,11 +177,11 @@ describe('M3 渲染：测试记录模板', () => {
     expect(text).toContain('张三')
     expect(text).toContain('李四')
     expect(text).toContain('软件测试依据：软件测评大纲')
-    expect(text).toContain('测试需求分析：6.2.1.4.1.1 A星指令参数管理')
+    expect(text).toContain('测试需求分析：6.2.1.4.1.1 A星命令配置管理')
     expect(text).toContain('测试需求标识：XQ_SU_ZLPA_SU01')
   })
 
-  test('记录模板附录（文档审查单等静态内容）原样保留', () => {
+  test('记录模板附录（文档审查表等静态内容）原样保留', () => {
     const text = bodyText(buf)
     expect(text).toContain('文档审查单')
     expect(text).toContain('C语言代码审查单')

@@ -56,11 +56,11 @@ describe('M39 模型输出清理', () => {
   })
 
   test('列3 摘录：剥说明性前缀、引号与「……（详见…）」这类说明', () => {
-    expect(cleanMetric('摘录：参数管理功能用于维护遥控指令参数。')).toBe('参数管理功能用于维护遥控指令参数。')
-    expect(cleanMetric('「参数管理功能用于维护遥控指令参数。」')).toBe('参数管理功能用于维护遥控指令参数。')
-    expect(cleanMetric('参数管理功能用于维护遥控指令参数。\n……（详见需求规格说明）')).toBe('参数管理功能用于维护遥控指令参数。')
-    expect(cleanMetric('参数管理功能用于维护遥控指令参数，')).toBe('参数管理功能用于维护遥控指令参数。')   // 分句处收尾补句号
-    expect(() => cleanMetric('被测软件发送BCD星信息发送结（向测控系统发送')).toThrow()   // 截在词中间（括号不配对）丢弃
+    expect(cleanMetric('摘录：配置管理功能用于维护远程命令配置。')).toBe('配置管理功能用于维护远程命令配置。')
+    expect(cleanMetric('「配置管理功能用于维护远程命令配置。」')).toBe('配置管理功能用于维护远程命令配置。')
+    expect(cleanMetric('配置管理功能用于维护远程命令配置。\n……（详见需求规格说明）')).toBe('配置管理功能用于维护远程命令配置。')
+    expect(cleanMetric('配置管理功能用于维护远程命令配置，')).toBe('配置管理功能用于维护远程命令配置。')   // 分句处收尾补句号
+    expect(() => cleanMetric('被测软件发送BCD星信息发送结（向监控系统发送')).toThrow()   // 截在词中间（括号不配对）丢弃
     expect(() => cleanMetric('  ')).toThrow()
     const m = metricMessages('需求描述原文')
     expect(m[0].content).toContain('摘出其中概括需求的那句话')
@@ -331,7 +331,7 @@ const OUTLINE_LONG = buildDocxBuffer({
       rows: [
         [{ text: '测试项名称' }, { text: '项乙' }, { text: '测试项标识' }, { text: 'XQ_B' }, { text: '优先级' }, { text: '高' }],
         [{ text: '追踪关系' }, { text: '《某需求规格说明》3.2 项乙' }],
-        [{ text: '需求描述' }, { text: '参数管理功能用于对遥控指令参数进行新增、修改、删除和查询。处理流程如下：首先用户登录系统，然后进入参数管理界面，随后系统加载参数列表，最后用户执行操作并保存。'.repeat(4) }],
+        [{ text: '需求描述' }, { text: '配置管理功能用于对远程命令配置进行新增、修改、删除和查询。处理流程如下：首先用户登录系统，然后进入配置管理界面，随后系统加载配置列表，最后用户执行操作并保存。'.repeat(4) }],
         [DESC, '1.用例（XQ_B001）\n用例综述。'],
         [METHOD, '1.用例（XQ_B001）\n1）执行操作，查看结果是否正确；']
       ] as Cell[][]
@@ -455,7 +455,7 @@ describe.skipIf(!HAS_REPORT_TPL)('M39 大模型生成列3 / 列4（需报告模�
     const { start, final } = await runJob(g.editKey)
     expect(start.body.total).toBe(2)   // 列3 + 列4（项丁未测试）
     expect(final.done).toBe(2)
-    expect(final.rows[0].rule3).toBe('参数管理功能用于对遥控指令参数进行新增、修改、删除和查询。')
+    expect(final.rows[0].rule3).toBe('配置管理功能用于对远程命令配置进行新增、修改、删除和查询。')
     expect(final.rows[0].col3).toBe('摘出的概括句。')
     expect(final.rows[0].llm3).toBe('qwen-72b')
     expect(final.rows[0].edited3).toBe(true)

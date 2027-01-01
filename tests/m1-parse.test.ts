@@ -35,12 +35,12 @@ describe('M1 标题与章节号（02 第二节）', () => {
     content.push({ kind: 'p', para: { text: '代码审查', heading: 4, numId: 1, ilvl: 3 } })
     content.push({ kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } })
     content.push({ kind: 'p', para: { text: 'A星模板功能测试', heading: 5, numId: 1, ilvl: 4 } })
-    content.push({ kind: 'p', para: { text: 'A星指令参数管理', heading: 6, numId: 1, ilvl: 5 } })
+    content.push({ kind: 'p', para: { text: 'A星命令配置管理', heading: 6, numId: 1, ilvl: 5 } })
     content.push({
       kind: 'tbl',
-      rows: itemTable('A星指令参数管理', 'XQ_SU_ZLPA', [
-        [DESC, '1.参数查询正常功能（XQ_SU_ZLPA_SU01）\n验证参数查询功能是否正确。\n2.参数新增正常功能（XQ_SU_ZLPA_SU02）\n验证参数新增功能是否正确。'],
-        [METHOD, '1.参数查询正常功能（XQ_SU_ZLPA_SU01）\n1）启动软件，进入参数管理界面。\n2）在查询输入框中输入参数标识，点击查询按钮，查看查询结果是否正确显示；\n2.参数新增正常功能（XQ_SU_ZLPA_SU02）\n1）点击新增按钮，输入参数信息。\n2）点击保存按钮，查看新增参数是否显示在列表中；']
+      rows: itemTable('A星命令配置管理', 'XQ_SU_ZLPA', [
+        [DESC, '1.配置查询正常功能（XQ_SU_ZLPA_SU01）\n验证配置查询功能是否正确。\n2.配置新增正常功能（XQ_SU_ZLPA_SU02）\n验证配置新增功能是否正确。'],
+        [METHOD, '1.配置查询正常功能（XQ_SU_ZLPA_SU01）\n1）启动软件，进入配置管理界面。\n2）在查询输入栏中输入配置标识，点击查询键，查看查询结果是否正确显示；\n2.配置新增正常功能（XQ_SU_ZLPA_SU02）\n1）点击新增按钮，输入配置信息。\n2）点击保存按钮，查看新增配置是否显示在列表中；']
       ])
     })
     const { result, issues } = parse(content)
@@ -50,14 +50,14 @@ describe('M1 标题与章节号（02 第二节）', () => {
     expect(item.chapter).toBe('6.2.1.4.1.1')
     expect(item.typeName).toBe('功能测试')
     expect(item.groupName).toBe('A星模板功能测试')
-    expect(item.itemName).toBe('A星指令参数管理')
+    expect(item.itemName).toBe('A星命令配置管理')
     expect(item.itemId).toBe('XQ_SU_ZLPA')
     // 步骤切分：m）前缀剥掉，序号独立
-    expect(item.cases[0].steps[0].text).toBe('启动软件，进入参数管理界面。')
-    expect(item.cases[0].steps[1].text).toBe('在查询输入框中输入参数标识，点击查询按钮，查看查询结果是否正确显示；')
+    expect(item.cases[0].steps[0].text).toBe('启动软件，进入配置管理界面。')
+    expect(item.cases[0].steps[1].text).toBe('在查询输入栏中输入配置标识，点击查询键，查看查询结果是否正确显示；')
     // 综述逐条匹配
-    expect(item.cases[0].summary).toBe('验证参数查询功能是否正确。')
-    expect(item.cases[1].summary).toBe('验证参数新增功能是否正确。')
+    expect(item.cases[0].summary).toBe('验证配置查询功能是否正确。')
+    expect(item.cases[1].summary).toBe('验证配置新增功能是否正确。')
     // fixture 里 文档审查/静态分析/代码审查 三个 level-4 标题无表也无子标题（仅为推进编号）→ 悬空告警 3 条
     const dangling = issues.issues.filter(i => i.code === 'HEADING_NO_TABLE')
     expect(dangling.length).toBe(3)
@@ -178,12 +178,12 @@ describe('M1 标题与章节号（02 第二节）', () => {
     const { result } = parse([
       { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
       { kind: 'p', para: { text: '性能测试', heading: 4, numId: 1, ilvl: 3 } },
-      { kind: 'p', para: { text: 'BCD星指令生成准确率测试', heading: 6, numId: 1, ilvl: 5 } },
+      { kind: 'p', para: { text: 'BCD星命令生成准确率测试', heading: 6, numId: 1, ilvl: 5 } },
       {
         kind: 'tbl',
-        rows: itemTable('BCD星指令生成准确率测试', 'XQ_AC_SCZQ', [
-          [DESC, '验证指令生成准确率。'],
-          [METHOD, '1.指令生成准确率（XQ_AC_SCZQ_AC01）\n1）生成指令并统计准确率，查看准确率是否达标。']
+        rows: itemTable('BCD星命令生成准确率测试', 'XQ_AC_SCZQ', [
+          [DESC, '验证命令生成准确率。'],
+          [METHOD, '1.命令生成准确率（XQ_AC_SCZQ_AC01）\n1）生成命令并统计准确率，查看准确率是否达标。']
         ])
       }
     ])
@@ -241,18 +241,18 @@ describe('M1 段落形态与步骤切分（02 第五、六节）', () => {
     const { result, issues } = parse([
       { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
       { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
-      { kind: 'p', para: { text: 'BCD星指令参数管理', heading: 6, numId: 1, ilvl: 5 } },
+      { kind: 'p', para: { text: 'BCD星命令配置管理', heading: 6, numId: 1, ilvl: 5 } },
       {
         kind: 'tbl',
-        rows: itemTable('BCD星指令参数管理', 'XQ_SU_ZLPA', [
-          [DESC, '验证参数管理功能。'],
-          [METHOD, '1.参数查询正常功能（XQ_SU_ZLPA_SU01）\n1）打开参数管理窗口。\n查询标识：\n2）输入参数标识，查看查询结果是否正确；']
+        rows: itemTable('BCD星命令配置管理', 'XQ_SU_ZLPA', [
+          [DESC, '验证配置管理功能。'],
+          [METHOD, '1.配置查询正常功能（XQ_SU_ZLPA_SU01）\n1）打开配置管理窗口。\n查询标识：\n2）输入配置标识，查看查询结果是否正确；']
         ])
       }
     ])
     const c = result.items[0].cases[0]
     expect(c.steps.length).toBe(2)
-    expect(c.steps[1].text).toBe('输入参数标识，查看查询结果是否正确；')
+    expect(c.steps[1].text).toBe('输入配置标识，查看查询结果是否正确；')
     const info = issues.issues.find(i => i.code === 'DANGLING_LABEL')
     expect(info).toBeUndefined()
   })
@@ -264,13 +264,13 @@ describe('M1 段落形态与步骤切分（02 第五、六节）', () => {
       {
         kind: 'tbl',
         rows: itemTable('某测试项', 'XQ_A_B', [
-          [METHOD, '1.某用例（XQ_A_B001）\n1）打开窗口。\n查询标识：\n输入参数标识后点击查询按钮。\n2）关闭窗口。']
+          [METHOD, '1.某用例（XQ_A_B001）\n1）打开窗口。\n查询标识：\n输入配置标识后点击查询键。\n2）关闭窗口。']
         ])
       }
     ])
     const c = result.items[0].cases[0]
     expect(c.steps.length).toBe(3)
-    expect(c.steps[1].text).toBe('查询标识：输入参数标识后点击查询按钮。')
+    expect(c.steps[1].text).toBe('查询标识：输入配置标识后点击查询键。')
   })
 
   test('规则 5：上一段以；结尾并入、以。结尾新开', () => {
@@ -301,13 +301,13 @@ describe('M1 段落形态与步骤切分（02 第五、六节）', () => {
         rows: itemTable('静态分析', 'XQ_SA', [
           [METHOD, [
             { text: '1.静态分析（XQ_SA_SA001）' },
-            { text: '使用科代代码分析工具对被测软件全部源程序进行静态分析，依据附录5对源程序进行检查。' },
-            { text: '使用静态分析工具统计软件质量度量信息，包含：', numId: 1, ilvl: 0 },
-            { text: '软件总注释率不小于20%；', numId: 1, ilvl: 0 },
-            { text: '模块的平均规模不大于200行；', numId: 1, ilvl: 0 },
-            { text: '模块的平均圈复杂度不大于10；', numId: 1, ilvl: 0 },
-            { text: '模块的平均扇出数不大于7。', numId: 1, ilvl: 0 },
-            { text: '使用静态分析工具结合人工分析对控制流和数据流进行分析，验证软件是否满足要求。' }
+            { text: '使用科代代码分析工具对被测软件全部源代码进行静态分析，依据附录5对源代码进行检查。' },
+            { text: '使用分析工具统计软件质量指标信息，包含：', numId: 1, ilvl: 0 },
+            { text: '软件总注释比不小于20%；', numId: 1, ilvl: 0 },
+            { text: '单元的平均规模不大于200行；', numId: 1, ilvl: 0 },
+            { text: '单元的圈复杂度不大于10；', numId: 1, ilvl: 0 },
+            { text: '单元的扇出数不大于7。', numId: 1, ilvl: 0 },
+            { text: '使用分析工具结合人工分析对控制流和数据流进行分析，验证软件是否满足要求。' }
           ]]
         ])
       }
@@ -315,8 +315,8 @@ describe('M1 段落形态与步骤切分（02 第五、六节）', () => {
     const c = result.items[0].cases[0]
     expect(c.steps.length).toBe(3)
     expect(c.steps[0].text).toContain('科代代码分析工具')
-    expect(c.steps[1].text).toContain('统计软件质量度量信息，包含：')
-    expect(c.steps[1].text).toContain('平均扇出数不大于7。')
+    expect(c.steps[1].text).toContain('统计软件质量指标信息，包含：')
+    expect(c.steps[1].text).toContain('扇出数不大于7。')
     expect(c.steps[2].text).toContain('控制流和数据流')
   })
 
@@ -336,13 +336,13 @@ describe('M1 段落形态与步骤切分（02 第五、六节）', () => {
     expect(issues.issues.some(i => i.code === 'NO_TITLE' && i.level === 'warning')).toBe(true)
   })
 
-  test('编号后缺分隔符的标题行仍被识别（实测 A星 V1.10：8宏动作…）', () => {
+  test('编号后缺分隔符的标题行仍被识别（实测 A星 V1.10：8宏操作…）', () => {
     const { result, issues } = parse([
       { kind: 'p', para: { text: '测试项及方法', heading: 2, numId: 1, ilvl: 1 } },
       { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
       {
         kind: 'tbl',
-        rows: itemTable('宏动作映射管理', 'XQ_SU_HHZM', [
+        rows: itemTable('宏操作映射管理', 'XQ_SU_HHZM', [
           [DESC, '1.查询（XQ_SU_HHZM_SU01）\n查询综述。\n2.修改异常（XQ_SU_HHZM_SU08）\n修改异常综述。'],
           [METHOD, '1.查询（XQ_SU_HHZM_SU01）\n1）查询操作，查看结果；\n8修改异常功能（XQ_SU_HHZM_SU08）\n1）修改操作，查看错误提示；']
         ])
@@ -400,13 +400,13 @@ describe('M1 综述与标识（9.2/9.3/9.4、02 第八节）', () => {
       {
         kind: 'tbl',
         rows: itemTable('文档审查', 'XQ_DC', [
-          [DESC, '本软件测试文档审查包括的内容如下：\n软件需求规格说明TY-00-DZY-06-SRS-01-1.01，V1.01\n2）软件用户手册TY-00-DZY-06-SUM-01-1.02，V1.02'],
+          [DESC, '本软件测试文档审查包括的内容如下：\n软件需求规格说明TY-00-XXX-06-SRS-01-1.01，V1.01\n2）软件用户手册TY-00-XXX-06-SUM-01-1.02，V1.02'],
           [METHOD, '1.软件文档审查（XQ_DC_DC001）\n1）审查内容是否完整；']
         ])
       }
     ])
     expect(result.items[0].cases[0].summary).toBe(
-      '本软件测试文档审查包括的内容如下：\n软件需求规格说明TY-00-DZY-06-SRS-01-1.01，V1.01\n软件用户手册TY-00-DZY-06-SUM-01-1.02，V1.02'
+      '本软件测试文档审查包括的内容如下：\n软件需求规格说明TY-00-XXX-06-SRS-01-1.01，V1.01\n软件用户手册TY-00-XXX-06-SUM-01-1.02，V1.02'
     )
   })
 
@@ -416,7 +416,7 @@ describe('M1 综述与标识（9.2/9.3/9.4、02 第八节）', () => {
       { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
       {
         kind: 'tbl',
-        rows: itemTable('宏动作映射管理', 'XQ_SU_HHZM', [
+        rows: itemTable('宏操作映射管理', 'XQ_SU_HHZM', [
           [DESC, '1.查询（XQ_SU_HHZM_SU01）\n查询综述。\n2.添加（XQ_SU_HHZM_SU02）\n添加综述。\n3.删除（XQ_SU_HHZM_SU03）\n删除综述。'],
           [METHOD, '1.查询（XQ_SU_HHZM_SU01）\n1）查询操作，查看结果；\n2.添加（XQ_SU_HHZM_SU02）\n1）添加操作，查看结果；']
         ])

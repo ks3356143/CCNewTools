@@ -14,7 +14,7 @@ const REQ = '车载站用户的传输速率（明文）要求支持30M代码上�
 const MEASURED = '测试66s，上行速率最小值为142Mbps，测试165s下行速率最小值为149Mbps，即上下行并发最大传输速率为291Mbps'
 const SEP = String.fromCharCode(1)
 
-/** 直接调 proofText：一条子项、记录期望与实测结果由参数给 */
+/** 直接调 proofText：一条子项、记录期望与实测结果由配置给 */
 function proofOf(stepExpect: string, expects: string[], actuals: string[], mode: 'lines' | 'merged'): string {
   const it = {
     name: '传输速率', itemId: 'XQ_E', chapter: '6.1', typeName: '功能测试',
@@ -86,11 +86,11 @@ describe('M33 列4 偏薄行补实测数据', () => {
         {
           kind: 'tbl',
           rows: [
-            [{ text: '测试项名称' }, { text: '参数管理' }, { text: '测试项标识' }, { text: 'XQ_A' }, { text: '优先级' }, { text: '高' }],
-            [{ text: '追踪关系' }, { text: '《某需求规格说明》3.1 参数管理' }],
-            [{ text: '需求描述' }, { text: '系统应支持参数新增。' }],
-            [DESC, '1.参数新增正常功能（XQ_A001）\n通过人工新增参数，查看参数是否正确新增。'],
-            [METHOD, '1.参数新增正常功能（XQ_A001）\n1）点击新增，查看参数是否正确新增；']
+            [{ text: '测试项名称' }, { text: '配置管理' }, { text: '测试项标识' }, { text: 'XQ_A' }, { text: '优先级' }, { text: '高' }],
+            [{ text: '追踪关系' }, { text: '《某需求规格说明》3.1 配置管理' }],
+            [{ text: '需求描述' }, { text: '系统应支持配置新增。' }],
+            [DESC, '1.配置新增正常功能（XQ_A001）\n通过人工新增配置，查看配置是否正确新增。'],
+            [METHOD, '1.配置新增正常功能（XQ_A001）\n1）点击新增，查看配置是否正确新增；']
           ] as Cell[][]
         }
       ]
@@ -99,7 +99,7 @@ describe('M33 列4 偏薄行补实测数据', () => {
     const first = extractRecordCases(buildDocx({
       content: [
         { kind: 'p', para: { text: '测试记录', heading: 1 } },
-        recordTable({ caseId: 'YL_A_001', caseName: '参数新增正常功能', traceItemId: 'XQ_A', traceName: '参数管理', results: ['通过'], expects: '参数正确新增', executed: '未执行' })
+        recordTable({ caseId: 'YL_A_001', caseName: '配置新增正常功能', traceItemId: 'XQ_A', traceName: '配置管理', results: ['通过'], expects: '配置正确新增', executed: '未执行' })
       ]
     }), new IssueCollector())
     const data = buildConfData(outline, first, [], DEFAULT_PARAMS)

@@ -150,7 +150,7 @@ describe('M8 四套追踪模板', () => {
   test('渲染：占位符变量与模板循环行一致，数据全落位无残留', () => {
     const buf = readFileSync(join(import.meta.dir, '../模板/追踪-报告模板.docx'))
     const rows = [
-      { no: '1', sysChapter: '4.1.2', sysName: '系统级功能', srsChapter: '3.1', srsDesc: '参数管理', outlineChapter: '6.2.1.4.1', itemName: '参数管理测试', itemItemId: 'XQ_A_B', typeName: '功能测试', caseId: 'YL_A_B_001-001~002', caseName: '用例一', result: '通过', remark: '--' }
+      { no: '1', sysChapter: '4.1.2', sysName: '系统级功能', srsChapter: '3.1', srsDesc: '配置管理', outlineChapter: '6.2.1.4.1', itemName: '配置管理测试', itemItemId: 'XQ_A_B', typeName: '功能测试', caseId: 'YL_A_B_001-001~002', caseName: '用例一', result: '通过', remark: '--' }
     ]
     const out = stripAnchorMarks(renderTemplate(buf, { traceRows: rows, configName: 'C' }))
     expect(out.subarray(0, 2).toString()).toBe('PK')
@@ -233,7 +233,7 @@ describe('M8 /api/trace/parse（四 tab 第 1 步）', () => {
         {
           kind: 'tbl',
           rows: itemTable('某测试项', 'XQ_A_B', [
-            [{ text: '追踪关系' }, { text: '《XX需求规格说明》3.1 参数管理' }]
+            [{ text: '追踪关系' }, { text: '《XX需求规格说明》3.1 配置管理' }]
           ])
         },
         { kind: 'p', para: { text: '测试用例', heading: 1, numId: 1, ilvl: 0 } },
@@ -398,13 +398,13 @@ describe('M8 追踪走查修复（2027-01-01）', () => {
 describe('M8 /api/trace/generate（rows 渲染 + vMerge 后处理）', () => {
   test('端到端：rows（含 span）→ 生成 → vMerge XML 标记正确、续行文本清空', async () => {
     const rows: TraceRowVM[] = [
-      { cells: ['1', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 2, 2, 2, 2, 2, 1, 1] },
-      { cells: ['2', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例二', 'YL_A_B_002'], span: [1, 0, 0, 0, 0, 0, 1, 1] }
+      { cells: ['1', '3.1', '配置管理', '6.2.1.4.1', '配置管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 2, 2, 2, 2, 2, 1, 1] },
+      { cells: ['2', '3.1', '配置管理', '6.2.1.4.1', '配置管理测试', 'XQ_A_B', '用例二', 'YL_A_B_002'], span: [1, 0, 0, 0, 0, 0, 1, 1] }
     ]
     const res = await fetch(URL0 + '/api/trace/generate', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ traceType: 'spec', rows: rows, primary: { name: '大纲T.docx', hash: null }, configName: 'XX星测控软件' })
+      body: JSON.stringify({ traceType: 'spec', rows: rows, primary: { name: '大纲T.docx', hash: null }, configName: 'XX星监控软件' })
     })
     const r = await res.json()
     expect(r.ok).toBe(true)
@@ -434,7 +434,7 @@ describe('M8 /api/trace/generate（rows 渲染 + vMerge 后处理）', () => {
     await put({ ...DEFAULT_PARAMS, configName: '设置里的软件配置项' })
     try {
       const rows: TraceRowVM[] = [
-        { cells: ['1', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 1, 1, 1, 1, 1, 1, 1] }
+        { cells: ['1', '3.1', '配置管理', '6.2.1.4.1', '配置管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 1, 1, 1, 1, 1, 1, 1] }
       ]
       const res = await fetch(URL0 + '/api/trace/generate', {
         method: 'POST',
@@ -478,8 +478,8 @@ describe('M8 /api/trace/generate（rows 渲染 + vMerge 后处理）', () => {
   test('全量 rows + cols 投影 → 服务端代投影生成（2026-11-30 用户实测"列设置后不能下载"真 bug）', async () => {
     // spec 表全量 8 列行数据 + 只勾 4 列的配置 → 服务端按 fullVars→vars 映射投影行后照常生成
     const fullRows: TraceRowVM[] = [
-      { cells: ['1', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 2, 2, 2, 2, 2, 1, 1] },
-      { cells: ['2', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例二', 'YL_A_B_002'], span: [1, 0, 0, 0, 0, 0, 1, 1] }
+      { cells: ['1', '3.1', '配置管理', '6.2.1.4.1', '配置管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 2, 2, 2, 2, 2, 1, 1] },
+      { cells: ['2', '3.1', '配置管理', '6.2.1.4.1', '配置管理测试', 'XQ_A_B', '用例二', 'YL_A_B_002'], span: [1, 0, 0, 0, 0, 0, 1, 1] }
     ]
     const cols = ['no', 'outlineChapter', 'itemName', 'caseId']
     const res = await fetch(URL0 + '/api/trace/generate', {
@@ -493,13 +493,13 @@ describe('M8 /api/trace/generate（rows 渲染 + vMerge 后处理）', () => {
     const text = textOf(Buffer.from(r.doc, 'base64'))
     expect(text).toContain('6.2.1.4.1')
     expect(text).toContain('YL_A_B_001')
-    expect(text).toContain('参数管理测试')
+    expect(text).toContain('配置管理测试')
     expect(text).not.toContain('3.1') // srsChapter 没勾 → SRS 列内容不进产物
   })
 
   test('全量 rows + cols 全选乱序 → 生成成功（列重排不拦下载）', async () => {
     const fullRows: TraceRowVM[] = [
-      { cells: ['1', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 1, 1, 1, 1, 1, 1, 1] }
+      { cells: ['1', '3.1', '配置管理', '6.2.1.4.1', '配置管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 1, 1, 1, 1, 1, 1, 1] }
     ]
     const res = await fetch(URL0 + '/api/trace/generate', {
       method: 'POST',
@@ -515,7 +515,7 @@ describe('M8 /api/trace/generate（rows 渲染 + vMerge 后处理）', () => {
   test('落盘交付：primary.hash 存在时写 数据/生成/<项目>/', async () => {
     const pr = await (await fetch(URL0 + '/api/parse', { method: 'POST', body: (() => { const f = new FormData(); f.append('file', new File([new Uint8Array(sampleOutline())], '大纲T.docx')); return f })() })).json()
     const rows: TraceRowVM[] = [
-      { cells: ['1', '3.1', '参数管理', '6.2.1.4.1', '参数管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 1, 1, 1, 1, 1, 1, 1] }
+      { cells: ['1', '3.1', '配置管理', '6.2.1.4.1', '配置管理测试', 'XQ_A_B', '用例一', 'YL_A_B_001'], span: [1, 1, 1, 1, 1, 1, 1, 1] }
     ]
     const res = await fetch(URL0 + '/api/trace/generate', {
       method: 'POST',
@@ -575,25 +575,25 @@ describe('M8 vmerge 后处理与表构建单元', () => {
 
   test('buildTraceTable outline（2026-10-10 改版）：无任务书 7 列 / 有任务书 9 列 + 类型列去除', () => {
     // 全部无任务书 → 7 列基形，SRS 无对应 '--'
-    const t7 = buildTraceTable({ type: 'outline', outlineCases: [mkCase({ srsChapter: '3.1', srsDesc: '参数' })] }, new IssueCollector())
+    const t7 = buildTraceTable({ type: 'outline', outlineCases: [mkCase({ srsChapter: '3.1', srsDesc: '配置' })] }, new IssueCollector())
     // 2026-11-28 全量列超集（10 列：+系统规格说明块、+测试类型）；默认显示列由列配置层控制
     expect(t7.heads.reduce((a, g) => a + g.cols.length, 0)).toBe(10)
     expect(t7.heads.map(h => h.group)).toEqual(['', '系统规格说明', '软件需求规格说明', '软件测试大纲', ''])
-    expect(t7.rows[0].cells).toEqual(['1', '--', '--', '3.1', '参数', '6.2.1.1', '项A', 'XQ_A', '功能测试', '/'])
+    expect(t7.rows[0].cells).toEqual(['1', '--', '--', '3.1', '配置', '6.2.1.1', '项A', 'XQ_A', '功能测试', '/'])
     expect(t7.vars?.length).toBe(10)
     const t7miss = buildTraceTable({ type: 'outline', outlineCases: [mkCase({})] }, new IssueCollector())
     expect(t7miss.rows[0].cells[1]).toBe('--')
     expect(t7miss.rows[0].cells[3]).toBe('--')
     // 任一行有任务书 → 9 列（任务书块插入），无的行 '--'
     const mixed = [
-      mkCase({ srsChapter: '3.1', srsDesc: '参数', taskBookChapter: '3.2', taskBookName: '指令要求' }),
+      mkCase({ srsChapter: '3.1', srsDesc: '配置', taskBookChapter: '3.2', taskBookName: '命令要求' }),
       mkCase({ srsChapter: '3.3', srsDesc: '查询', chapter: '6.2.1.2', itemItemId: 'XQ_B', itemName: '项B' })
     ]
     const t9 = buildTraceTable({ type: 'outline', outlineCases: mixed }, new IssueCollector())
     expect(t9.heads.reduce((a, g) => a + g.cols.length, 0)).toBe(12)
     expect(t9.heads.map(h => h.group)).toEqual(['', '软件研制任务书', '系统规格说明', '软件需求规格说明', '软件测试大纲', ''])
     expect(t9.rows[0].cells[1]).toBe('3.2')
-    expect(t9.rows[0].cells[2]).toBe('指令要求')
+    expect(t9.rows[0].cells[2]).toBe('命令要求')
     expect(t9.rows[1].cells[1]).toBe('--')
     expect(t9.rows[1].cells[2]).toBe('--')
     // '/' 视为无任务书（不触发含任务书形态）
@@ -604,24 +604,24 @@ describe('M8 vmerge 后处理与表构建单元', () => {
   test('outline 渲染：两套模板按列数分派，产物落位无残留', () => {
     // 7 列走无任务书模板
     const buf7 = renderTemplate(readFileSync(join(import.meta.dir, '../模板/追踪-大纲模板.docx')), {
-      traceRows: [{ no: '1', sysChapter: '--', sysName: '--', srsChapter: '3.1', srsName: '参数管理', outlineChapter: '6.2.1.1', itemName: '项A', itemItemId: 'XQ_A', typeName: '功能测试', remark: '/' }],
+      traceRows: [{ no: '1', sysChapter: '--', sysName: '--', srsChapter: '3.1', srsName: '配置管理', outlineChapter: '6.2.1.1', itemName: '项A', itemItemId: 'XQ_A', typeName: '功能测试', remark: '/' }],
       configName: 'C'
     })
     const out7 = stripAnchorMarks(buf7)
     expect(out7.subarray(0, 2).toString()).toBe('PK')
     const text7 = textOf(out7)
-    expect(text7).toContain('参数管理')
+    expect(text7).toContain('配置管理')
     for (const bad of ['{srsName}', '{no}', '_TR_BEGIN_']) expect(text7.includes(bad)).toBe(false)
     assertWellFormed(xmlOf(out7))
     // 9 列走含任务书模板
     const buf9 = renderTemplate(readFileSync(join(import.meta.dir, '../模板/追踪-大纲-含任务书模板.docx')), {
-      traceRows: [{ no: '1', taskBookChapter: '3.2', taskBookName: '指令要求', sysChapter: '--', sysName: '--', srsChapter: '3.1', srsName: '参数管理', outlineChapter: '6.2.1.1', itemName: '项A', itemItemId: 'XQ_A', typeName: '功能测试', remark: '/' }],
+      traceRows: [{ no: '1', taskBookChapter: '3.2', taskBookName: '命令要求', sysChapter: '--', sysName: '--', srsChapter: '3.1', srsName: '配置管理', outlineChapter: '6.2.1.1', itemName: '项A', itemItemId: 'XQ_A', typeName: '功能测试', remark: '/' }],
       configName: 'C'
     })
     const out9 = stripAnchorMarks(buf9)
     expect(out9.subarray(0, 2).toString()).toBe('PK')
     const text9 = textOf(out9)
-    expect(text9).toContain('指令要求')
+    expect(text9).toContain('命令要求')
     for (const bad of ['{taskBookChapter}', '{taskBookName}', '_TR_BEGIN_']) expect(text9.includes(bad)).toBe(false)
     assertWellFormed(xmlOf(out9))
   })
@@ -629,8 +629,8 @@ describe('M8 vmerge 后处理与表构建单元', () => {
   test('buildTraceTable spec：vmerge 整块合并 + 排除用例不入表', () => {
     
     const cases = [
-      mkCase({ caseId: 'YL_A_001', mingcheng: '用例1', srsChapter: '3.1', srsDesc: '参数' }),
-      mkCase({ caseId: 'YL_A_002', mingcheng: '用例2', srsChapter: '3.1', srsDesc: '参数', excluded: true }),
+      mkCase({ caseId: 'YL_A_001', mingcheng: '用例1', srsChapter: '3.1', srsDesc: '配置' }),
+      mkCase({ caseId: 'YL_A_002', mingcheng: '用例2', srsChapter: '3.1', srsDesc: '配置', excluded: true }),
       mkCase({ caseId: 'YL_B_001', mingcheng: '用例3', srsChapter: '3.2', srsDesc: '查询', chapter: '6.2.1.2', itemItemId: 'XQ_B', itemName: '项B' })
     ]
     const t = buildTraceTable({ type: 'spec', outlineCases: cases }, new IssueCollector())
@@ -640,7 +640,7 @@ describe('M8 vmerge 后处理与表构建单元', () => {
 
   test('buildTraceTable report：标识去序号兜底 + miss 告警 + 执行结果推导', () => {
 
-    const cases = [mkCase({ caseId: 'YL_A_001', srsChapter: '3.1', srsDesc: '参数' })]
+    const cases = [mkCase({ caseId: 'YL_A_001', srsChapter: '3.1', srsDesc: '配置' })]
     const rec = (over: Partial<RecordCase>): RecordCase => ({
       caseName: '用例', caseId: 'YL_A_001', traceChapter: '', traceItemName: '', traceItemId: '',
       stepCount: 2, stepResults: ['通过', '通过'], executed: '已执行', problemId: '/', typeName: '', ...over
@@ -853,7 +853,7 @@ describe('M8 上游文档名灵活识别（2026-12-07 内网反馈：追踪的�
       path: [], typeName: '功能测试', groupName: null, itemName: '项A', chapter: '6.2.1.1',
       itemId: 'XQ_A', caseId: 'YL_A_001', mingcheng: '用例', summary: '', init: '', constraint: '',
       steps: [], designer: '', testTime: '', tester: '', monitor: '', trace: '', itemItemId: 'XQ_A',
-      srsChapter: '3.1', srsDesc: '参数', sysChapter: '4.1', sysName: '能力', taskBookChapter: '/', taskBookName: '/', expectSource: '方法切分', suspectCount: 0,
+      srsChapter: '3.1', srsDesc: '配置', sysChapter: '4.1', sysName: '能力', taskBookChapter: '/', taskBookName: '/', expectSource: '方法切分', suspectCount: 0,
       reviewed: false, excluded: false, dismissedSuspects: []
     } as unknown as CaseRow]
     const rec = { caseName: '用例', caseId: 'YL_A_001', traceChapter: '', traceItemName: '', traceItemId: '', stepCount: 1, stepResults: ['通过'], executed: '已执行', problemId: '/', typeName: '' } as RecordCase
@@ -870,7 +870,7 @@ describe('M8 上游文档名灵活识别（2026-12-07 内网反馈：追踪的�
   test('生成链：docName 覆写模板组名（端到端）', async () => {
     const pr = await (await fetch(URL0 + '/api/parse', { method: 'POST', body: (() => { const f = new FormData(); f.append('file', new File([new Uint8Array(sampleOutline())], '大纲T.docx')); return f })() })).json()
     const rows: TraceRowVM[] = [{
-      cells: ['1', '4.1', '能力', '3.1', '参数', '6.2.1.1', '某测试项', 'XQ_A_B', '功能测试', 'YL_A_B_001', '用例一', '通过', '--'],
+      cells: ['1', '4.1', '能力', '3.1', '配置', '6.2.1.1', '某测试项', 'XQ_A_B', '功能测试', 'YL_A_B_001', '用例一', '通过', '--'],
       span: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
     }]
     const res = await fetch(URL0 + '/api/trace/generate', {
@@ -910,7 +910,7 @@ describe('M8 追踪关系解析容错（2026-11-27 同事反馈：报告追踪�
     const onlySys = parseTraceRel('《XX系统规格说明》4.1.2 系统级功能')
     expect(onlySys.sys.chapter).toBe('4.1.2')
     expect(onlySys.srs.chapter).toBe('/')
-    expect(parseTraceRel('4.3.1.2 A星指令参数管理').srs).toEqual({ chapter: '4.3.1.2', desc: 'A星指令参数管理' })
+    expect(parseTraceRel('4.3.1.2 A星命令配置管理').srs).toEqual({ chapter: '4.3.1.2', desc: 'A星命令配置管理' })
     const tb = parseTraceRel('软件研制任务书 3.2节 研制总则；软件需求规格说明 4.4节 运行状态')
     expect(tb.task).toEqual({ chapter: '3.2', desc: '研制总则' })
     expect(tb.srs.chapter).toBe('4.4')

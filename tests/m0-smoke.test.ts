@@ -67,14 +67,14 @@ describe('M0 冒烟', () => {
     doc.render({
       title: 'M0 冒烟',
       cases: [
-        { no: 1, name: '参数查询正常功能' },
-        { no: 2, name: '参数新增正常功能' }
+        { no: 1, name: '配置查询正常功能' },
+        { no: 2, name: '配置新增正常功能' }
       ]
     })
     const out = doc.getZip().file('word/document.xml')!.asText()
     expect(out).toContain('标题：M0 冒烟')
-    expect(out).toContain('1 - 参数查询正常功能')
-    expect(out).toContain('2 - 参数新增正常功能')
+    expect(out).toContain('1 - 配置查询正常功能')
+    expect(out).toContain('2 - 配置新增正常功能')
     expect(out).not.toContain('{#cases}')
   })
 

@@ -108,19 +108,19 @@ describe('M42 长任务通道', () => {
 describe('M42 分批渲染的异步版', () => {
   const SPEC = readFileSync(join(import.meta.dir, '../模板/测试说明模板.docx'))
   const c1: RawCase = {
-    itemId: 'XQ_SU_DEMO_SU01', name: '参数查询正常功能', summary: '查询综述。',
-    steps: [{ no: 1, text: '启动软件，进入参数管理界面。' }, { no: 2, text: '输入参数标识，点击查询按钮；' }]
+    itemId: 'XQ_SU_DEMO_SU01', name: '配置查询正常功能', summary: '查询综述。',
+    steps: [{ no: 1, text: '启动软件，进入配置管理界面。' }, { no: 2, text: '输入配置标识，点击查询键；' }]
   }
   const c2: RawCase = {
-    itemId: 'XQ_SU_DEMO_SU02', name: '参数新增正常功能', summary: '新增综述。',
-    steps: [{ no: 1, text: '点击新增按钮，查看新增参数是否显示；' }]
+    itemId: 'XQ_SU_DEMO_SU02', name: '配置新增正常功能', summary: '新增综述。',
+    steps: [{ no: 1, text: '点击新增按钮，查看新增配置是否显示；' }]
   }
   const item: TestItem = {
-    name: '甲设备参数管理', itemId: 'XQ_SU_DEMO', chapter: '6.2.1.4.1.1',
-    path: [{ level: 4, text: '功能测试' }, { level: 5, text: '甲设备功能测试' }, { level: 6, text: '甲设备参数管理' }],
-    typeName: '功能测试', groupName: '甲设备功能测试', itemName: '甲设备参数管理',
+    name: '甲设备配置管理', itemId: 'XQ_SU_DEMO', chapter: '6.2.1.4.1.1',
+    path: [{ level: 4, text: '功能测试' }, { level: 5, text: '甲设备功能测试' }, { level: 6, text: '甲设备配置管理' }],
+    typeName: '功能测试', groupName: '甲设备功能测试', itemName: '甲设备配置管理',
     description: { shared: null, entries: [] }, cases: [c1, c2], criteriaCases: [],
-    traceSrs: { chapter: '4.3.1.2', desc: '甲设备参数管理' }, traceRaw: '', priority: '', reqDesc: '', descRaw: '', methodRaw: '', sufficientRaw: '', criteriaRaw: ''
+    traceSrs: { chapter: '4.3.1.2', desc: '甲设备配置管理' }, traceRaw: '', priority: '', reqDesc: '', descRaw: '', methodRaw: '', sufficientRaw: '', criteriaRaw: ''
   }
   const outline: ParsedOutline = { items: [item], issues: [], stats: { items: 1, cases: 2, steps: 3 } }
   const cases = convertToTemplateData(outline, { ...DEFAULT_PARAMS, tester: '张三', monitor: '李四' }).cases

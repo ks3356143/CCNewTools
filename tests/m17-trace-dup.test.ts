@@ -25,7 +25,7 @@ const mkRec = (over: Partial<RecordCase>): RecordCase => ({
 
 /** 两个测试项标识写成一样（测试人员疏忽）→ 用例标识也随之重复 */
 const dupCases = (): CaseRow[] => [
-  mkCase({ caseId: 'YL_A_001', itemItemId: 'XQ_A', itemName: '项A1', chapter: '6.2.1.1', srsChapter: '3.1', srsDesc: '参数' }),
+  mkCase({ caseId: 'YL_A_001', itemItemId: 'XQ_A', itemName: '项A1', chapter: '6.2.1.1', srsChapter: '3.1', srsDesc: '配置' }),
   mkCase({ caseId: 'YL_A_001', itemItemId: 'XQ_A', itemName: '项A2', chapter: '6.2.1.2', srsChapter: '3.2', srsDesc: '查询' })
 ]
 

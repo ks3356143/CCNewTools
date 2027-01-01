@@ -39,15 +39,15 @@ const PARAMS: GlobalParams = {
 
 function makeOutline(): ParsedOutline {
   const c1: RawCase = {
-    itemId: 'XQ_SU_ZLPA_SU01', name: '参数查询正常功能', summary: '查询综述。',
+    itemId: 'XQ_SU_ZLPA_SU01', name: '配置查询正常功能', summary: '查询综述。',
     steps: [
-      { no: 1, text: '启动软件，进入参数管理界面。' },
-      { no: 2, text: '输入参数标识，点击查询按钮，查看查询结果是否正确显示；' }
+      { no: 1, text: '启动软件，进入配置管理界面。' },
+      { no: 2, text: '输入配置标识，点击查询键，查看查询结果是否正确显示；' }
     ]
   }
   const c2: RawCase = {
-    itemId: 'XQ_SU_ZLPA_SU02', name: '参数新增正常功能', summary: '新增综述。',
-    steps: [{ no: 1, text: '点击新增按钮，查看新增参数是否显示；' }]
+    itemId: 'XQ_SU_ZLPA_SU02', name: '配置新增正常功能', summary: '新增综述。',
+    steps: [{ no: 1, text: '点击新增按钮，查看新增配置是否显示；' }]
   }
   const base = {
     description: { shared: null, entries: [] }, criteriaCases: [],
@@ -55,14 +55,14 @@ function makeOutline(): ParsedOutline {
   }
   const item1: TestItem = {
     ...base,
-    name: 'A星指令参数管理', itemId: 'XQ_SU_ZLPA', chapter: '6.2.1.4.1.1',
+    name: 'A星命令配置管理', itemId: 'XQ_SU_ZLPA', chapter: '6.2.1.4.1.1',
     path: [
       { level: 4, text: '功能测试' },
       { level: 5, text: 'A星模板功能测试' },
-      { level: 6, text: 'A星指令参数管理' }
+      { level: 6, text: 'A星命令配置管理' }
     ],
-    typeName: '功能测试', groupName: 'A星模板功能测试', itemName: 'A星指令参数管理',
-    cases: [c1, c2], traceSrs: { chapter: '4.3.1.2', desc: 'A星指令参数管理' }
+    typeName: '功能测试', groupName: 'A星模板功能测试', itemName: 'A星命令配置管理',
+    cases: [c1, c2], traceSrs: { chapter: '4.3.1.2', desc: 'A星命令配置管理' }
   }
   const item2: TestItem = {
     ...base,
@@ -75,14 +75,14 @@ function makeOutline(): ParsedOutline {
   }
   const item3: TestItem = {
     ...base,
-    name: '指令边界测试', itemId: 'XQ_BJ_ZL', chapter: '6.2.1.7.1.1',
+    name: '命令边界测试', itemId: 'XQ_BJ_ZL', chapter: '6.2.1.7.1.1',
     path: [
       { level: 4, text: '边界测试' },
-      { level: 5, text: '指令边界测试' }
+      { level: 5, text: '命令边界测试' }
     ],
-    typeName: '边界测试', groupName: null, itemName: '指令边界测试',
-    cases: [{ itemId: 'XQ_BJ_ZL001', name: '指令边界测试用例', summary: '边界综述。', steps: [{ no: 1, text: '输入超长指令，查看是否正确拦截；' }] }],
-    traceSrs: { chapter: '4.3.2', desc: '指令边界测试' }
+    typeName: '边界测试', groupName: null, itemName: '命令边界测试',
+    cases: [{ itemId: 'XQ_BJ_ZL001', name: '命令边界测试用例', summary: '边界综述。', steps: [{ no: 1, text: '输入超长命令，查看是否正确拦截；' }] }],
+    traceSrs: { chapter: '4.3.2', desc: '命令边界测试' }
   }
   return { items: [item1, item2, item3], issues: [], stats: { items: 3, cases: 4, steps: 5 } }
 }
@@ -193,19 +193,19 @@ describe('doc2doc：扫描用例表 → 数据 + 区间', () => {
     expect(cases.length).toBe(4)
     expect(scan.ranges.length).toBe(4)
 
-    expect(cases[0].mingcheng).toBe('参数查询正常功能')
+    expect(cases[0].mingcheng).toBe('配置查询正常功能')
     expect(cases[0].caseId).toBe('YL_SU_ZLPA_001')
     expect(cases[0].summary).toBe('查询综述。')
     expect(cases[0].init).toBe('外接设备或软件运行正常')
     expect(cases[0].constraint).toBe('软件正常工作，环境连接正常')
     expect(cases[0].chapter).toBe('6.2.1.4.1.1')
-    expect(cases[0].itemName).toBe('A星指令参数管理')
+    expect(cases[0].itemName).toBe('A星命令配置管理')
     expect(cases[0].itemId).toBe('XQ_SU_ZLPA_SU01')
-    expect(cases[0].path.map(p => p.text)).toEqual(['功能测试', 'A星模板功能测试', 'A星指令参数管理'])
+    expect(cases[0].path.map(p => p.text)).toEqual(['功能测试', 'A星模板功能测试', 'A星命令配置管理'])
     expect(cases[0].typeName).toBe('功能测试')
     expect(cases[0].head2).toBe('功能测试')
     expect(cases[0].head3).toBe('A星模板功能测试')
-    expect(cases[0].head4).toBe('A星指令参数管理')
+    expect(cases[0].head4).toBe('A星命令配置管理')
     expect(cases[0].head5).toBeNull()
 
     // 同测试项第二个用例：路径前缀相同，不再重复出标题
@@ -216,12 +216,12 @@ describe('doc2doc：扫描用例表 → 数据 + 区间', () => {
     expect(cases[2].head2).toBe('文档审查')
     expect(cases[2].head3).toBeNull()
     expect(cases[3].head2).toBe('边界测试')
-    expect(cases[3].head3).toBe('指令边界测试')
+    expect(cases[3].head3).toBe('命令边界测试')
 
     // 步骤：操作/期望取自对应列，执行列留空
     expect(cases[0].steps.length).toBe(1)
     expect(cases[0].steps[0].no).toBe(1)
-    expect(cases[0].steps[0].action).toContain('输入参数标识')
+    expect(cases[0].steps[0].action).toContain('输入配置标识')
     expect(cases[0].steps[0].expect).toBe('查询结果正确显示')
     expect(cases[0].steps[0].actual).toBe('')
     expect(cases[0].steps[0].result).toBe('')
@@ -241,7 +241,7 @@ describe('doc2doc：扫描用例表 → 数据 + 区间', () => {
     expect(scan.cases.length).toBe(4)
     expect(scan.cases[0].trace).toContain('\n')
     expect(scan.cases[0].chapter).toBe('6.2.1.4.1.1')
-    expect(scan.cases[0].path.map(p => p.text)).toEqual(['功能测试', 'A星模板功能测试', 'A星指令参数管理'])
+    expect(scan.cases[0].path.map(p => p.text)).toEqual(['功能测试', 'A星模板功能测试', 'A星命令配置管理'])
     expect(scan.cases[0].steps[0].expect).toBe('查询结果正确显示')
   })
 
@@ -337,7 +337,7 @@ describe('原地换表：说明 → 记录', () => {
     const scan = extractDocCases(spec, PARAMS, new IssueCollector())
     const out = swapCaseTables(spec, scan, renderTarget('spec2rec', scan.cases), 'spec2rec')
     const text = plainText(out.doc)
-    expect(text).toContain('参数查询正常功能')
+    expect(text).toContain('配置查询正常功能')
     expect(text).toContain('YL_SU_ZLPA_001')
     expect(text).toContain('查询结果正确显示')
     expect(text).toContain('张三')
@@ -347,7 +347,7 @@ describe('原地换表：说明 → 记录', () => {
 })
 
 describe('原地换表：记录 → 说明', () => {
-  test('除用例表外逐字节不变（审查单等附录全留），用例表换成说明形态', () => {
+  test('除用例表外逐字节不变（审查表等附录全留），用例表换成说明形态', () => {
     const { rec } = products()
     const scan = extractDocCases(rec, PARAMS, new IssueCollector())
     const out = swapCaseTables(rec, scan, renderTarget('rec2spec', scan.cases), 'rec2spec')
@@ -359,7 +359,7 @@ describe('原地换表：记录 → 说明', () => {
     // 说明表独有的固定话术行
     expect(tbl.some(cells => cells.some(c => c.replace(/\s+/g, '') === '终止条件'))).toBe(true)
     expect(tbl.some(cells => cells.some(c => c.replace(/\s+/g, '') === '通过准则'))).toBe(true)
-    // 记录文档的审查单附录仍在
+    // 记录文档的审查表附录仍在
     expect(plainText(out.doc)).toContain('软件文档齐套性检查单')
   })
 
@@ -371,7 +371,7 @@ describe('原地换表：记录 → 说明', () => {
     const traceRow = tbl.find(cells => cells.some(c => c.replace(/\s+/g, '') === '追踪关系'))!
     const cell = traceRow[traceRow.findIndex(c => c.replace(/\s+/g, '') === '追踪关系') + 1]
     expect(cell).toContain('软件测试依据：软件测评大纲')
-    expect(cell).toContain('测试需求分析：6.2.1.4.1.1 A星指令参数管理')
+    expect(cell).toContain('测试需求分析：6.2.1.4.1.1 A星命令配置管理')
     expect(cell).toContain('测试需求标识：XQ_SU_ZLPA_SU01')
   })
 
@@ -521,7 +521,7 @@ describe('/api/tools 端到端', () => {
     expect(data.stats.tables).toBe(4)
     const out = Buffer.from(data.doc, 'base64')
     expect(nonCaseChunks(out)).toEqual(nonCaseChunks(spec))
-    expect(plainText(out)).toContain('参数查询正常功能')
+    expect(plainText(out)).toContain('配置查询正常功能')
 
     const bad = await fetch(base + '/api/tools/spec2rec', {
       method: 'POST',
@@ -540,7 +540,7 @@ describe('/api/tools 端到端', () => {
     expect(data.ok).toBe(true)
     const out = Buffer.from(data.doc, 'base64')
     expect(nonCaseChunks(out)).toEqual(nonCaseChunks(rec))
-    expect(plainText(out)).toContain('参数查询正常功能')
+    expect(plainText(out)).toContain('配置查询正常功能')
     expect(plainText(out)).toContain('6.2.1.4.1.1')
     expect(data.issues.some(i => i.code === 'TOOLS_NO_ITEM_ID')).toBe(false)
   })

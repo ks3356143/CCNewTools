@@ -100,7 +100,7 @@ const m1LikeSpec: DocSpec = {
           { text: '2.第二个用例（XQ_YZ_TB002）\n第二个用例的综述。' }
         ]],
         [METHOD, [
-          { textParts: ['1.第一个用例（XQ_YZ_TB001）', '1）点击查询按钮，', '查看结果是否正确显示；'] },
+          { textParts: ['1.第一个用例（XQ_YZ_TB001）', '1）点击查询键，', '查看结果是否正确显示；'] },
           { text: '2.第二个用例（XQ_YZ_TB002）\n1）执行导出操作，查看导出文件完整；' }
         ]],
         [CRITERIA, [

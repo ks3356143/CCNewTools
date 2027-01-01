@@ -131,7 +131,7 @@ export const DESC = '测试项描述'
 export const METHOD = '测试方法'
 export const CRITERIA = '通过准则'
 
-/** 用例记录表构造参数（工具二/三/四的测试共用同一张表形状） */
+/** 用例记录表构造配置（工具二/三/四的测试共用同一张表形状） */
 export interface RecordTableOpts {
   caseId: string
   caseName: string

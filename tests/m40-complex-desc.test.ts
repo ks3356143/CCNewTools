@@ -42,7 +42,7 @@ function proofOf(subs: Sub[], mode: 'lines' | 'merged' = 'lines'): string {
   return proofText(it, rows, 'k', { passedCases: new Map([['k', passed]]), failedCases: new Map([['k', new Set<string>()]]), caseRecs }, mode)
 }
 
-/** 合成大纲（一个功能测试项，需求描述为参数）→ buildConfData */
+/** 合成大纲（一个功能测试项，需求描述为配置）→ buildConfData */
 function confOf(reqDesc: string, mode: 'brief' | 'full' = 'brief', desc = '1.用例甲（XQ_A001）\n甲综述。') {
   const outline = extractOutline(buildDocx({
     content: [
@@ -126,7 +126,7 @@ describe('M40 列4 复杂行优先用测试项描述', () => {
     const subs: Sub[] = ['新增', '修改', '删除', '查询', '导出'].map((n, i) => ({
       name: '通道' + n, exec: 2,
       desc: '通过人工在通道管理页面点击' + n + '按钮，查看通道是否' + n + '成功，验证软件通道' + n + '功能实现的正确性',
-      expects: ['通道' + n + '成功并记录日志，通道编号为 CH-0' + (i + 1)]
+      expects: ['通道' + n + '成功并记录流水，通道编号为 CH-0' + (i + 1)]
     }))
     expect(proofOf(subs)).toBe('通道新增、修改、删除、查询、导出均成功')
     expect(proofOf(subs, 'merged')).toBe('通道新增、修改、删除、查询、导出均成功')

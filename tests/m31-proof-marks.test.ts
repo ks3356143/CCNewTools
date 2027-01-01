@@ -43,8 +43,8 @@ function conclusionOf(expects: string[]): string {
 
 describe('表38 列4 结论不留编号', () => {
   test('a）b）条目编号：结论里只剩内容', () => {
-    expect(conclusionOf(['a）软件界面正确显示新增结果；b）数据成功保存并记录日志']))
-      .toBe('用例乙：软件界面正确显示新增结果，数据成功保存并记录日志' + END)
+    expect(conclusionOf(['a）软件界面正确显示新增结果；b）数据成功保存并记录流水']))
+      .toBe('用例乙：软件界面正确显示新增结果，数据成功保存并记录流水' + END)
   })
 
   test('步骤一：步骤二：：结论里只剩内容', () => {

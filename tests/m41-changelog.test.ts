@@ -1,11 +1,11 @@
 import { describe, test, expect } from 'bun:test'
 import { CHANGELOG } from '../web/src/changelog.ts'
 
-/** M41 首页「更新日志」数据（2026-12-31 用户）：最近 10 个二段版本，三段版本累计到所属的二段版本 */
+/** M41 首页「更新流水」数据（2026-12-31 用户）：最近 10 个二段版本，三段版本累计到所属的二段版本 */
 
 const nums = (v: string): number[] => v.split('.').map(Number)
 
-describe('M41 更新日志数据', () => {
+describe('M41 更新流水数据', () => {
   test('最多 10 个二段版本，新的在前', () => {
     expect(CHANGELOG.length).toBeGreaterThan(0)
     expect(CHANGELOG.length).toBeLessThanOrEqual(10)

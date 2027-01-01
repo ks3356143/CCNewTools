@@ -140,13 +140,13 @@ describe('M9 选择与数据组装', () => {
       ['', 'YL_A_B_002', '1.1.1.2', '功能项一', 'XQ_A_B', 1],
       ['静态分析', 'YL_E_F_001', '1.1.1.3', '静态分析', 'XQ_E_F', 2]
     ])
-    // 概述表序号连续；全局参数按生成时提交带入
+    // 概述表序号连续；全局配置按生成时提交带入
     expect(data.regRows.map(r => [r.no, r.caseId])).toEqual([
       [1, 'YL_DC_001'], [2, 'YL_A_B_001'], [3, 'YL_A_B_002'], [4, 'YL_E_F_001']
     ])
     expect(data.regCases[0].init).toBe(PARAMS.init)
     expect(data.regCases[0].designer).toBe(PARAMS.designer)
-    // 记录表参数（2026-11-22 双产物拍板）：人员逐例带入；测试时间按范围在用例间铺开（4 例 11-01→11-05）
+    // 记录表配置（2026-11-22 双产物拍板）：人员逐例带入；测试时间按范围在用例间铺开（4 例 11-01→11-05）
     expect(data.regCases.every(c => c.tester === '张三' && c.monitor === '李四')).toBe(true)
     expect(data.regCases.map(c => c.testTime)).toEqual(['2026-11-01', '2026-11-02', '2026-11-04', '2026-11-05'])
     expect(data.stats).toEqual({ items: 3, cases: 4, steps: 6 })
@@ -325,7 +325,7 @@ describe.skipIf(!HAS_REG_TPL)('M9 /api/regress 端到端', () => {
       }
     }).parseFromString(xml, 'application/xml')
     expect(errs).toEqual([])
-    // ④ 记录产物（回归测试记录）：预填形态 + 人员/时间参数 + 良构
+    // ④ 记录产物（回归测试记录）：预填形态 + 人员/时间配置 + 良构
     const recXml = (PizZip as any)(Buffer.from(gr.files[1].doc, 'base64')).file('word/document.xml').asText() as string
     const recText = recXml.replace(/<[^>]+>/g, '')
     expect(/\{[#/a-zA-Z]/.test(recText)).toBe(false)
@@ -382,7 +382,7 @@ describe.skipIf(!HAS_REG_TPL)('M9 /api/regress 端到端', () => {
       body: JSON.stringify({ outline: pr.outline, record: pr.primary, selected: [], params: PARAMS })
     })
     expect(gr.status).toBe(400)
-    // 必填参数硬闸（2026-11-22 拍板"没填不能进下一步"）：缺人员 / 缺时间范围 → 400
+    // 必填配置硬闸（2026-11-22 拍板"没填不能进下一步"）：缺人员 / 缺时间范围 → 400
     const gen = (params: object): Promise<Response> => fetch(base + '/api/regress/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

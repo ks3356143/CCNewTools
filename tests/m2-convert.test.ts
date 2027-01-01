@@ -9,26 +9,26 @@ import { DEFAULT_PARAMS, type ParsedOutline, type TestItem, type RawCase } from 
 
 function makeOutline(): ParsedOutline {
   const case1: RawCase = {
-    itemId: 'XQ_SU_ZLPA_SU01', name: '参数查询正常功能', summary: '查询综述。',
+    itemId: 'XQ_SU_ZLPA_SU01', name: '配置查询正常功能', summary: '查询综述。',
     steps: [
-      { no: 1, text: '启动软件，进入参数管理界面。' },
-      { no: 2, text: '在查询输入框中输入参数标识，点击查询按钮，查看查询结果是否正确显示；' }
+      { no: 1, text: '启动软件，进入配置管理界面。' },
+      { no: 2, text: '在查询输入栏中输入配置标识，点击查询键，查看查询结果是否正确显示；' }
     ]
   }
   const case2: RawCase = {
-    itemId: 'XQ_SU_ZLPA_SU02', name: '参数新增正常功能', summary: '新增综述。',
-    steps: [{ no: 1, text: '点击新增按钮，输入参数信息，查看新增参数是否显示在列表中；' }]
+    itemId: 'XQ_SU_ZLPA_SU02', name: '配置新增正常功能', summary: '新增综述。',
+    steps: [{ no: 1, text: '点击新增按钮，输入配置信息，查看新增配置是否显示在列表中；' }]
   }
   const item1: TestItem = {
-    name: 'A星指令参数管理', itemId: 'XQ_SU_ZLPA', chapter: '6.2.1.4.1.1',
+    name: 'A星命令配置管理', itemId: 'XQ_SU_ZLPA', chapter: '6.2.1.4.1.1',
     path: [
       { level: 4, text: '功能测试' },
       { level: 5, text: 'A星模板功能测试' },
-      { level: 6, text: 'A星指令参数管理' }
+      { level: 6, text: 'A星命令配置管理' }
     ],
-    typeName: '功能测试', groupName: 'A星模板功能测试', itemName: 'A星指令参数管理',
+    typeName: '功能测试', groupName: 'A星模板功能测试', itemName: 'A星命令配置管理',
     description: { shared: null, entries: [] }, cases: [case1, case2], criteriaCases: [],
-    traceSrs: { chapter: '4.3.1.2', desc: 'A星指令参数管理' }, traceRaw: '', priority: '', reqDesc: '', descRaw: '', methodRaw: '', sufficientRaw: '', criteriaRaw: ''
+    traceSrs: { chapter: '4.3.1.2', desc: 'A星命令配置管理' }, traceRaw: '', priority: '', reqDesc: '', descRaw: '', methodRaw: '', sufficientRaw: '', criteriaRaw: ''
   }
   const item2: TestItem = {
     name: '文档审查', itemId: 'XQ_DC', chapter: '6.2.1.1',
@@ -63,21 +63,21 @@ describe('M2 用例标识（03 第二节）', () => {
 
 describe('M2 动作/期望切分（2026-09-30 新写法）', () => {
   test('动作保留完整句子（去结尾标点），期望取关键词之后的内容', () => {
-    const sp = splitStepText('在参数列表下方的查询输入框中输入参数标识，点击查询按钮，查看查询结果是否正确显示符合该参数标识的参数信息；')
-    expect(sp.action).toBe('在参数列表下方的查询输入框中输入参数标识，点击查询按钮，查看查询结果是否正确显示符合该参数标识的参数信息')
-    expect(sp.expect).toBe('查询结果正确显示符合该参数标识的参数信息')
+    const sp = splitStepText('在配置列表下方的查询输入栏中输入配置标识，点击查询键，查看查询结果是否正确显示符合该配置标识的配置信息；')
+    expect(sp.action).toBe('在配置列表下方的查询输入栏中输入配置标识，点击查询键，查看查询结果是否正确显示符合该配置标识的配置信息')
+    expect(sp.expect).toBe('查询结果正确显示符合该配置标识的配置信息')
     expect(sp.suspect).toBeUndefined()
   })
 
   test('多个关键词取最后一个；期望删除"是否"字样；去结尾标点', () => {
-    const sp = splitStepText('清空查询输入框，点击查询按钮，查看软件是否恢复显示全部参数信息；验证功能正确性。')
-    expect(sp.action).toBe('清空查询输入框，点击查询按钮，查看软件是否恢复显示全部参数信息；验证功能正确性')
+    const sp = splitStepText('清空查询输入栏，点击查询键，查看软件是否恢复显示全部配置信息；验证功能正确性。')
+    expect(sp.action).toBe('清空查询输入栏，点击查询键，查看软件是否恢复显示全部配置信息；验证功能正确性')
     expect(sp.expect).toBe('功能正确性')
   })
 
   test('无关键词 → 期望为空可疑；关键词在开头 → 动作为完整句子', () => {
-    const a = splitStepText('输入不存在的参数，点击查询按钮。')
-    expect(a.action).toBe('输入不存在的参数，点击查询按钮')
+    const a = splitStepText('输入不存在的配置，点击查询键。')
+    expect(a.action).toBe('输入不存在的配置，点击查询键')
     expect(a.expect).toBe('')
     expect(a.suspect).toBe('期望结果为空')
 
@@ -92,18 +92,18 @@ describe('M2 纯操作步合并（2026-09-30：4 步变 3 步）', () => {
   test('无关键词的步骤文本并入下一个验证步', () => {
     const outline = makeOutline()
     outline.items[0].cases[0].steps = [
-      { no: 1, text: '点击新增按钮，在弹出的参数编辑窗口中输入合法的参数完整信息。' },
-      { no: 2, text: '新增参数后，在参数列表中查看是否显示新增的参数信息，且参数标识与录入内容一致；' },
-      { no: 3, text: '新增参数后，查看操作日志中是否记录参数新增操作日志；' },
-      { no: 4, text: '在数据库中查询参数相关表，查看新增参数数据是否正确持久化存储。' }
+      { no: 1, text: '点击新增按钮，在弹出的配置编辑窗口中输入合法的配置完整信息。' },
+      { no: 2, text: '新增配置后，在配置列表中查看是否显示新增的配置信息，且配置标识与录入内容一致；' },
+      { no: 3, text: '新增配置后，查看操作流水中是否记录配置新增操作流水；' },
+      { no: 4, text: '在数据表中查询配置相关表，查看新增配置数据是否正确持久化存储。' }
     ]
     const data = convertToTemplateData(outline, DEFAULT_PARAMS)
     const steps = data.cases[0].steps
     // 4 步 → 3 步：第 1 步并入第 2 步
     expect(steps.length).toBe(3)
     expect(steps[0].action).toContain('点击新增按钮')
-    expect(steps[0].action).toContain('在参数列表中查看')
-    expect(steps[0].expect).toBe('显示新增的参数信息，且参数标识与录入内容一致')
+    expect(steps[0].action).toContain('在配置列表中查看')
+    expect(steps[0].expect).toBe('显示新增的配置信息，且配置标识与录入内容一致')
   })
 })
 
@@ -114,7 +114,7 @@ describe('M2 模板数据组装（03 字段映射）', () => {
 
     expect(rows[0].head2).toBe('功能测试')
     expect(rows[0].head3).toBe('A星模板功能测试')
-    expect(rows[0].head4).toBe('A星指令参数管理')
+    expect(rows[0].head4).toBe('A星命令配置管理')
     expect(rows[1].head2).toBeNull()
     expect(rows[2].head2).toBe('文档审查')
     expect(rows[2].head3).toBeNull()
@@ -146,9 +146,9 @@ describe('M2 模板数据组装（03 字段映射）', () => {
     expect(data.caselist[0].no).toBe(1)
     expect(data.caselist[0].summary).toBe('查询综述。')
     expect(data.traceRows[0]).toEqual({
-      no: 1, srsChapter: '4.3.1.2', srsDesc: 'A星指令参数管理',
-      outlineChapter: '6.2.1.4.1.1', itemName: 'A星指令参数管理', itemItemId: 'XQ_SU_ZLPA',
-      caseName: '参数查询正常功能', caseId: 'YL_SU_ZLPA_001'
+      no: 1, srsChapter: '4.3.1.2', srsDesc: 'A星命令配置管理',
+      outlineChapter: '6.2.1.4.1.1', itemName: 'A星命令配置管理', itemItemId: 'XQ_SU_ZLPA',
+      caseName: '配置查询正常功能', caseId: 'YL_SU_ZLPA_001'
     })
     expect(data.traceRows[2].srsChapter).toBe('/')
     expect(data.traceRows[2].srsDesc).toBe('/')
@@ -177,7 +177,7 @@ describe('M2 准则格配对（9.5 实测变种 + 2026-10-01 不切分定稿）'
     const row = data.cases[0]
     expect(row.expectSource).toBe('通过准则')
     expect(row.steps[0].expect).toBe('准则一')
-    expect(row.steps[0].action).toBe('启动软件，进入参数管理界面，在查询输入框中输入参数标识，点击查询按钮，查看查询结果是否正确显示')
+    expect(row.steps[0].action).toBe('启动软件，进入配置管理界面，在查询输入栏中输入配置标识，点击查询键，查看查询结果是否正确显示')
   })
 
   test('准则条数等于原始步骤数 → 原样一一配对，不合并不切分（新变种写法）', () => {
@@ -188,7 +188,7 @@ describe('M2 准则格配对（9.5 实测变种 + 2026-10-01 不切分定稿）'
     const row = data.cases[0]
     expect(row.expectSource).toBe('通过准则')
     expect(row.steps.length).toBe(2)
-    expect(row.steps[0].action).toBe('启动软件，进入参数管理界面')
+    expect(row.steps[0].action).toBe('启动软件，进入配置管理界面')
     expect(row.steps[0].expect).toBe('准则一')
     expect(row.steps[1].expect).toBe('准则二')
     // 旧口径会先合并（1 步）导致"条数不一致回退切分"；新规则下这正是合法配对
@@ -287,7 +287,7 @@ describe('M2 准则格配对（9.5 实测变种 + 2026-10-01 不切分定稿）'
     const outline = makeOutline()
     const row = buildRow(outline.items[0], outline.items[0].cases[0], DEFAULT_PARAMS)
     expect(row.caseId).toBe('YL_SU_ZLPA_001')
-    expect(row.mingcheng).toBe('参数查询正常功能')
+    expect(row.mingcheng).toBe('配置查询正常功能')
   })
 })
 
@@ -436,11 +436,11 @@ describe('M2 容器-类型语义重组（2026-10-12 内网 WQ 大纲反馈）', 
   const C = 'WQ敏捷研发软件配置项测试'
   const outline: ParsedOutline = {
     items: [
-      wqItem('参数查询项', 'XQ_A', [{ level: 2, text: C }, { level: 5, text: '参数查询项' }], '参数查询项'),
-      wqItem('参数设置项', 'XQ_B', [{ level: 2, text: '功能测试' }, { level: 5, text: '参数设置项' }], '功能测试'),
+      wqItem('配置查询项', 'XQ_A', [{ level: 2, text: C }, { level: 5, text: '配置查询项' }], '配置查询项'),
+      wqItem('配置设置项', 'XQ_B', [{ level: 2, text: '功能测试' }, { level: 5, text: '配置设置项' }], '功能测试'),
       // 同名容器带尾随空格（WPS 污染形态）：按去空白核名归并
       wqItem('通信控制项', 'XQ_C', [{ level: 2, text: C + ' ' }, { level: 5, text: '通信控制项' }], '通信控制项'),
-      wqItem('遥控指令项', 'XQ_D', [{ level: 2, text: '功能测试' }, { level: 5, text: '遥控指令项' }], '功能测试'),
+      wqItem('远程命令项', 'XQ_D', [{ level: 2, text: '功能测试' }, { level: 5, text: '远程命令项' }], '功能测试'),
       // 非容器非类型的顶层标题（分系统类）：容器状态复位
       wqItem('智能处理项', 'XQ_E', [{ level: 2, text: '智能赋能核心业务' }, { level: 5, text: '智能处理项' }], '智能处理项'),
       wqItem('后续验证项', 'XQ_F', [{ level: 2, text: '功能测试' }, { level: 5, text: '后续验证项' }], '功能测试')
@@ -453,18 +453,18 @@ describe('M2 容器-类型语义重组（2026-10-12 内网 WQ 大纲反馈）', 
     const r = d.cases.map(c => c)
     // 容器首现：head2 出一次
     expect(r[0].head2).toBe(C)
-    expect(r[0].head3).toBe('参数查询项')
+    expect(r[0].head3).toBe('配置查询项')
     // 类型组挂回容器：功能测试出一次，项落 head4
     expect(r[1].head2).toBeNull()
     expect(r[1].head3).toBe('功能测试')
-    expect(r[1].head4).toBe('参数设置项')
+    expect(r[1].head4).toBe('配置设置项')
     // 同名容器（带尾随空格）归并：head2 不重出，直挂项继续嵌容器下
     expect(r[2].head2).toBeNull()
     expect(r[2].head3).toBe('通信控制项')
     // 同祖先下同名类型收拢：不再重出功能测试，项流入首次标题下（head4）
     expect(r[3].head2).toBeNull()
     expect(r[3].head3).toBeNull()
-    expect(r[3].head4).toBe('遥控指令项')
+    expect(r[3].head4).toBe('远程命令项')
     // 非容器非类型顶层标题：独立成节并复位容器状态
     expect(r[4].head2).toBe('智能赋能核心业务')
     expect(r[4].head3).toBe('智能处理项')
@@ -478,6 +478,6 @@ describe('M2 容器-类型语义重组（2026-10-12 内网 WQ 大纲反馈）', 
     const info = d.issues.find(i => i.code === 'PATH_REGROUP')
     expect(info).toBeDefined()
     expect(info?.level).toBe('info')
-    expect(info?.message).toContain('2 个') // 参数设置项 + 遥控指令项 两处挂回
+    expect(info?.message).toContain('2 个') // 配置设置项 + 远程命令项 两处挂回
   })
 })

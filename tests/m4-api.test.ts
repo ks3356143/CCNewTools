@@ -60,7 +60,7 @@ async function parse(name: string, buf: Buffer): Promise<any> {
 }
 
 describe('M4 /api/parse', () => {
-  test('解析合成大纲：统计、问题清单、用例数据、默认参数', async () => {
+  test('解析合成大纲：统计、问题清单、用例数据、默认配置', async () => {
     const data = await parse('测试大纲A.docx', sampleDocx())
     expect(data.ok).toBe(true)
     expect(data.outline.name).toBe('测试大纲A.docx')
@@ -234,9 +234,9 @@ describe('M4 /api/generate', () => {
     expect(typeof data.rec).toBe('string')
   })
 
-  test('生成两份 docx（base64），排除的用例不生成；文档人员取提交的全局参数（覆盖解析时快照）', async () => {
+  test('生成两份 docx（base64），排除的用例不生成；文档人员取提交的全局配置（覆盖解析时快照）', async () => {
     const first = await parse('测试大纲A.docx', sampleDocx())
-    // 解析时设置里没有人员，用例行是空快照；生成时提交的参数必须写进文档
+    // 解析时设置里没有人员，用例行是空快照；生成时提交的配置必须写进文档
     expect(first.cases[0].tester).toBe('')
     const cases = first.cases.map((c: any) => ({ ...c, excluded: c.caseId === 'YL_A_B_002' }))
     const res = await fetch(URL0 + '/api/generate', {
@@ -256,7 +256,7 @@ describe('M4 /api/generate', () => {
     const xml = new (require('pizzip').default)(readFileSync(tmpZip)).file('word/document.xml').asText()
     expect(xml).toContain('YL_A_B_001')
     expect(xml).not.toContain('YL_A_B_002')
-    // 人员只出现在测试记录模板：提交的全局参数必须覆盖解析时的空快照
+    // 人员只出现在测试记录模板：提交的全局配置必须覆盖解析时的空快照
     const tmpRec = join(process.env.CC_DATA_DIR!, 'gen-rec.docx')
     writeFileSync(tmpRec, Buffer.from(data.rec, 'base64'))
     const xmlRec = new (require('pizzip').default)(readFileSync(tmpRec)).file('word/document.xml').asText()

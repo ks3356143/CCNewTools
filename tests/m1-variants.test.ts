@@ -25,28 +25,28 @@ function content(): Array<{ kind: 'p'; para: any } | { kind: 'tbl'; rows: Cell[]
     // 形态2：level-4 → 5 → 6 正常三级 + 悬空小标题 + 准则格配对
     { kind: 'p', para: { text: '功能测试', heading: 4, numId: 1, ilvl: 3 } },
     { kind: 'p', para: { text: 'A星模板功能测试', heading: 5, numId: 1, ilvl: 4 } },
-    { kind: 'p', para: { text: 'A星指令参数管理', heading: 6, numId: 1, ilvl: 5 } },
+    { kind: 'p', para: { text: 'A星命令配置管理', heading: 6, numId: 1, ilvl: 5 } },
     {
       kind: 'tbl',
-      rows: itemTable('A星指令参数管理', 'XQ_SU_ZLPA', [
-        [DESC, '1.参数查询正常功能（XQ_SU_ZLPA_SU01）\n查询综述。\n2.参数新增正常功能（XQ_SU_ZLPA_SU02）\n新增综述。'],
-        [METHOD, '1.参数查询正常功能（XQ_SU_ZLPA_SU01）\n1）打开窗口。\n查询标识：\n2）输入参数标识，点击查询按钮，查看查询结果是否正确显示；\n2.参数新增正常功能（XQ_SU_ZLPA_SU02）\n1）点击新增按钮。\n2）保存参数，查看新增参数是否显示；'],
-        [CRITERIA, '1、参数查询正常功能（XQ_SU_ZLPA_SU01）\n不同检索类型（类型一、类型二）：\n1）查询结果正确显示；\n2、参数新增正常功能（XQ_SU_ZLPA_SU02）\n1）新增参数显示在列表中；']
+      rows: itemTable('A星命令配置管理', 'XQ_SU_ZLPA', [
+        [DESC, '1.配置查询正常功能（XQ_SU_ZLPA_SU01）\n查询综述。\n2.配置新增正常功能（XQ_SU_ZLPA_SU02）\n新增综述。'],
+        [METHOD, '1.配置查询正常功能（XQ_SU_ZLPA_SU01）\n1）打开窗口。\n查询标识：\n2）输入配置标识，点击查询键，查看查询结果是否正确显示；\n2.配置新增正常功能（XQ_SU_ZLPA_SU02）\n1）点击新增按钮。\n2）保存配置，查看新增配置是否显示；'],
+        [CRITERIA, '1、配置查询正常功能（XQ_SU_ZLPA_SU01）\n不同检索类型（类型一、类型二）：\n1）查询结果正确显示；\n2、配置新增正常功能（XQ_SU_ZLPA_SU02）\n1）新增配置显示在列表中；']
       ])
     },
     // 形态3：跳级 level-4 → level-6 + 缺分隔符标题 + 自动编号列表吸收 + 共用综述
     { kind: 'p', para: { text: '性能测试', heading: 4, numId: 1, ilvl: 3 } },
-    { kind: 'p', para: { text: 'BCD星指令生成准确率测试', heading: 6, numId: 1, ilvl: 5 } },
+    { kind: 'p', para: { text: 'BCD星命令生成准确率测试', heading: 6, numId: 1, ilvl: 5 } },
     {
       kind: 'tbl',
-      rows: itemTable('BCD星指令生成准确率测试', 'XQ_AC_SCZQ', [
-        [DESC, '验证指令生成准确率满足指标要求。'],
+      rows: itemTable('BCD星命令生成准确率测试', 'XQ_AC_SCZQ', [
+        [DESC, '验证命令生成准确率满足指标要求。'],
         [METHOD, [
-          { text: '1指令生成准确率测试（XQ_AC_SCZQL_AC01）' },
+          { text: '1命令生成准确率测试（XQ_AC_SCZQL_AC01）' },
           { text: '按大纲要求搭建测试环境：' },
           { text: '检查测试环境与大纲一致；', numId: 1, ilvl: 0 },
           { text: '检查测试数据已加载；', numId: 1, ilvl: 0 },
-          { text: '生成指令并统计准确率，查看准确率是否达标。' }
+          { text: '生成命令并统计准确率，查看准确率是否达标。' }
         ]]
       ])
     },
@@ -63,12 +63,12 @@ function content(): Array<{ kind: 'p'; para: any } | { kind: 'tbl'; rows: Cell[]
     // 形态5：表格直接挂在 level-5 标题上（真实大纲接口/边界类形态，2026-10-01）——
     // 该标题是测试项本身，组必须为空（否则组名=项名，文档/树里多出一层重复标题）
     { kind: 'p', para: { text: '边界测试', heading: 4, numId: 1, ilvl: 3 } },
-    { kind: 'p', para: { text: '指令边界测试', heading: 5, numId: 1, ilvl: 4 } },
+    { kind: 'p', para: { text: '命令边界测试', heading: 5, numId: 1, ilvl: 4 } },
     {
       kind: 'tbl',
-      rows: itemTable('指令边界测试', 'XQ_BJ_ZL', [
-        [DESC, '验证指令边界处理正确。'],
-        [METHOD, '1.指令边界测试（XQ_BJ_ZL_BJ01）\n1）输入边界指令，查看是否正确处理；']
+      rows: itemTable('命令边界测试', 'XQ_BJ_ZL', [
+        [DESC, '验证命令边界处理正确。'],
+        [METHOD, '1.命令边界测试（XQ_BJ_ZL_BJ01）\n1）输入边界命令，查看是否正确处理；']
       ])
     },
     // 形态6（2026-10-01 用户样例"1.test测试大纲"）：准则一问一答式——
@@ -88,12 +88,12 @@ function content(): Array<{ kind: 'p'; para: any } | { kind: 'tbl'; rows: Cell[]
     // 形态7：无准则 + 方法格标题下普通段 → 退回第 1 步（旧解析行为不变，
     // 黄金基线保障——真实大纲静态分析等此形态段落仍是步骤）
     { kind: 'p', para: { text: '恢复性测试', heading: 4, numId: 1, ilvl: 3 } },
-    { kind: 'p', para: { text: '指令恢复测试', heading: 6, numId: 1, ilvl: 5 } },
+    { kind: 'p', para: { text: '命令恢复测试', heading: 6, numId: 1, ilvl: 5 } },
     {
       kind: 'tbl',
-      rows: itemTable('指令恢复测试', 'XQ_HF_ZL', [
-        [DESC, '1.指令恢复测试（XQ_HF_ZL_HF01）\n恢复综述。'],
-        [METHOD, '1.指令恢复测试（XQ_HF_ZL_HF01）\n先做准备工作，检查环境正常。\n1）执行恢复操作；\n2）查看恢复结果是否正确；']
+      rows: itemTable('命令恢复测试', 'XQ_HF_ZL', [
+        [DESC, '1.命令恢复测试（XQ_HF_ZL_HF01）\n恢复综述。'],
+        [METHOD, '1.命令恢复测试（XQ_HF_ZL_HF01）\n先做准备工作，检查环境正常。\n1）执行恢复操作；\n2）查看恢复结果是否正确；']
       ])
     }
   ]
@@ -116,8 +116,8 @@ describe('变种大杂烩：不同写法都要转换成功', () => {
 
   test('形态细节全部按规则处理', () => {
     // 缺分隔符的标题被识别
-    const acc = parsed.items.find(i => i.name === 'BCD星指令生成准确率测试')!
-    expect(acc.cases[0].name).toBe('指令生成准确率测试')
+    const acc = parsed.items.find(i => i.name === 'BCD星命令生成准确率测试')!
+    expect(acc.cases[0].name).toBe('命令生成准确率测试')
     expect(acc.cases[0].itemId).toBe('XQ_AC_SCZQL_AC01')
     // 自动编号吸收 + 引导句：准确率用例 2 步
     expect(acc.cases[0].steps.length).toBe(2)
@@ -129,12 +129,12 @@ describe('变种大杂烩：不同写法都要转换成功', () => {
     // 标识笔误告警（XQ_AC_SCZQ vs XQ_AC_SCZQL）
     expect(parsed.issues.some(i => i.code === 'ID_MISMATCH')).toBe(true)
     // 综述共用 + 逐条匹配
-    expect(acc.cases[0].summary).toBe('验证指令生成准确率满足指标要求。')
+    expect(acc.cases[0].summary).toBe('验证命令生成准确率满足指标要求。')
     expect(parsed.items[0].cases[0].summary).toBe('对软件文档进行审查。')
     // 形态5：表格挂 level-5 标题 → 该标题就是测试项，组为空（不与项名重复）
-    const bj = parsed.items.find(i => i.name === '指令边界测试')!
+    const bj = parsed.items.find(i => i.name === '命令边界测试')!
     expect(bj.groupName).toBeNull()
-    expect(bj.itemName).toBe('指令边界测试')
+    expect(bj.itemName).toBe('命令边界测试')
     expect(bj.chapter).not.toBe('')
   })
 
@@ -144,11 +144,11 @@ describe('变种大杂烩：不同写法都要转换成功', () => {
     expect(row.steps.length).toBe(1)
     expect(row.steps[0].expect).toBe('查询结果正确显示')
     expect(row.steps[0].action).toContain('打开窗口')
-    expect(row.steps[0].action).toContain('输入参数标识，点击查询按钮，查看查询结果是否正确显示')
+    expect(row.steps[0].action).toContain('输入配置标识，点击查询键，查看查询结果是否正确显示')
     const row2 = data.cases.find(c => c.caseId === 'YL_SU_ZLPA_002')!
     expect(row2.expectSource).toBe('通过准则')
     expect(row2.steps.length).toBe(1)
-    expect(row2.steps[0].expect).toBe('新增参数显示在列表中')
+    expect(row2.steps[0].expect).toBe('新增配置显示在列表中')
   })
 
   test('形态6：准则一问一答式——重名标识轮转、方法格综述、步骤准则一一对应不切分', () => {
@@ -173,7 +173,7 @@ describe('变种大杂烩：不同写法都要转换成功', () => {
   })
 
   test('形态7：无准则时方法格标题下普通段退回第 1 步（旧行为，黄金基线保障）', () => {
-    const hf = parsed.items.find(i => i.name === '指令恢复测试')!
+    const hf = parsed.items.find(i => i.name === '命令恢复测试')!
     expect(hf.cases[0].steps.length).toBe(3)
     expect(hf.cases[0].steps[0].text).toBe('先做准备工作，检查环境正常。')
     expect(hf.cases[0].summary).toBe('恢复综述。')
@@ -198,7 +198,7 @@ describe('软换行变种（Shift+Enter / w:br，2026-10-08 内网实测）', ()
             { textParts: ['2.正常检索功能（XQ_RJ_HC002）', '第二个用例的综述；'] }
           ]],
           [METHOD, [
-            { textParts: ['1.第一个用例（XQ_RJ_HC001）', '1）点击查询按钮，', '查看结果是否正确显示；', '2）执行导出操作，查看导出文件完整；'] },
+            { textParts: ['1.第一个用例（XQ_RJ_HC001）', '1）点击查询键，', '查看结果是否正确显示；', '2）执行导出操作，查看导出文件完整；'] },
             { textParts: ['2.正常检索功能（XQ_RJ_HC002）', '边界类：', '1）输入超长文本，', '查看软件正确处理；', '2）输入特殊字符，查看软件正确处理；'] },
             { textParts: ['3.双轨标题用例', '（XQ_RJ_HC003）'] },
             { text: '1）唯一步骤，查看正常；' }
@@ -224,7 +224,7 @@ describe('软换行变种（Shift+Enter / w:br，2026-10-08 内网实测）', ()
 
   test('方法格：碎行并入还原步骤文本，标题/综述/小标题各归其位', () => {
     const c1 = parsed.items[0].cases[0]
-    expect(c1.steps.map(s => s.text)).toEqual(['点击查询按钮，查看结果是否正确显示；', '执行导出操作，查看导出文件完整；'])
+    expect(c1.steps.map(s => s.text)).toEqual(['点击查询键，查看结果是否正确显示；', '执行导出操作，查看导出文件完整；'])
     const c2 = parsed.items[0].cases[1]
     // "边界类："是标题后的引导句，并入步骤 1（既有规则 2，不因 br 改变）
     expect(c2.steps.map(s => s.text)).toEqual(['边界类：输入超长文本，查看软件正确处理；', '输入特殊字符，查看软件正确处理；'])
