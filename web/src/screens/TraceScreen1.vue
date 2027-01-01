@@ -3,7 +3,7 @@ import { ref, computed, useTemplateRef, onMounted, watch, nextTick } from 'vue'
 import { store, TRACE_TABS, traceNeedsOutline, setTraceType, doTraceParse, loadProjects, openTraceProject, showToast, showError } from '../store.ts'
 import { progress, cancelProgress } from '../progress.ts'
 import { deleteProject } from '../api.ts'
-import { dedupeByName, type ProjectMeta, type TraceType } from '../types.ts'
+import { dedupeByName, sameNameSiblings, type ProjectMeta, type TraceType } from '../types.ts'
 import { stripDocx, fmtTime, pickedFile, checkDocx, useConfirmTimer, useFold } from '../ui.ts'
 import UploadZone from '../components/UploadZone.vue'
 import IssueList from '../components/IssueList.vue'
@@ -112,11 +112,16 @@ async function removeAlignOne(p: ProjectMeta): Promise<void> {
     showError('删除失败')
     return
   }
-  if (alignProject.value?.id === p.id) {
+  // 同名旧版本被去重列表藏起来了，不一并删掉的话旧版会立刻顶上来，看起来像没删掉
+  const goneIds = new Set([p.id])
+  for (const x of sameNameSiblings(store.projects, p)) {
+    if (await deleteProject(x.id).catch(() => false)) goneIds.add(x.id)
+  }
+  if (alignProject.value !== null && goneIds.has(alignProject.value.id)) {
     alignProject.value = null
     alignFileName.value = ''
   }
-  showToast('已删除项目')
+  showToast(goneIds.size > 1 ? `已删除项目（含 ${goneIds.size - 1} 个同名旧版本）` : '已删除项目')
   await loadProjects()
 }
 
@@ -186,8 +191,12 @@ async function removeOne(p: ProjectMeta): Promise<void> {
     showError('删除失败')
     return
   }
-  if (alignProject.value?.id === p.id) alignProject.value = null
-  showToast('已删除项目')
+  const goneIds = new Set([p.id])
+  for (const x of sameNameSiblings(store.projects, p)) {
+    if (await deleteProject(x.id).catch(() => false)) goneIds.add(x.id)
+  }
+  if (alignProject.value !== null && goneIds.has(alignProject.value.id)) alignProject.value = null
+  showToast(goneIds.size > 1 ? `已删除项目（含 ${goneIds.size - 1} 个同名旧版本）` : '已删除项目')
   await loadProjects()
 }
 async function clearAll(): Promise<void> {
@@ -198,7 +207,8 @@ async function clearAll(): Promise<void> {
   }
   confirm.stop()
   clearArmed.value = false
-  for (const p of [...visibleProjects.value]) {
+  // 按原表清（不上 dedupe 列表）：同名旧版本被去重藏起来，漏掉它们清空后会再冒出来
+  for (const p of store.projects.filter(x => (x.sourceType ?? 'outline') === wantType.value)) {
     await deleteProject(p.id).catch(() => false)
   }
   await loadProjects()

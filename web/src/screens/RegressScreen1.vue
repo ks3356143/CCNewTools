@@ -4,7 +4,7 @@ import { store, doRegressParse, loadProjects, showToast, showError, clearRegress
 import { progress, cancelProgress, isCancelled } from '../progress.ts'
 import { loadSettings, deleteProject } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
-import { dedupeByName, type ProjectMeta } from '../types.ts'
+import { dedupeByName, sameNameSiblings, type ProjectMeta } from '../types.ts'
 import { stripDocx, fmtTime, pickedFile, checkDocx, useConfirmTimer, useFold } from '../ui.ts'
 import UploadZone from '../components/UploadZone.vue'
 import IssueList from '../components/IssueList.vue'
@@ -200,6 +200,14 @@ const confirm = useConfirmTimer(() => {
 function armConfirm(): void {
   confirm.start()
 }
+/** 删掉同名同类型里被去重藏起来的旧版本（否则旧版会立刻顶上来，看起来像没删掉） */
+async function deleteSiblings(p: ProjectMeta): Promise<ProjectMeta[]> {
+  const extra: ProjectMeta[] = []
+  for (const x of sameNameSiblings(store.projects, p)) {
+    if (await deleteProject(x.id).catch(() => false)) extra.push(x)
+  }
+  return extra
+}
 async function removeOne(p: ProjectMeta): Promise<void> {
   if (delArmed.value !== p.id) {
     delArmed.value = p.id
@@ -213,15 +221,17 @@ async function removeOne(p: ProjectMeta): Promise<void> {
     showError('删除失败')
     return
   }
+  const extra = await deleteSiblings(p)
+  const goneHashes = new Set([p.hash, ...extra.map(x => x.hash)])
   await loadProjects()
   // 删的就是当前解析的那份记录：解析结果与告警区同步清空
-  if (store.regressPrimary.hash !== '' && store.regressPrimary.hash === p.hash) {
+  if (store.regressPrimary.hash !== '' && goneHashes.has(store.regressPrimary.hash)) {
     clearRegressDraft()
     phase.value = 'idle'
     fileName.value = ''
-    showToast('已删除项目（当前解析记录，结果已清空）')
+    showToast(extra.length > 0 ? `已删除项目（含 ${extra.length} 个同名旧版本，当前解析记录结果已清空）` : '已删除项目（当前解析记录，结果已清空）')
   } else {
-    showToast('已删除项目')
+    showToast(extra.length > 0 ? `已删除项目（含 ${extra.length} 个同名旧版本）` : '已删除项目')
   }
 }
 /** 删除配对大纲项目（chips 的 ×，两击确认与记录删除同款） */
@@ -239,13 +249,15 @@ async function removeOutline(p: ProjectMeta): Promise<void> {
     showError('删除失败')
     return
   }
-  if (alignProject.value?.id === p.id) {
+  const extra = await deleteSiblings(p)
+  const goneIds = new Set([p.id, ...extra.map(x => x.id)])
+  if (alignProject.value !== null && goneIds.has(alignProject.value.id)) {
     alignProject.value = null
     alignFileName.value = ''
     invalidateDraftOnAlignChange()
   }
   await loadProjects()
-  showToast('已删除大纲项目')
+  showToast(extra.length > 0 ? `已删除大纲项目（含 ${extra.length} 个同名旧版本）` : '已删除大纲项目')
 }
 async function clearAll(): Promise<void> {
   if (!clearArmed.value) {
@@ -256,8 +268,10 @@ async function clearAll(): Promise<void> {
   confirm.stop()
   clearArmed.value = false
   const curHash = store.regressPrimary.hash
-  const hadCurrent = curHash !== '' && recordProjects.value.some(x => x.hash === curHash)
-  for (const p of [...recordProjects.value]) {
+  // 按原表清（不上 dedupe 列表）：同名旧版本被去重藏起来，漏掉它们清空后会再冒出来
+  const allRecords = store.projects.filter(x => x.sourceType === 'record')
+  const hadCurrent = curHash !== '' && allRecords.some(x => x.hash === curHash)
+  for (const p of allRecords) {
     await deleteProject(p.id).catch(() => false)
   }
   await loadProjects()
@@ -305,20 +319,23 @@ async function clearAll(): Promise<void> {
         </v-btn>
       </div>
       <div v-if="outlineProjects.length > 0" class="a-list">
-        <div v-for="p in shownOutlines" :key="p.id" class="a-item" :class="{ on: alignProject?.id === p.id }">
-          <button type="button" class="a-pick" @click="pickAlign(p)">
-            <v-icon size="14">{{ alignProject?.id === p.id ? 'mdi-check-circle' : 'mdi-folder-text-outline' }}</v-icon>
-            <span class="a-item-name">{{ stripDocx(p.name) }}</span>
-            <span class="a-item-tag">大纲</span>
-          </button>
-          <button
-            type="button" class="a-x" :class="{ armed: delArmed === 'o:' + p.id }"
-            :title="delArmed === 'o:' + p.id ? '再点一次确认删除' : '删除该大纲项目'"
-            @click.stop="removeOutline(p)"
-          >
-            <v-icon size="12">mdi-close</v-icon>
-          </button>
-        </div>
+        <TransitionGroup name="a-chip" tag="div" class="a-list">
+          <div v-for="p in shownOutlines" :key="p.id" class="a-item" :class="{ on: alignProject?.id === p.id }">
+            <button type="button" class="a-pick" @click="pickAlign(p)">
+              <v-icon size="14">{{ alignProject?.id === p.id ? 'mdi-check-circle' : 'mdi-folder-text-outline' }}</v-icon>
+              <span class="a-item-name">{{ stripDocx(p.name) }}</span>
+              <span class="a-item-tag">大纲</span>
+            </button>
+            <button
+              type="button" class="a-x" :class="{ armed: delArmed === 'o:' + p.id }"
+              :title="delArmed === 'o:' + p.id ? '再点一次确认删除' : '删除该大纲项目'"
+              :aria-label="delArmed === 'o:' + p.id ? '再点一次确认删除大纲项目' : '删除该大纲项目'"
+              @click.stop="removeOutline(p)"
+            >
+              <v-icon size="12">{{ delArmed === 'o:' + p.id ? 'mdi-alert' : 'mdi-close' }}</v-icon>
+            </button>
+          </div>
+        </TransitionGroup>
       </div>
       <button v-if="hiddenOutlines > 0 || (outlinesExpanded && outlineProjects.length > 8)" type="button" class="u-more" @click="toggleOutlines">
         {{ outlinesExpanded ? '收起' : '展开全部 ' + outlineProjects.length + ' 个配对候选' }}
@@ -476,12 +493,22 @@ async function clearAll(): Promise<void> {
 .a-x {
   display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; margin: 0 3px;
   border: 0; border-radius: var(--cn-r-1); background: none; color: var(--cn-subtle); cursor: pointer;
-  opacity: 0.55; transition: opacity var(--cn-dur-1) var(--cn-ease-out), color var(--cn-dur-1) var(--cn-ease-out), background var(--cn-dur-1) var(--cn-ease-out);
+  opacity: 0.55; transition: opacity var(--cn-dur-1) var(--cn-ease-out), color var(--cn-dur-1) var(--cn-ease-out), background var(--cn-dur-1) var(--cn-ease-out), transform var(--cn-dur-1) var(--cn-ease-out);
 }
 .a-item:hover .a-x { opacity: 1; }
 .a-x:focus-visible { opacity: 1; }
 .a-x:hover { color: var(--cn-danger); background: var(--cn-danger-soft, rgba(214, 69, 69, 0.1)); }
-.a-x.armed { color: var(--cn-danger); background: var(--cn-danger-soft, rgba(214, 69, 69, 0.18)); }
+.a-x.armed { color: #fff; background: var(--cn-danger); opacity: 1; animation: a-x-pop 0.26s var(--cn-ease-out); }
+.a-x.armed:hover { color: #fff; background: var(--cn-danger); }
+@keyframes a-x-pop {
+  0% { transform: scale(0.72); }
+  60% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+/* chips 删除 / 重排动效 */
+.a-chip-move { transition: transform 0.24s cubic-bezier(0.2, 0, 0, 1); }
+.a-chip-leave-active { transition: opacity 0.16s var(--cn-ease-out), transform 0.16s var(--cn-ease-out); }
+.a-chip-leave-to { opacity: 0; transform: scale(0.92); }
 
 /* ---- 两个文件时的步骤标签、配对区提示 ---- */
 .step-label { margin-top: 14px; font-size: 12.5px; font-weight: 600; color: var(--cn-fg); }
@@ -538,5 +565,7 @@ async function clearAll(): Promise<void> {
 @media (prefers-reduced-motion: reduce) {
   .hero { animation: none; }
   .info-card.miss, .align.miss { animation: none; border-color: var(--cn-danger); }
+  .a-x.armed { animation: none; }
+  .a-chip-move, .a-chip-leave-active { transition: none; }
 }
 </style>

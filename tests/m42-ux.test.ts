@@ -14,6 +14,7 @@ import type { TraceTable } from '../src/core/trace/table.ts'
 import { applyTraceEdits, countTraceEdits, loadTraceEdits, recordTraceEdit, revertTraceEdits, saveTraceEdits, traceEditsKey, type TraceEdits } from '../web/src/traceEdits.ts'
 import { saveEdits, saveSettings } from '../web/src/api.ts'
 import { useFold } from '../web/src/ui.ts'
+import { dedupeByName, sameNameSiblings, type ProjectMeta } from '../web/src/types.ts'
 import { nextTick, ref } from 'vue'
 
 /** M42 易用性优化（2026-12-31）：长任务真实进度与取消、打开文件夹、追踪修改留存、提取标题上限、对比度、保存失败不再静默 */
@@ -354,5 +355,23 @@ describe('M42 保存失败不再静默', () => {
     } finally {
       globalThis.fetch = real
     }
+  })
+})
+
+describe('M42 同名项目去重与删除', () => {
+  const mk = (id: string, name: string, updatedAt: string, sourceType?: ProjectMeta['sourceType']): ProjectMeta => ({
+    id, name, hash: id + '0000000', addedAt: updatedAt, updatedAt, hasSource: true, sourceType, stats: null, progress: null
+  })
+  test('去重只留最新一份；同名同类型的旧版本可由 sameNameSiblings 取出，异名/异类型不算', () => {
+    const all = [
+      mk('aaaaaaaaaaaa', '大纲.docx', '2027-01-01T00:00:02Z', 'outline'),
+      mk('bbbbbbbbbbbb', '大纲.docx', '2027-01-01T00:00:01Z', 'outline'),
+      mk('cccccccccccc', '大纲.docx', '2027-01-01T00:00:03Z', 'record'),
+      mk('dddddddddddd', '其它.docx', '2027-01-01T00:00:04Z', 'outline')
+    ]
+    const top = dedupeByName(all.filter(x => (x.sourceType ?? 'outline') === 'outline'))
+    expect(top.map(x => x.id)).toEqual(['dddddddddddd', 'aaaaaaaaaaaa'])
+    expect(sameNameSiblings(all, top[1]).map(x => x.id)).toEqual(['bbbbbbbbbbbb'])
+    expect(sameNameSiblings(all, top[0])).toEqual([])
   })
 })

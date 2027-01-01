@@ -3,7 +3,7 @@ import { runWithProgress, isCancelled } from '../progress.ts'
 import { ref, computed, watch, useTemplateRef, onMounted, onBeforeUnmount } from 'vue'
 import { store, loadProjects, showToast, showError } from '../store.ts'
 import { reportGenerate, reportPrecheck, reportEditsSettled, downloadBase64, deleteProject, openFolder } from '../api.ts'
-import { dedupeByName, type ProjectMeta } from '../types.ts'
+import { dedupeByName, sameNameSiblings, type ProjectMeta } from '../types.ts'
 import { stripDocx, fmtTime, pickedFile, droppedFile, checkDocx, useFold } from '../ui.ts'
 import IssueList from '../components/IssueList.vue'
 
@@ -51,14 +51,21 @@ async function removeOne(p: ProjectMeta): Promise<void> {
     showError('删除失败')
     return
   }
-  if (alignProject.value?.id === p.id) alignProject.value = null
-  if (recordPick.value?.id === p.id) recordPick.value = null
-  // 删的正是当前结果所依据的大纲：结果与编辑都随项目没了，别让第 2 页继续对着空项目改
-  if (store.reportResult?.editKey?.startsWith(p.id + '-') === true) {
-    store.reportResult = null
-    store.reportScreen = 1
+  // 同名旧版本被去重列表藏起来了，不一并删掉的话旧版会立刻顶上来，看起来像没删掉
+  const goneIds = new Set([p.id])
+  for (const x of sameNameSiblings(store.projects, p)) {
+    if (await deleteProject(x.id).catch(() => false)) goneIds.add(x.id)
   }
-  showToast('已删除项目')
+  if (alignProject.value !== null && goneIds.has(alignProject.value.id)) alignProject.value = null
+  if (recordPick.value !== null && goneIds.has(recordPick.value.id)) recordPick.value = null
+  // 删的正是当前结果所依据的大纲：结果与编辑都随项目没了，别让第 2 页继续对着空项目改
+  for (const id of goneIds) {
+    if (store.reportResult?.editKey?.startsWith(id + '-') === true) {
+      store.reportResult = null
+      store.reportScreen = 1
+    }
+  }
+  showToast(goneIds.size > 1 ? `已删除项目（含 ${goneIds.size - 1} 个同名旧版本）` : '已删除项目')
   await loadProjects()
 }
 const recordFileName = ref('')

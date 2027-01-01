@@ -32,6 +32,12 @@ export function dedupeByName(list: ProjectMeta[]): ProjectMeta[] {
   return [...best.values()].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
 }
 
+/** 与 p 同名同类型的其他项目（同名去重后被藏起来的旧版本）：删除时一并删掉，否则旧版会顶上来像没删掉 */
+export function sameNameSiblings(all: ProjectMeta[], p: ProjectMeta): ProjectMeta[] {
+  const st = p.sourceType ?? 'outline'
+  return all.filter(x => x.id !== p.id && x.name === p.name && (x.sourceType ?? 'outline') === st)
+}
+
 export interface ProjectMeta {
   id: string
   name: string
