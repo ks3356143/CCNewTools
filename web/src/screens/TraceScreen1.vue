@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { ref, computed, useTemplateRef, onMounted, watch, nextTick } from 'vue'
-import { store, TRACE_TABS, traceNeedsOutline, setTraceType, doTraceParse, loadProjects, openTraceProject, showToast, showError } from '../store.ts'
+import { store, TRACE_TABS, traceNeedsOutline, setTraceType, doTraceParse, loadProjects, openTraceProject, showToast } from '../store.ts'
 import { progress, cancelProgress } from '../progress.ts'
 import { deleteProject } from '../api.ts'
-import { dedupeByName, sameNameSiblings, type ProjectMeta, type TraceType } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile, checkDocx, useConfirmTimer, useFold } from '../ui.ts'
+import { dedupeByName, type ProjectMeta, type TraceType } from '../types.ts'
+import { stripDocx, fmtTime, pickedFile, fileNameHead as nameHead, fileNameTail as nameTail, useConfirmTimer, useFold } from '../ui.ts'
+import { useFileSlot } from '../composables/useFileSlot.ts'
+import { useProjectDeleter } from '../composables/useProjectDeleter.ts'
 import UploadZone from '../components/UploadZone.vue'
 import IssueList from '../components/IssueList.vue'
 
@@ -13,10 +15,10 @@ const outlineInput = useTemplateRef<HTMLInputElement>('outlineInput')
 /** staged = 记录已放好、还差配对大纲（大纲选好后自动解析，2026-12-29 两个文件谁先谁后都行） */
 const phase = ref<'idle' | 'parsing' | 'done' | 'staged'>('idle')
 const fileName = ref('')
-/** report/returnSpec 配对的大纲：项目库 hash 或新上传文件 */
-const alignProject = ref<ProjectMeta | null>(null)
-const alignFileName = ref('')
-const alignErr = ref('')
+// 配对大纲槽（项目库选中或新上传；候选 = 大纲侧项目：大纲 + 说明）
+const slot = useFileSlot({ accept: p => { const st = p.sourceType ?? 'outline'; return st === 'outline' || st === 'spec' } })
+const { project: alignProject, fileName: alignFileName, err: alignErr, ready: alignReady, label: alignLabel, fileRef: outlineFileRef, candidates: outlineProjects } = slot
+const { delArmed, remove } = useProjectDeleter()
 /** 记录先到、大纲未选时：配对区红框脉冲两拍，把视线引到缺的那一项 */
 const alignPulse = ref(false)
 let pulseTimer: ReturnType<typeof setTimeout> | undefined
@@ -37,11 +39,7 @@ function moveTab(dir: number): void {
   void nextTick(() => document.querySelectorAll<HTMLButtonElement>('.tabs .tab')[j]?.focus())
 }
 const needAlign = computed(() => traceNeedsOutline(store.traceType))
-const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
-const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
-/** 文件名中间截断：前半段可省略，后半段（带扩展名与版本号）始终显示 */
-function nameHead(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(0, -6) : '' }
-function nameTail(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(-6) : s }
+
 
 /** 最近项目按 tab 源类型过滤（outline 大纲项目两个大纲 tab 共用） */
 const wantType = computed<'outline' | 'record' | 'returnSpec'>(() =>
@@ -50,8 +48,7 @@ const wantType = computed<'outline' | 'record' | 'returnSpec'>(() =>
 const visibleProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === wantType.value)))
 /** 最近项目默认只列前 8 个，其余收在「展开全部」后面 */
 const { shown: shownProjects, hidden: hiddenProjects, expanded: projectsExpanded, toggle: toggleProjects } = useFold(() => visibleProjects.value, 8)
-/** 大纲配对候选 = 全部大纲项目 */
-const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => { const st = p.sourceType ?? 'outline'; return st === 'outline' || st === 'spec' })))
+
 
 /** 先放记录、后选大纲：记录留在这里（staged），大纲选好后自动解析 */
 let pendingFile: File | null = null
@@ -72,69 +69,28 @@ function pickOutline(): void {
   outlineInput.value?.click()
 }
 async function onOutlineFile(e: Event): Promise<void> {
-  const f = pickedFile(e)
-  if (f === null) return
-  const err = await checkDocx(f)
-  if (err !== null) {
-    alignErr.value = err
-    return
-  }
-  alignErr.value = ''
-  alignProject.value = null
-  alignFileName.value = f.name
-  outlineFileRef = f
-  tryPending()
+  if (await slot.take(pickedFile(e))) tryPending()
 }
 function chooseAlign(p: ProjectMeta): void {
-  alignErr.value = ''
-  alignFileName.value = ''
-  outlineFileRef = null
-  alignProject.value = p
+  slot.pick(p)
   tryPending()
 }
 function resetAlign(): void {
-  alignProject.value = null
-  alignFileName.value = ''
-  outlineFileRef = null
+  slot.reset()
 }
 /** 配对候选列表的项目删除（两击确认；2026-11-29 用户反馈） */
 async function removeAlignOne(p: ProjectMeta): Promise<void> {
-  const key = 'a:' + p.id
-  if (delArmed.value !== key) {
-    delArmed.value = key
-    armConfirm()
-    return
-  }
-  confirm.stop()
-  delArmed.value = null
-  const ok = await deleteProject(p.id).catch(() => false)
-  if (!ok) {
-    showError('删除失败')
-    return
-  }
-  // 同名旧版本被去重列表藏起来了，不一并删掉的话旧版会立刻顶上来，看起来像没删掉
-  const goneIds = new Set([p.id])
-  for (const x of sameNameSiblings(store.projects, p)) {
-    if (await deleteProject(x.id).catch(() => false)) goneIds.add(x.id)
-  }
-  if (alignProject.value !== null && goneIds.has(alignProject.value.id)) {
-    alignProject.value = null
-    alignFileName.value = ''
-  }
-  showToast(goneIds.size > 1 ? `已删除项目（含 ${goneIds.size - 1} 个同名旧版本）` : '已删除项目')
-  await loadProjects()
+  await remove('a:' + p.id, p, (gone, goneIds) => { slot.clearIfGone(goneIds, true) })
 }
 
 async function startParse(f: File): Promise<void> {
   pendingFile = null
   fileName.value = f.name
   phase.value = 'parsing'
-  const outline = alignProject.value ? { hash: alignProject.value.hash } : alignFileName.value !== '' && outlineFileRef !== null ? { file: outlineFileRef } : undefined
+  const outline = alignProject.value ? { hash: alignProject.value.hash } : alignFileName.value !== '' && outlineFileRef.value !== null ? { file: outlineFileRef.value } : undefined
   await doTraceParse(f, outline) // 进度与取消由长任务通道负责；取消时这里回到 idle
   phase.value = store.traceParsed ? 'done' : 'idle'
 }
-/** 上传的大纲 File 暂存（startParse 用；不能放进 reactive，File 对象代理会丢） */
-let outlineFileRef: File | null = null
 
 onMounted(() => {
   if (store.traceParsed) {
@@ -152,22 +108,12 @@ watch(phase, p => { if (p !== 'idle') store.traceLastError = null })
 watch(() => store.traceType, () => {
   phase.value = 'idle'
   fileName.value = ''
-  alignProject.value = null
-  alignFileName.value = ''
-  alignErr.value = ''
-  outlineFileRef = null
+  slot.reset()
   pendingFile = null
 })
 
 const clearArmed = ref(false)
-const delArmed = ref<string | null>(null)
-const confirm = useConfirmTimer(() => {
-  clearArmed.value = false
-  delArmed.value = null
-})
-function armConfirm(): void {
-  confirm.start()
-}
+const clearConfirm = useConfirmTimer(() => { clearArmed.value = false })
 async function openOne(p: ProjectMeta): Promise<void> {
   if (phase.value === 'parsing') return
   fileName.value = p.name
@@ -179,33 +125,15 @@ async function openOne(p: ProjectMeta): Promise<void> {
   }
 }
 async function removeOne(p: ProjectMeta): Promise<void> {
-  if (delArmed.value !== p.id) {
-    delArmed.value = p.id
-    armConfirm()
-    return
-  }
-  confirm.stop()
-  delArmed.value = null
-  const ok = await deleteProject(p.id).catch(() => false)
-  if (!ok) {
-    showError('删除失败')
-    return
-  }
-  const goneIds = new Set([p.id])
-  for (const x of sameNameSiblings(store.projects, p)) {
-    if (await deleteProject(x.id).catch(() => false)) goneIds.add(x.id)
-  }
-  if (alignProject.value !== null && goneIds.has(alignProject.value.id)) alignProject.value = null
-  showToast(goneIds.size > 1 ? `已删除项目（含 ${goneIds.size - 1} 个同名旧版本）` : '已删除项目')
-  await loadProjects()
+  await remove(p.id, p, (gone, goneIds) => { slot.clearIfGone(goneIds) })
 }
 async function clearAll(): Promise<void> {
   if (!clearArmed.value) {
     clearArmed.value = true
-    armConfirm()
+    clearConfirm.start()
     return
   }
-  confirm.stop()
+  clearConfirm.stop()
   clearArmed.value = false
   // 按原表清（不上 dedupe 列表）：同名旧版本被去重藏起来，漏掉它们清空后会再冒出来
   for (const p of store.projects.filter(x => (x.sourceType ?? 'outline') === wantType.value)) {

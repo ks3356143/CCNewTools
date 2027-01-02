@@ -19,6 +19,7 @@ import { parseStyles, headingLevel, styleNumPr } from '../parse/styles.ts'
 import { parseCaseRecordTable, parseRecordTrace, STEP_NO_RE } from '../parse/record.ts'
 import { KNOWN_TYPE_NAMES, type GlobalParams, type IssueCollector, type PathEntry } from '../domain.ts'
 import type { CaseRow } from '../convert/rows.ts'
+import { assignHeadSlots, fitHeadPath, HEAD_SLOT_KEYS } from '../convert/slots.ts'
 import { readDocXml, partDoc, bodyChunks, isTableChunk, chunkElement } from './xmlio.ts'
 import { cellText } from './celltext.ts'
 
@@ -198,13 +199,11 @@ export function extractDocCases(buf: Buffer, params: GlobalParams, issues: Issue
     const traceRaw = traceTextOf(node)
     const trace = parseRecordTrace(traceRaw)
     const pathAll: PathEntry[] = stack.filter(h => h.level >= 2).map(h => ({ level: h.level, text: h.text }))
-    let path = pathAll
-    if (pathAll.length > 8) {
-      path = pathAll.slice(pathAll.length - 8)
-      if (pathAll[0].text !== warnedDeep) {
-        warnedDeep = pathAll[0].text
-        issues.warning('PATH_TOO_DEEP', '标题层级超过 8 层，最浅的「' + pathAll[0].text + '」层未在生成文档中体现', pathAll[0].text)
-      }
+    const fitted = fitHeadPath(pathAll, HEAD_SLOT_KEYS.length)
+    const path = fitted.path
+    if (fitted.dropped && pathAll[0].text !== warnedDeep) {
+      warnedDeep = pathAll[0].text
+      issues.warning('PATH_TOO_DEEP', '标题层级超过 8 层，最浅的「' + pathAll[0].text + '」层未在生成文档中体现', pathAll[0].text)
     }
     const typeName = stack.find(h => KNOWN_TYPE_NAMES.includes(h.text))?.text ?? ''
     const caseName = rec.labels.get('测试用例名称') ?? ''
@@ -260,21 +259,8 @@ export function extractDocCases(buf: Buffer, params: GlobalParams, issues: Issue
       dismissedSuspects: []
     }
 
-    // 槽位分配：路径序号 → head2~head9，前缀变化才出标题，相邻同名层去重
-    for (let s = 0; s < path.length; s++) {
-      if (s > 0 && path[s].text === path[s - 1].text) continue
-      const prefix = path.slice(0, s + 1).map(p => p.text).join('\u0000')
-      if (prefix === prevPrefix[s]) continue
-      if (s === 0) row.head2 = path[s].text
-      else if (s === 1) row.head3 = path[s].text
-      else if (s === 2) row.head4 = path[s].text
-      else if (s === 3) row.head5 = path[s].text
-      else if (s === 4) row.head6 = path[s].text
-      else if (s === 5) row.head7 = path[s].text
-      else if (s === 6) row.head8 = path[s].text
-      else row.head9 = path[s].text
-      prevPrefix[s] = prefix
-    }
+    // 槽位分配：路径序号 → head2~head9，前缀变化才出标题，相邻同名层去重（规则见 convert/slots.ts）
+    Object.assign(row, assignHeadSlots(path, prevPrefix, HEAD_SLOT_KEYS))
 
     cases.push(row)
     hitRanges.push(r)

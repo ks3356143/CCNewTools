@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeFileAtomic } from './atomic.ts'
 import { EDIT_STATE_VERSION, type EditState } from '../core/persistence.ts'
 import { dataRoot } from './store.ts'
 import { appendLog } from './log.ts'
@@ -108,10 +109,8 @@ export function loadProject(id: string): ProjectFile | null {
 
 function saveProjectFile(id: string, file: ProjectFile): void {
   mkdirSync(projectDir(id), { recursive: true })
-  // 先写临时文件再改名：写到一半崩溃/断电只会留下 .tmp，不会把 项目.json（meta + 编辑存档）截成半截
-  const tmp = fileOf(id) + '.tmp'
-  writeFileSync(tmp, JSON.stringify(file), 'utf8')
-  renameSync(tmp, fileOf(id))
+  // 原子写：先写临时文件再改名（见 atomic.ts），并发/崩溃下不会留下半截存档
+  writeFileAtomic(fileOf(id), JSON.stringify(file))
 }
 
 export function listProjects(): ProjectMeta[] {
@@ -238,9 +237,7 @@ export function loadReportEdits(outlineId: string): ReportEdits {
 /** 写报告人工编辑（先写临时文件再改名，同 项目.json） */
 export function saveReportEdits(outlineId: string, edits: ReportEdits): void {
   mkdirSync(projectDir(outlineId), { recursive: true })
-  const tmp = reportEditsFile(outlineId) + '.tmp'
-  writeFileSync(tmp, JSON.stringify(edits), 'utf8')
-  renameSync(tmp, reportEditsFile(outlineId))
+  writeFileAtomic(reportEditsFile(outlineId), JSON.stringify(edits))
 }
 
 /** 启动时执行一次：旧 数据/编辑记录/*.json 迁入项目（无源副本），导入成功后删除旧文件 */

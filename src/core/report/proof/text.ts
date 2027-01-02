@@ -26,8 +26,12 @@ const OPS_TOTAL_MAX = 48
 /** 操作分句里的界面点击路径（点击 / 勾选 / 选择 / 页面 / 弹窗 / 输入框…）是过程细节，不进归纳 */
 const UI_STEP_RE = /点击|双击|右键|拖动|勾选|选中|按下|选择|打开|进入|切换|返回|按钮|菜单|下拉框|页面|界面|弹窗|窗口|对话框|输入框|搜索栏|工具栏|tab页/i
 
-/** 合并重复说词：「A和B」两项末尾共有的词（≥2 字）只留后一项的 ——「甲通道信息和乙通道信息」→「甲通道和乙通道信息」。
- *  sort = 并列两项按字序排（只用于比对：同一组并列项换个顺序算同一条） */
+/** 合并重复说词：「A和B」两项末尾共有的词（≥2 字）只留后一项的 ——「甲通道信息和乙通道信息」→「甲通道和乙通道信息」；
+ *  两项只差一个占位序数（甲/乙/丙…，只起区分作用、不带内容）时再并一步，只留共享后缀——
+ *  「配置正确的甲通道信息和乙通道信息」→「配置正确的通道信息」（共享后缀以类/型/号/级等量词字开头时不并：
+ *  「甲类数据和乙类数据」并成「类数据」读不成词）。sort = 并列两项按字序排（只用于比对：同一组并列项换个顺序算同一条） */
+const ENUM_LABEL_RE = /[甲乙丙丁戊己庚辛壬癸]/
+const SUFFIX_CLASSIFIER_RE = /^[类型号级等种位方项条个台套份]/
 function reducePairs(c: string, sort = false): string {
   return c.replace(/([^，,。；;、和与及]+)([和与及])([^，,。；;、和与及]+)/g, (m: string, a: string, sep: string, b: string) => {
     let k = 0
@@ -35,7 +39,11 @@ function reducePairs(c: string, sort = false): string {
     if (k < 2 || k >= a.length) return m
     const pa = a.slice(0, a.length - k)
     const pb = b.slice(0, b.length - k)
-    return (sort && pb < pa ? pb + sep + pa : pa + sep + pb) + a.slice(a.length - k)
+    const suffix = a.slice(a.length - k)
+    if (pa.length >= 1 && pb.length === 1 && ENUM_LABEL_RE.test(pa.slice(-1)) && ENUM_LABEL_RE.test(pb) && !SUFFIX_CLASSIFIER_RE.test(suffix)) {
+      return pa.slice(0, -1) + suffix
+    }
+    return (sort && pb < pa ? pb + sep + pa : pa + sep + pb) + suffix
   })
 }
 

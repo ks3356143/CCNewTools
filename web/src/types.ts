@@ -1,13 +1,11 @@
-/** 前端共享类型：直接复用 core 的类型定义（type-only import，构建时擦除） */
+/** 前端共享类型：直接复用 core / 服务端已导出的类型（type-only import，构建时擦除） */
 import type { CaseRow } from '../../src/core/convert/rows.ts'
-import type { Issue } from '../../src/core/domain.ts'
-import type { GlobalParams } from '../../src/core/domain.ts'
-import type { TraceTable, TraceRowVM } from '../../src/core/trace/table.ts'
+import type { Issue, GlobalParams } from '../../src/core/domain.ts'
+import type { TraceTable, TraceRowVM, TraceType } from '../../src/core/trace/table.ts'
+import type { RegFailCase, RegressDraft } from '../../src/core/regress/build.ts'
+import type { ProjectMeta } from '../../src/server/projects.ts'
 
-export type { CaseRow, Issue, GlobalParams, TraceTable, TraceRowVM }
-
-/** 追踪工具的四种表类型（12-追踪文档工具 v2） */
-export type TraceType = 'outline' | 'spec' | 'report' | 'returnSpec'
+export type { CaseRow, Issue, GlobalParams, TraceTable, TraceRowVM, TraceType, RegFailCase, RegressDraft, ProjectMeta }
 
 export interface ParseResponse {
   ok: boolean
@@ -21,7 +19,6 @@ export interface ParseResponse {
   restored: { cases: number; steps: number; skipped: number }
 }
 
-/** 项目元信息（GET /api/projects 返回的每一行，见 SRS/设计/09-本地数据管理.md） */
 /** 同名项目去重（updatedAt 最新者胜）——最近列表不再堆同一文件的多轮版本（2026-11-29 用户反馈） */
 export function dedupeByName(list: ProjectMeta[]): ProjectMeta[] {
   const best = new Map<string, ProjectMeta>()
@@ -36,22 +33,6 @@ export function dedupeByName(list: ProjectMeta[]): ProjectMeta[] {
 export function sameNameSiblings(all: ProjectMeta[], p: ProjectMeta): ProjectMeta[] {
   const st = p.sourceType ?? 'outline'
   return all.filter(x => x.id !== p.id && x.name === p.name && (x.sourceType ?? 'outline') === st)
-}
-
-export interface ProjectMeta {
-  id: string
-  name: string
-  hash: string
-  addedAt: string
-  updatedAt: string
-  lastGeneratedAt?: string
-  hasSource: boolean
-  /** 源文档类型（与 src/server/projects.ts 一致）：outline=大纲（默认）/ spec=说明 / record=测试记录 / returnSpec=回归说明 */
-  sourceType?: 'outline' | 'spec' | 'record' | 'returnSpec'
-  /** 记录/回归说明项目配对的大纲项目 hash */
-  alignHash?: string
-  stats: { items: number; cases: number; steps: number } | null
-  progress: { reviewed: number; suspects: number } | null
 }
 
 export interface GeneratedFile {
@@ -87,35 +68,4 @@ export interface PathNode {
   cases: { row: CaseRow; idx: number }[]
   /** 子树用例总数（自下而上累加） */
   caseCount: number
-}
-
-/** 回归测试说明（F11/13）：记录中一个不通过用例的草稿行（含大纲匹配结果） */
-export interface RegFailCase {
-  recordCaseId: string
-  recordCaseName: string
-  /** 命中的大纲用例标识（YL_…_001）；未匹配为空串 */
-  caseId: string
-  /** 大纲行的选择键（标识+项标识+章节；撞号时唯一）；未匹配为空串 */
-  rowKey: string
-  mingcheng: string
-  summary: string
-  stepCount: number
-  failSteps: number[]
-  problemId: string
-  executed: string
-  recordTypeName: string
-  matched: boolean
-  typeName: string
-  itemName: string
-  itemId: string
-  chapter: string
-  reqChapter: string
-}
-
-/** 回归草稿：类型分组（reqChapter 与产物 4.1.x 同序）+ 未匹配清单 + 告警 */
-export interface RegressDraft {
-  types: Array<{ typeName: string; reqChapter: string; cases: RegFailCase[] }>
-  unmatched: RegFailCase[]
-  issues: Issue[]
-  stats: { recordCases: number; failed: number; matched: number }
 }

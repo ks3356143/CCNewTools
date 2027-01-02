@@ -182,8 +182,10 @@ export function matchPerfIndicator(it: TestItem, indicators: readonly PerfIndica
     .filter(x => x.n >= 4 && x.n >= x.floor)
     .sort((a, b) => b.n - a.n)
   if (scored.length > 0 && (scored.length === 1 || scored[0].n > scored[1].n)) return clean(scored[0].p.text)
+  // 同书双章节的章节号以「、」合并（如「3.1、3.2」）——拆开后任一章对上即算
   const chapters = new Set([it.traceSrs?.chapter, it.traceSys?.chapter, it.traceTask?.chapter]
-    .map(c => (c ?? '').replace(/\.+$/, '')).filter(c => c.split('.').length >= 2))
+    .flatMap(c => (c ?? '').split('、'))
+    .map(c => c.replace(/\.+$/, '')).filter(c => c.split('.').length >= 2))
   const bySrc = indicators.filter(p => { const c = sourceChapter(p.source); return c !== '' && chapters.has(c) })
   return bySrc.length === 1 ? clean(bySrc[0].text) : null
 }

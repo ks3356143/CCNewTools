@@ -9,7 +9,7 @@ import type { CaseRow } from '../convert/rows.ts'
 import type { RecordCase } from '../parse/record.ts'
 import type { ReturnSpecData } from '../parse/returnspec.ts'
 import { applyVmerge, type TraceTable, type TraceRowVM, type TraceHeadGroup } from './table.ts'
-import { FAIL_RE, segDropVariants, looseName, coreName, stripIdPrefix, normId, baseId, stripTailNum, nameHit, expandRangeIds, idNear } from '../regress/build.ts'
+import { FAIL_RE, segDropVariants, looseMatch, normId, baseId, stripTailNum, nameHit, expandRangeIds, idNear } from '../regress/build.ts'
 import type { IssueCollector } from '../domain.ts'
 
 export interface TraceBuildInput {
@@ -383,46 +383,15 @@ function alignGetEx(idx: AlignIdx, rec: { caseId: string; caseName: string; trac
   return alignLoose(idx, rec, baseId(start))
 }
 
-/** 兜底匹配（与报告工具 matchRow 的兜底四层同口径）：既有路线全落空才走，每条都要求唯一命中，歧义不猜——
- *  ① 标识前缀不同（记录用 XQ_ 开头）；② 追踪项标识是子项级；③ 全大纲用例名唯一相等；④ 核心名唯一相等或互含。 */
+/** 兜底匹配（与报告工具 matchRow 的兜底四层同一实现 looseMatch，2027-01-02 两处合一）：既有路线全落空才走，
+ *  每条都要求唯一命中，歧义不猜——① 标识前缀不同（记录用 XQ_ 开头）；② 追踪项标识是子项级；
+ *  ③ 全大纲用例名唯一相等；④ 核心名唯一相等或互含。 */
 function alignLoose(idx: AlignIdx, rec: { caseId: string; caseName: string; traceItemId?: string; traceItemName?: string }, b: string): { entry: AlignEntry; via: AlignRoute } | undefined {
   const all = [...new Set([...idx.base.values()].flat())]
-  const ln = looseName(rec.caseName)
-  const idKey = b !== '' ? stripIdPrefix(b) : ''
-  if (idKey !== '') {
-    const hard = all.filter(e => e.itemId !== '' && stripIdPrefix(normId(e.itemId)) === idKey)
-    if (hard.length === 1) return { entry: hard[0], via: 'looseId' }
-    const sameBase = all.filter(e => stripIdPrefix(baseId(normId(e.caseId))) === idKey)
-    if (sameBase.length > 0) {
-      const byName = ln === '' ? [] : sameBase.filter(e => looseName(e.caseName) === ln)
-      if (byName.length === 1) return { entry: byName[0], via: 'looseId' }
-      if (sameBase.length === 1) return { entry: sameBase[0], via: 'looseId' }
-    }
-  }
-  const tid = normId(rec.traceItemId ?? '')
-  if (tid !== '') {
-    const hard = all.filter(e => e.itemId !== '' && normId(e.itemId) === tid)
-    if (hard.length === 1) return { entry: hard[0], via: 'looseTrace' }
-    const itemRows = all.filter(e => tid.startsWith(normId(e.itemItemId) + '_'))
-    if (itemRows.length > 0 && new Set(itemRows.map(e => e.itemItemId + '\u0000' + e.chapter)).size === 1) {
-      const byName = ln === '' ? [] : itemRows.filter(e => looseName(e.caseName) === ln)
-      if (byName.length === 1) return { entry: byName[0], via: 'looseTrace' }
-      if (itemRows.length === 1) return { entry: itemRows[0], via: 'looseTrace' }
-    }
-  }
-  if (ln.length >= 4) {
-    const eq = all.filter(e => looseName(e.caseName) === ln)
-    if (eq.length === 1) return { entry: eq[0], via: 'looseName' }
-    const cn = coreName(rec.caseName)
-    if (cn.length >= 4) {
-      const hit = all.filter(e => {
-        const c = coreName(e.caseName)
-        return c.length >= 4 && (c === cn || c.includes(cn) || cn.includes(c))
-      })
-      if (hit.length === 1) return { entry: hit[0], via: 'looseCore' }
-    }
-  }
-  return undefined
+  const hit = looseMatch(all, e => e, rec, b)
+  if (hit === null) return undefined
+  const via: AlignRoute = hit.route === 'idPrefix' ? 'looseId' : hit.route === 'traceSub' ? 'looseTrace' : hit.route === 'name' ? 'looseName' : 'looseCore'
+  return { entry: hit.hit, via: via }
 }
 
 /** 测试项级兜底（caseId 路线全断，含 seg 收窄失败跳入）：追踪行测试项标识精确 → 测试项名称

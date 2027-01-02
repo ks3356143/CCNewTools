@@ -2,8 +2,9 @@
  * API 共享工具与常量（api/ 下各工具处理函数与路由 api.ts 共用）。
  * 只依赖 core 与同级服务模块，绝不反向引用 api.ts，避免循环 import。
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeFileAtomic } from '../atomic.ts'
 import PizZip from 'pizzip'
 import type { CaseRow } from '../../core/convert/rows.ts'
 import { renderTemplate, renderTemplateBatched, renderTemplateBatchedAsync, stripAnchorMarks, type LoopSpec } from '../../core/render/docx.ts'
@@ -121,9 +122,7 @@ export function saveGenerated(dirName: string, name: string, buf: Buffer): { nam
   const dir = join(dataRoot(), '生成', dirName)
   mkdirSync(dir, { recursive: true })
   const path = join(dir, name)
-  const tmp = path + '.tmp'
-  writeFileSync(tmp, buf)
-  renameSync(tmp, path)
+  writeFileAtomic(path, buf)
   return { name, sizeKB: (buf.length / 1024).toFixed(1), path }
 }
 

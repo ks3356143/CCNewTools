@@ -1,6 +1,7 @@
 import type { ParsedOutline, GlobalParams, PathEntry } from '../domain.ts'
 import { IssueCollector, KNOWN_TYPE_NAMES } from '../domain.ts'
 import { buildRow, type CaseRow } from './rows.ts'
+import { assignHeadSlots, fitHeadPath, HEAD_SLOT_KEYS } from './slots.ts'
 
 /** "测试说明"章的用例清单行（老说明第 4 章格式：序号/用例名称/用例标识/测试用例综述） */
 export interface CaseListRow {
@@ -86,38 +87,20 @@ export function convertToTemplateData(parsed: ParsedOutline, params: GlobalParam
       } else if (path.length > 0) {
         curContainer = null // 分系统等其他顶层标题：容器状态复位
       }
-      if (path.length > 8) {
-        path = path.slice(path.length - 8)
-        if (item.path[0].text !== warnedDeepPath) {
-          warnedDeepPath = item.path[0].text
-          issues.warning('PATH_TOO_DEEP', '测试项「' + item.name + '」的标题层级超过 8 层，最浅的「' + item.path[0].text + '」层未在生成文档中体现', item.name)
-        }
+      const fitted = fitHeadPath(path, HEAD_SLOT_KEYS.length)
+      path = fitted.path
+      if (fitted.dropped && item.path[0].text !== warnedDeepPath) {
+        warnedDeepPath = item.path[0].text
+        issues.warning('PATH_TOO_DEEP', '测试项「' + item.name + '」的标题层级超过 8 层，最浅的「' + item.path[0].text + '」层未在生成文档中体现', item.name)
       }
-      for (let s = 0; s < path.length; s++) {
-        // 相邻同名层去重：静态类型（项名=类型名）不出深层标题，表格直接挂类型层下
-        if (s > 0 && path[s].text === path[s - 1].text) continue
-        const prefix = path.slice(0, s + 1).map(p => p.text).join('\u0000')
-        if (prefix !== prevPrefix[s]) {
-          const anc = s === 0 ? '' : path.slice(0, s).map(p => p.text).join('\u0000')
-          if (isContainerName(path[s].text) || isTypeName(path[s].text)) {
-            const lk = s + '\u0000' + anc
-            if (lastOut.get(lk) === path[s].text) {
-              prevPrefix[s] = prefix // 收拢：不重复出标题，但前缀照常推进供更深槽比较
-              continue
-            }
-            lastOut.set(lk, path[s].text)
-          }
-          if (s === 0) row.head2 = path[s].text
-          else if (s === 1) row.head3 = path[s].text
-          else if (s === 2) row.head4 = path[s].text
-          else if (s === 3) row.head5 = path[s].text
-          else if (s === 4) row.head6 = path[s].text
-          else if (s === 5) row.head7 = path[s].text
-          else if (s === 6) row.head8 = path[s].text
-          else row.head9 = path[s].text
-          prevPrefix[s] = prefix
-        }
-      }
+      // 标题槽位（共用规则见 slots.ts）：容器/类型名在同一祖先下收拢去重，其余交给 assignHeadSlots
+      Object.assign(row, assignHeadSlots(path, prevPrefix, HEAD_SLOT_KEYS, (s, text, anc) => {
+        if (!isContainerName(text) && !isTypeName(text)) return false
+        const lk = s + '\u0000' + anc
+        if (lastOut.get(lk) === text) return true
+        lastOut.set(lk, text)
+        return false
+      }))
 
       cases.push(row)
 

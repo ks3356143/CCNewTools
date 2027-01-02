@@ -2,8 +2,9 @@
  * 内网大模型（OpenAI 兼容接口）：配置、模型列表、对话补全。
  * 只服务需求符合性（表38 列4）生成；列4 素材是涉密正文，只允许连内网地址。
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeFileAtomic } from '../atomic.ts'
 import { lookup } from 'node:dns/promises'
 import { dataRoot } from '../store.ts'
 import { appendLog } from '../log.ts'
@@ -70,9 +71,7 @@ function saveLlmConfig(c: LlmConfig): void {
   // 内置配置只落盘选中的模型；地址和密钥在代码里，不落盘
   const profiles = c.profiles.filter(p => !isPreset(p.id))
     .concat(c.profiles.filter(p => isPreset(p.id) && p.model !== '').map(p => ({ id: p.id, baseUrl: '', apiKey: '', model: p.model })))
-  const tmp = configFile() + '.tmp'
-  writeFileSync(tmp, JSON.stringify({ profiles: profiles, active: c.active }), 'utf8')
-  renameSync(tmp, configFile())
+  writeFileAtomic(configFile(), JSON.stringify({ profiles: profiles, active: c.active }))
 }
 
 /** 环回 / 私网 / 链路本地 / 运营商级 NAT 算内网，其余一律当公网 */

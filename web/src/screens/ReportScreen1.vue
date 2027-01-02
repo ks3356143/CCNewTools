@@ -2,9 +2,11 @@
 import { runWithProgress, isCancelled } from '../progress.ts'
 import { ref, computed, watch, useTemplateRef, onMounted, onBeforeUnmount } from 'vue'
 import { store, loadProjects, showToast, showError } from '../store.ts'
-import { reportGenerate, reportPrecheck, reportEditsSettled, downloadBase64, deleteProject, openFolder } from '../api.ts'
-import { dedupeByName, sameNameSiblings, type ProjectMeta } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile, droppedFile, checkDocx, useFold } from '../ui.ts'
+import { reportGenerate, reportPrecheck, reportEditsSettled, downloadBase64, openFolder } from '../api.ts'
+import { type ProjectMeta } from '../types.ts'
+import { stripDocx, fmtTime, pickedFile, droppedFile, fileNameHead as nameHead, fileNameTail as nameTail, useFold } from '../ui.ts'
+import { useFileSlot } from '../composables/useFileSlot.ts'
+import { useProjectDeleter } from '../composables/useProjectDeleter.ts'
 import IssueList from '../components/IssueList.vue'
 
 /** 工具四（F14 报告统计与需求符合性）第一版：单屏选输入 → 生成表38 需求符合性对照。
@@ -13,73 +15,32 @@ const outlineInput = useTemplateRef<HTMLInputElement>('outlineInput')
 const recordInput = useTemplateRef<HTMLInputElement>('recordInput')
 const regInput = useTemplateRef<HTMLInputElement>('regInput')
 
-/** 配对的大纲：项目库或新上传 */
-const alignProject = ref<ProjectMeta | null>(null)
-const alignFileName = ref('')
-/** 上传的大纲 File 暂存（不能进 reactive，File 代理会丢） */
-let outlineFileRef: File | null = null
-/** 三个输入各自的校验错误（常驻显示在对应区块里，2026-12-29）；预检中显示所选文件名 */
-const outlineErr = ref('')
-const recordErr = ref('')
-const regErr = ref('')
-const outlineBusy = ref('')
-const recordBusy = ref('')
-const regBusy = ref('')
-const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
-const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
-/** 文件名中间截断：前半段可省略，后半段（带扩展名与版本号）始终显示 */
-function nameHead(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(0, -6) : '' }
-function nameTail(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(-6) : s }
-const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline')))
+// 三个输入槽（2027-01-02 抽组合式）：配对大纲 / 首轮记录 / 回归记录——文件统一走格式预检 → reportPrecheck → 落槽
+const outlineSlot = useFileSlot({ validate: f => reportPrecheck(f, 'outline') })
+const recordSlot = useFileSlot({ accept: p => p.sourceType === 'record', validate: f => reportPrecheck(f, 'record') })
+const regSlot = useFileSlot({ validate: f => reportPrecheck(f, 'record') })
+const { busy: outlineBusy, err: outlineErr, project: alignProject, fileName: alignFileName, fileRef: outlineFileRef, ready: alignReady, label: alignLabel, candidates: outlineProjects } = outlineSlot
+const { busy: recordBusy, err: recordErr, project: recordPick, fileName: recordFileName, fileRef: recordFileRef, ready: recordReady, label: recordLabel, candidates: recordProjects } = recordSlot
+const { busy: regBusy, err: regErr, fileName: regFileName, fileRef: regFileRef } = regSlot
+const { delArmed, remove } = useProjectDeleter()
 
-/** 首轮测试记录：项目库或新上传 */
-const recordPick = ref<ProjectMeta | null>(null)
-// 项目删除（两击确认，2026-11-29 用户反馈"支持删除"——大纲/记录列表同款）
-const delArmed = ref<string | null>(null)
-let delTimer: ReturnType<typeof setTimeout> | undefined
-async function removeOne(p: ProjectMeta): Promise<void> {
-  if (delArmed.value !== p.id) {
-    delArmed.value = p.id
-    clearTimeout(delTimer)
-    delTimer = setTimeout(() => (delArmed.value = null), 3000)
-    return
-  }
-  clearTimeout(delTimer)
-  delArmed.value = null
-  const ok = await deleteProject(p.id).catch(() => false)
-  if (!ok) {
-    showError('删除失败')
-    return
-  }
-  // 同名旧版本被去重列表藏起来了，不一并删掉的话旧版会立刻顶上来，看起来像没删掉
-  const goneIds = new Set([p.id])
-  for (const x of sameNameSiblings(store.projects, p)) {
-    if (await deleteProject(x.id).catch(() => false)) goneIds.add(x.id)
-  }
-  if (alignProject.value !== null && goneIds.has(alignProject.value.id)) alignProject.value = null
-  if (recordPick.value !== null && goneIds.has(recordPick.value.id)) recordPick.value = null
-  // 删的正是当前结果所依据的大纲：结果与编辑都随项目没了，别让第 2 页继续对着空项目改
-  for (const id of goneIds) {
-    if (store.reportResult?.editKey?.startsWith(id + '-') === true) {
-      store.reportResult = null
-      store.reportScreen = 1
+/** 项目删除（两击确认 + 同名旧版本一并删；2026-11-29 用户反馈「支持删除」——大纲/记录列表同款） */
+function removeOne(p: ProjectMeta): void {
+  void remove(p.id, p, (gone, goneIds) => {
+    outlineSlot.clearIfGone(goneIds)
+    recordSlot.clearIfGone(goneIds)
+    // 删的正是当前结果所依据的大纲：结果与编辑都随项目没了，别让第 2 页继续对着空项目改
+    for (const id of goneIds) {
+      if (store.reportResult?.editKey?.startsWith(id + '-') === true) {
+        store.reportResult = null
+        store.reportScreen = 1
+      }
     }
-  }
-  showToast(goneIds.size > 1 ? `已删除项目（含 ${goneIds.size - 1} 个同名旧版本）` : '已删除项目')
-  await loadProjects()
+  })
 }
-const recordFileName = ref('')
-let recordFileRef: File | null = null
-const recordReady = computed(() => recordPick.value !== null || recordFileName.value !== '')
-const recordLabel = computed(() => recordPick.value?.name ?? recordFileName.value)
-const recordProjects = computed(() => dedupeByName(store.projects.filter(p => p.sourceType === 'record')))
 /** 配对候选与记录项目默认各列前 8 个，其余收在「展开全部」后面 */
 const { shown: shownOutlines, hidden: hiddenOutlines, expanded: outlinesExpanded, toggle: toggleOutlines } = useFold(() => outlineProjects.value, 8)
 const { shown: shownRecords, hidden: hiddenRecords, expanded: recordsExpanded, toggle: toggleRecords } = useFold(() => recordProjects.value, 8)
-
-/** 回归测试记录（可选）：仅现场上传，每次生成现传 */
-const regFileName = ref('')
-let regFileRef: File | null = null
 
 /** 需求描述较长时的处理（2026-11-24 用户需求；2026-11-29 加 brief 精简默认档） */
 type DescModeOpt = 'brief' | 'smart' | 'clip' | 'full'
@@ -126,80 +87,27 @@ const issueCount = computed(() => (result.value?.issues.length ?? 0) + (regBanne
 const resultBox = useTemplateRef<HTMLElement>('resultBox')
 
 function pickAlign(p: ProjectMeta): void {
-  cancelTake('outline')
-  alignProject.value = p
-  alignFileName.value = ''
-  outlineFileRef = null
-  outlineErr.value = ''
+  outlineSlot.pick(p)
 }
 function resetAlign(): void {
-  cancelTake('outline')
-  alignProject.value = null
-  alignFileName.value = ''
-  outlineFileRef = null
-  outlineErr.value = ''
+  outlineSlot.reset()
 }
-/** 选文件统一入口（点按钮 / 拖放共用）：格式预检 → 类型预检（服务端现有解析能力）→ 通过才落到槽位。
- *  预检不过的文件不落槽，错误常驻显示在对应区块（遗留复查：选错文件原先要到点「生成」才报错） */
+/** 三个输入槽（useFileSlot）：文件统一走「格式预检 → reportPrecheck → 落槽」；预检不过不落槽、错误常驻 */
 type Slot = 'outline' | 'record' | 'reg'
-const slotSeq: Record<Slot, number> = { outline: 0, record: 0, reg: 0 }
-/** 用户改选项目库 / 重选 / 清除：作废还在预检中的文件，别让它稍后落槽盖掉后来的选择 */
-function cancelTake(slot: Slot): void {
-  slotSeq[slot]++
-  ;(slot === 'outline' ? outlineBusy : slot === 'record' ? recordBusy : regBusy).value = ''
+function take(slot: Slot, f: File | null): void {
+  void (slot === 'outline' ? outlineSlot : slot === 'record' ? recordSlot : regSlot).take(f)
 }
-async function take(slot: Slot, f: File | null): Promise<void> {
-  if (f === null) return
-  const err = slot === 'outline' ? outlineErr : slot === 'record' ? recordErr : regErr
-  const busy = slot === 'outline' ? outlineBusy : slot === 'record' ? recordBusy : regBusy
-  const seq = ++slotSeq[slot]
-  let bad = await checkDocx(f)
-  if (bad === null) {
-    busy.value = f.name
-    bad = await reportPrecheck(f, slot === 'outline' ? 'outline' : 'record')
-  }
-  if (seq !== slotSeq[slot]) return // 期间又选了别的文件，本次结果作废
-  busy.value = ''
-  if (bad !== null) {
-    err.value = bad
-    return
-  }
-  err.value = ''
-  if (slot === 'outline') {
-    alignProject.value = null
-    alignFileName.value = f.name
-    outlineFileRef = f
-  } else if (slot === 'record') {
-    recordPick.value = null
-    recordFileName.value = f.name
-    recordFileRef = f
-  } else {
-    regFileName.value = f.name
-    regFileRef = f
-  }
-}
-function onOutlineFile(e: Event): void { void take('outline', pickedFile(e)) }
-function onRecordFile(e: Event): void { void take('record', pickedFile(e)) }
-function onRegFile(e: Event): void { void take('reg', pickedFile(e)) }
+function onOutlineFile(e: Event): void { void outlineSlot.take(pickedFile(e)) }
+function onRecordFile(e: Event): void { void recordSlot.take(pickedFile(e)) }
+function onRegFile(e: Event): void { void regSlot.take(pickedFile(e)) }
 function pickRecord(p: ProjectMeta): void {
-  cancelTake('record')
-  recordPick.value = p
-  recordFileName.value = ''
-  recordFileRef = null
-  recordErr.value = ''
+  recordSlot.pick(p)
 }
 function resetRecord(): void {
-  cancelTake('record')
-  recordPick.value = null
-  recordFileName.value = ''
-  recordFileRef = null
-  recordErr.value = ''
+  recordSlot.reset()
 }
 function clearReg(): void {
-  cancelTake('reg')
-  regFileName.value = ''
-  regFileRef = null
-  regErr.value = ''
+  regSlot.clear()
   if (regInput.value !== null) regInput.value.value = ''
 }
 
@@ -229,9 +137,9 @@ async function generate(): Promise<void> {
     const r = await runWithProgress(
       // 先等第二页已发出的编辑保存全部结束，否则「改完立刻回来生成」会漏掉最后一改
       ctx => reportEditsSettled().then(() => reportGenerate({
-        outline: alignProject.value !== null ? { hash: alignProject.value.hash } : { file: outlineFileRef! },
-        record: recordPick.value !== null ? { hash: recordPick.value.hash } : { file: recordFileRef! },
-        regFile: regFileRef,
+        outline: alignProject.value !== null ? { hash: alignProject.value.hash } : { file: outlineFileRef.value! },
+        record: recordPick.value !== null ? { hash: recordPick.value.hash } : { file: recordFileRef.value! },
+        regFile: regFileRef.value,
         descMode: descMode.value,
         proofMode: proofMode.value
       }, ctx)),

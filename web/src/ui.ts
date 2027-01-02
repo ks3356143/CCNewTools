@@ -3,9 +3,19 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
-/** 去掉 .docx 后缀用于展示 */
+/** 去 .docx 后缀用于展示 */
 export function stripDocx(name: string): string {
   return name.replace(/\.docx$/i, '')
+}
+
+/** 文件名中间截断：前半段可省略，后半段（带扩展名与版本号）始终显示 */
+export function fileNameHead(n: string): string {
+  const s = stripDocx(n)
+  return s.length > 8 ? s.slice(0, -6) : ''
+}
+export function fileNameTail(n: string): string {
+  const s = stripDocx(n)
+  return s.length > 8 ? s.slice(-6) : s
 }
 
 /** 本地时间 "M/D HH:mm" */

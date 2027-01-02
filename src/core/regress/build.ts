@@ -7,6 +7,7 @@ import type { ParsedOutline, GlobalParams, Issue, PathEntry } from '../domain.ts
 import { IssueCollector } from '../domain.ts'
 import { convertToTemplateData } from '../convert/index.ts'
 import type { CaseRow } from '../convert/rows.ts'
+import { assignHeadSlots, fitHeadPath, MIRROR_SLOT_KEYS } from '../convert/slots.ts'
 import type { RecordCase } from '../parse/record.ts'
 import { FAIL_RE, matchRow, newMatchCursor, rowKeyOf, normId, normText } from '../match/index.ts'
 
@@ -253,19 +254,10 @@ export interface RegressData {
 interface MirrorSlots { h3: string; h4: string; h5: string; h6: string; h7: string; h8: string; h9: string }
 
 /** 按选中序列走 path：共前缀抑制 + 相邻同名去重（静态类型项名=类型名时表格直挂类型层）；
- *  path 超 7 层丢最浅层（与说明 PATH_TOO_DEEP 同语义，槽位只有 h3~h9 七档） */
+ *  path 超 7 层丢最浅层（与说明 PATH_TOO_DEEP 同语义，槽位只有 h3~h9 七档）；规则本体在 convert/slots.ts */
 export function mirrorSlots(path: PathEntry[], state: { prev: string[] }): MirrorSlots {
-  const p = path.length > 7 ? path.slice(path.length - 7) : path
-  const out: MirrorSlots = { h3: '', h4: '', h5: '', h6: '', h7: '', h8: '', h9: '' }
-  const keys: (keyof MirrorSlots)[] = ['h3', 'h4', 'h5', 'h6', 'h7', 'h8', 'h9']
-  for (let s = 0; s < p.length; s++) {
-    if (s > 0 && p[s].text === p[s - 1].text) continue
-    const prefix = p.slice(0, s + 1).map(x => x.text).join('\u0000')
-    if (prefix === state.prev[s]) continue
-    out[keys[s]] = p[s].text
-    state.prev[s] = prefix
-  }
-  return out
+  const out = assignHeadSlots(fitHeadPath(path, MIRROR_SLOT_KEYS.length).path, state.prev, MIRROR_SLOT_KEYS)
+  return { h3: out.h3 ?? '', h4: out.h4 ?? '', h5: out.h5 ?? '', h6: out.h6 ?? '', h7: out.h7 ?? '', h8: out.h8 ?? '', h9: out.h9 ?? '' }
 }
 
 /** 回归测试记录的测试时间（2026-11-22 用户拍板）：用户填起止范围，工具在用例间均匀铺开；

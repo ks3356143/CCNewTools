@@ -235,9 +235,10 @@ function assembleItem(
     issues.error('ITEM_ID_MISSING', '测试项「' + item.name + '」缺少测试项标识', ctx)
   }
 
-  // 追踪关系有字但三类文档章节号一个都没认出来 → 点名告警（此前静默 '--'，同事反馈才发现）；
-  // 「隐含需求」是合法的无引用形态（描述列已如实写），不在此列
-  if (traceRel.task.chapter === '/' && traceRel.sys.chapter === '/' && traceRel.srs.chapter === '/' && traceRel.srs.desc !== '隐含需求') {
+  // 追踪关系有字但三类文档一块都没认出来（章节号与描述全空）→ 点名告警（此前静默 '--'，同事反馈才发现）；
+  // 「隐含需求」与纯书名引用（描述列已如实写书名）是能认出来的合法形态，不在此列
+  if (traceRel.task.chapter === '/' && traceRel.sys.chapter === '/' && traceRel.srs.chapter === '/' &&
+      traceRel.task.desc === '/' && traceRel.sys.desc === '/' && traceRel.srs.desc === '/') {
     const raw = t.traceText.trim()
     if (raw !== '' && raw !== '/' && raw !== '／') {
       const brief = raw.length > 40 ? raw.slice(0, 40) + '…' : raw
@@ -268,19 +269,108 @@ function assembleItem(
  */
 export interface TraceDocRef { chapter: string; desc: string }
 
-/** 从标签落点解析「章节号 + 描述」；标签在但章节号不跟在后面（如纯引用无编号）→ null */
-function traceDocOf(t: string, labelRe: RegExp): TraceDocRef | null {
-  const lm = labelRe.exec(t)
+/** 文档标签（下一引用起点用）：截断上一条描述、多引用里跳过描述中的标签提及 */
+const NEXT_DOC_RE = /(?:《[^《》]*)?(?:研制)?任务书|(?:《[^《》]*)?系统规格说明|(?:《[^《》]*)?(?:软件)?需求规格说明|(?:《[^《》]*)?(?:研制)?总要求|(?:《[^《》]*)?(?:试验)?总案|(?:《[^《》]*)?技术要求/
+
+/** 章节号归一：尾点剥掉、尾字母并回章节号（「3.1.」→3.1；「3.1a」→3.1a；「3.1.a」→3.1a） */
+function normChapter(raw: string): string {
+  let c = raw
+  let letter = ''
+  if (/[A-Za-z]$/.test(c)) {
+    letter = c.slice(-1)
+    c = c.slice(0, -1)
+  }
+  return c.replace(/\.+$/, '') + letter
+}
+
+/** 从标签落点解析「章节号 + 描述」；标签在但后面没有章节号：
+ *  标签是《…》书名里的（纯书名引用）→ 认作 chapter '/'、描述取书名或书名后的文字（不再整项全空）；裸标签 → null */
+function traceDocOf(t: string, labelRe: RegExp, from = 0): { ref: TraceDocRef; next: number } | null {
+  const re = new RegExp(labelRe.source, 'g')
+  re.lastIndex = from
+  const lm = re.exec(t)
   if (lm === null) return null
-  const after = t.slice(lm.index + lm[0].length)
-  const nm = /^[\s》〉）)】〕\]:：、，,；;第的]*[（(【\[]?\s*([0-9][0-9.]*)/.exec(after)
-  if (nm === null) return null
-  const rest = after.slice(nm[0].length).replace(/^\s*[）)】\]]?\s*节?\s*/, '')
-  // 截到下一个文档标签为止；锚点带上标签前的《书名》前缀（"…功能；《XX需求规格说明》"不留残尾）
-  const next = /(?:《[^《》]*)?(?:研制)?任务书|(?:《[^《》]*)?系统规格说明|(?:《[^《》]*)?(?:软件)?需求规格说明|(?:《[^《》]*)?(?:研制)?总要求|(?:《[^《》]*)?(?:试验)?总案|(?:《[^《》]*)?技术要求/.exec(rest)
-  let desc = (next !== null ? rest.slice(0, next.index) : rest).trim()
-  desc = desc.replace(/[；;，,、。\s]+$/, '')
-  return { chapter: nm[1], desc: desc !== '' ? desc : '/' }
+  const labelEnd = lm.index + lm[0].length
+  const after = t.slice(labelEnd)
+  // 尾字母只认孤立的一个（「3.1a」）；连着多个字母是紧随的英文词/占位（「3.2.6.1.1XXX发布能力」）不能吃
+  const nm = /^([\s》〉）)】〕\]:：、，,；;第的]*)([（(【\[]?)\s*([0-9][0-9.]*(?:[A-Za-z](?![A-Za-z]))?)/.exec(after)
+  if (nm === null) {
+    const open = t.lastIndexOf('《', lm.index)
+    if (open < 0 || open < t.lastIndexOf('》', lm.index)) return null
+    const close = t.indexOf('》', labelEnd)
+    if (close < 0) return null
+    const book = t.slice(open, close + 1)
+    const rest = t.slice(close + 1)
+    const next = NEXT_DOC_RE.exec(rest)
+    const desc = (next !== null ? rest.slice(0, next.index) : rest)
+      .replace(/^[\s、，,。.;；:：]+/, '').replace(/[；;，,、。\s]+$/, '').trim()
+    return { ref: { chapter: '/', desc: desc !== '' ? desc : book }, next: next !== null ? close + 1 + next.index : t.length }
+  }
+  const chapter = normChapter(nm[3]!)
+  const raw = after.slice(nm[0].length)
+  const next = NEXT_DOC_RE.exec(raw)
+  let desc = (next !== null ? raw.slice(0, next.index) : raw)
+    .replace(/^\s*[）)】\]]\s*/, '')
+  // 「第X章」「第X节」的章 / 节紧跟数字不算描述；无「第」时只剥紧贴数字的「节」（「3.2节 名称」，不动「3.1 节目管理」）
+  if (nm[1]!.includes('第')) desc = desc.replace(/^\s*[节章]\s*/, '')
+  else desc = desc.replace(/^节\s*/, '')
+  desc = desc.trim().replace(/[；;，,、。\s]+$/, '')
+  return { ref: { chapter: chapter, desc: desc !== '' ? desc : '/' }, next: next !== null ? labelEnd + nm[0].length + next.index : t.length }
+}
+
+/** 同一标签的全部引用（同书双章节等）：跳进下一条文档标签继续往后找，描述里的标签提及不重复认 */
+function traceDocHits(t: string, labelRe: RegExp): { index: number; ref: TraceDocRef }[] {
+  const out: { index: number; ref: TraceDocRef }[] = []
+  let from = 0
+  while (from < t.length) {
+    const re = new RegExp(labelRe.source, 'g')
+    re.lastIndex = from
+    const lm = re.exec(t)
+    if (lm === null) break
+    const hit = traceDocOf(t, labelRe, from)
+    if (hit === null) {
+      from = lm.index + lm[0].length
+      continue
+    }
+    out.push({ index: lm.index, ref: hit.ref })
+    from = Math.max(hit.next, lm.index + lm[0].length)
+  }
+  return out
+}
+
+/** 同书多引用合并：章节号 / 描述各自去重后顿号连接；有真章节号的引用优先（纯书名 '/' 不挤进章节号） */
+function mergeTraceRefs(list: TraceDocRef[]): TraceDocRef | null {
+  const real = list.filter(r => r.chapter !== '/')
+  const use = real.length > 0 ? real : list
+  if (use.length === 0) return null
+  if (use.length === 1) return use[0]
+  const chapters = [...new Set(use.map(r => r.chapter))].join('、')
+  const descs = [...new Set(use.map(r => r.desc).filter(d => d !== '/'))].join('、')
+  return { chapter: chapters, desc: descs !== '' ? descs : '/' }
+}
+
+/** 无标签裸文本引用（《某标准》4.3.1.2 名称 / 4.3.1.2 名称）：章节号 + 到下一引用为止的描述。
+ *  多处引用（同书双章节、裸双章节）各自成条合并；章节号统一走 normChapter（尾点、尾字母）。 */
+function bareTraceRefs(t: string): TraceDocRef[] {
+  const starts: Array<{ at: number; end: number; chapter: string }> = []
+  for (const m of t.matchAll(/》\s*([0-9][0-9.]*(?:[A-Za-z](?![A-Za-z]))?)/g)) {
+    // 引用起点算到《为止：上一条描述截在下一本书名之前（「功能甲；《某标准》4.3…」不留残尾）
+    const open = t.lastIndexOf('《', m.index!)
+    starts.push({ at: open >= 0 ? open : m.index!, end: m.index! + m[0].length, chapter: normChapter(m[1]!) })
+  }
+  if (starts.length === 0) {
+    for (const m of t.matchAll(/(^|[；;，,。\n\s])\s*([0-9][0-9.]*(?:[A-Za-z](?![A-Za-z]))?)/g)) {
+      const ch = normChapter(m[2]!)
+      // 中段只认带点的章节号（「版本 1.0」不算）；空格分隔的章节号要求 ≥2 个点（「4.3.1.3」）
+      if (m.index > 0 && (!ch.includes('.') || (m[1]! === ' ' || m[1]! === '\t') && (ch.match(/\./g) ?? []).length < 2)) continue
+      starts.push({ at: m.index! + m[0].length - m[2]!.length, end: m.index! + m[0].length, chapter: ch })
+    }
+  }
+  return starts.map((s, i) => {
+    const stop = i + 1 < starts.length ? starts[i + 1].at : t.length
+    const desc = t.slice(s.end, stop).replace(/^[\s、，,。.;；:：]+/, '').replace(/[；;，,、。\s]+$/, '').trim()
+    return { chapter: s.chapter, desc: desc !== '' ? desc : '/' }
+  })
 }
 
 /** 上游需求文档的书名集合：组名/归类按它判（2026-12-07 内网反馈——追踪的不一定是系统规格说明，
@@ -318,29 +408,21 @@ export function parseTraceRel(text: string): { task: TraceDocRef; sys: TraceDocR
   if (t === '' || t === '/' || t === '／') return { task: dash(), sys: dash(), srs: dash() }
   // 「隐含需求」= 无外部文档引用的合法形态（2026-11-28 同事大纲实证 15 处全为此写法）：描述如实保留，不算解析失败
   if (t === '隐含需求') return { task: dash(), sys: dash(), srs: { chapter: '/', desc: '隐含需求' } }
-  const task = traceDocOf(t, /(?:研制)?任务书/) ?? dash()
+  const task = mergeTraceRefs(traceDocHits(t, /(?:研制)?任务书/).map(h => h.ref)) ?? dash()
   // sys 位置 = 上游需求文档（系统规格说明/研制总要求/试验总案/技术要求，2026-12-07 内网反馈扩容）；
   // 书名号格式《研制总要求》4.2.1 的标签文本本身命中正则，闭合书名号由 nm 的前导字符类吃掉；
   // 多上游引用时取**文本中最靠前出现**的（与书名抽取的"第一个上游"一致），不按标签优先级
-  const sysCands: TraceDocRef[] = []
-  const sysIdx: number[] = []
-  for (const re of [ /系统规格说明/, /(?:研制)?总要求/, /(?:试验)?总案/, /技术要求/ ]) {
-    const r = traceDocOf(t, re)
-    if (r !== null) {
-      sysCands.push(r)
-      sysIdx.push(re.exec(t)!.index)
-    }
-  }
-  const firstAt = Math.min(...sysIdx)
-  const sys = sysCands[sysIdx.indexOf(firstAt)] ?? dash()
-  const srs = traceDocOf(t, /(?:软件)?需求规格说明/) ?? dash()
-  // 无标签裸文本兜底：老写法"4.3.1.2 章节名称"整段当 SRS（与旧版逐字节一致）
-  if (srs.chapter === '/' && sys.chapter === '/' && task.chapter === '/') {
-    const m = /》\s*([0-9][0-9.]*)\s*(.*)/.exec(t) ?? /^([0-9][0-9.]*)\s+(.*)$/.exec(t)
-    if (m !== null) {
-      srs.chapter = m[1]
-      srs.desc = (m[2] ?? '').trim() !== '' ? (m[2] ?? '').trim() : '/'
-    }
+  const sysGroups = [ /系统规格说明/, /(?:研制)?总要求/, /(?:试验)?总案/, /技术要求/ ]
+    .map(re => traceDocHits(t, re))
+    .filter(hs => hs.length > 0)
+    .sort((a, b) => a[0].index - b[0].index)
+  const sys = sysGroups.length > 0 ? mergeTraceRefs(sysGroups[0].map(h => h.ref)) ?? dash() : dash()
+  const srs = mergeTraceRefs(traceDocHits(t, /(?:软件)?需求规格说明/).map(h => h.ref)) ?? dash()
+  // 无标签裸文本兜底：老写法"4.3.1.2 章节名称"整段当 SRS（与旧版逐字节一致）；多处引用各自成条合并
+  if (task.chapter === '/' && sys.chapter === '/' && srs.chapter === '/' &&
+      task.desc === '/' && sys.desc === '/' && srs.desc === '/') {
+    const bare = mergeTraceRefs(bareTraceRefs(t))
+    if (bare !== null) return { task, sys, srs: bare }
   }
   return { task, sys, srs }
 }

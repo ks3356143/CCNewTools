@@ -304,43 +304,83 @@ export function matchRow(rows: CaseRow[], rec: RecordCase, cursor?: MatchCursor)
       }
     }
   }
-  // —— 兜底匹配（2026-12-26 用户「各种写法都要保障」）：上面所有路线都落空才走这里，按证据强弱排，每条都要求唯一命中，歧义一律不猜 ——
+  // —— 兜底匹配（与追踪工具 alignLoose 同一实现 looseMatch）：上面所有路线都落空才走，按证据强弱排，每条都要求唯一命中，歧义一律不猜 ——
+  const loose = looseMatch(rows, row => ({
+    itemId: row.itemId,
+    caseId: row.caseId,
+    caseName: row.mingcheng,
+    itemItemId: row.itemItemId,
+    itemName: row.itemName,
+    chapter: row.chapter
+  }), rec, b)
+  if (loose !== null) return { row: loose.hit, byName: loose.byName, kind: 'loose', baseCount: 1, looseRoute: loose.route }
+  return null
+}
+
+/** 兜底匹配的候选行形态：转换行（CaseRow）与追踪对齐条目（AlignEntry）各自映射过来（2027-01-02 两处合一） */
+export interface LooseRow {
+  itemId: string
+  caseId: string
+  caseName: string
+  itemItemId: string
+  itemName: string
+  chapter: string
+}
+
+/** 兜底匹配路由：idPrefix = 标识前缀写法不同；traceSub = 追踪项标识是子项级；name = 用例名相等；core = 核心名近似 */
+export type LooseRoute = 'idPrefix' | 'traceSub' | 'name' | 'core'
+
+/**
+ * 兜底匹配（工具二追踪 alignLoose 与工具三/四回归、报告 matchRow 共用，2027-01-02 统一口径）：
+ * 前面所有标识/追踪路线都落空才走，按证据强弱排，每条都要求唯一命中，歧义一律不猜——
+ *  ① 标识前缀写法不同：记录用 XQ_ 开头，去前缀后与子项标识或用例基形一致；
+ *  ② 追踪项标识是子项级：等于某个子项标识，或以本项标识 + '_' 开头；
+ *  ③ 全大纲按用例名：宽松归一后相等且唯一；
+ *  ④ 核心名（再剥尾部序号与「测试/功能/性能/验证」）相等或互含（两侧 ≥4 字）且唯一。
+ * b = 记录标识去尾号后的基形（baseId）；byName = 名称或硬键命中的强证据（false 的单候选落位要告警点名）。 */
+export function looseMatch<T>(
+  rows: readonly T[],
+  toRow: (t: T) => LooseRow,
+  rec: { caseName: string; traceItemId?: string },
+  b: string
+): { hit: T; route: LooseRoute; byName: boolean } | null {
+  const mapped = rows.map(t => ({ t: t, r: toRow(t) }))
   const ln = looseName(rec.caseName)
-  // 1) 标识前缀写法不同：记录用 XQ_ 开头，去前缀后与子项标识或用例基形一致
+  // ① 标识前缀写法不同：记录用 XQ_ 开头，去前缀后与子项标识或用例基形一致
   const idKey = b !== '' ? stripIdPrefix(b) : ''
   if (idKey !== '') {
-    const hard = rows.filter(r => r.itemId !== '' && stripIdPrefix(normId(r.itemId)) === idKey)
-    if (hard.length === 1) return { row: hard[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'idPrefix' }
-    const sameBase = rows.filter(r => stripIdPrefix(baseId(normId(r.caseId))) === idKey)
+    const hard = mapped.filter(x => x.r.itemId !== '' && stripIdPrefix(normId(x.r.itemId)) === idKey)
+    if (hard.length === 1) return { hit: hard[0].t, route: 'idPrefix', byName: true }
+    const sameBase = mapped.filter(x => stripIdPrefix(baseId(normId(x.r.caseId))) === idKey)
     if (sameBase.length > 0) {
-      const byName = ln === '' ? [] : sameBase.filter(r => looseName(r.mingcheng) === ln)
-      if (byName.length === 1) return { row: byName[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'idPrefix' }
-      if (sameBase.length === 1) return { row: sameBase[0], byName: false, kind: 'loose', baseCount: 1, looseRoute: 'idPrefix' }
+      const byName = ln === '' ? [] : sameBase.filter(x => looseName(x.r.caseName) === ln)
+      if (byName.length === 1) return { hit: byName[0].t, route: 'idPrefix', byName: true }
+      if (sameBase.length === 1) return { hit: sameBase[0].t, route: 'idPrefix', byName: false }
     }
   }
-  // 2) 追踪项标识是子项级：等于某个子项标识，或以本项标识 + '_' 开头
-  const tid = normId(rec.traceItemId)
+  // ② 追踪项标识是子项级：等于某个子项标识，或以本项标识 + '_' 开头
+  const tid = normId(rec.traceItemId ?? '')
   if (tid !== '') {
-    const hard = rows.filter(r => r.itemId !== '' && normId(r.itemId) === tid)
-    if (hard.length === 1) return { row: hard[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'traceSub' }
-    const itemRows = rows.filter(r => tid.startsWith(normId(r.itemItemId) + '_'))
-    if (itemRows.length > 0 && new Set(itemRows.map(r => r.itemItemId + '\0' + r.chapter)).size === 1) {
-      const byName = ln === '' ? [] : itemRows.filter(r => looseName(r.mingcheng) === ln)
-      if (byName.length === 1) return { row: byName[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'traceSub' }
-      if (itemRows.length === 1) return { row: itemRows[0], byName: false, kind: 'loose', baseCount: 1, looseRoute: 'traceSub' }
+    const hard = mapped.filter(x => x.r.itemId !== '' && normId(x.r.itemId) === tid)
+    if (hard.length === 1) return { hit: hard[0].t, route: 'traceSub', byName: true }
+    const itemRows = mapped.filter(x => tid.startsWith(normId(x.r.itemItemId) + '_'))
+    if (itemRows.length > 0 && new Set(itemRows.map(x => x.r.itemItemId + '\u0000' + x.r.chapter)).size === 1) {
+      const byName = ln === '' ? [] : itemRows.filter(x => looseName(x.r.caseName) === ln)
+      if (byName.length === 1) return { hit: byName[0].t, route: 'traceSub', byName: true }
+      if (itemRows.length === 1) return { hit: itemRows[0].t, route: 'traceSub', byName: false }
     }
   }
-  // 3) 全大纲按用例名：宽松归一后相等且唯一；再退到核心名（剥通用词与尾部序号）相等或互含且唯一
+  // ③ 全大纲按用例名：宽松归一后相等且唯一；④ 再退到核心名（剥通用词与尾部序号）相等或互含且唯一
   if (ln.length >= 4) {
-    const eq = rows.filter(r => looseName(r.mingcheng) === ln)
-    if (eq.length === 1) return { row: eq[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'name' }
+    const eq = mapped.filter(x => looseName(x.r.caseName) === ln)
+    if (eq.length === 1) return { hit: eq[0].t, route: 'name', byName: true }
     const cn = coreName(rec.caseName)
     if (cn.length >= 4) {
-      const hit = rows.filter(r => {
-        const c = coreName(r.mingcheng)
+      const hit = mapped.filter(x => {
+        const c = coreName(x.r.caseName)
         return c.length >= 4 && (c === cn || c.includes(cn) || cn.includes(c))
       })
-      if (hit.length === 1) return { row: hit[0], byName: true, kind: 'loose', baseCount: 1, looseRoute: 'core' }
+      if (hit.length === 1) return { hit: hit[0].t, route: 'core', byName: true }
     }
   }
   return null

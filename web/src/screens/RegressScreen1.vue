@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, useTemplateRef, onMounted } from 'vue'
-import { store, doRegressParse, loadProjects, showToast, showError, clearRegressDraft } from '../store.ts'
+import { store, doRegressParse, loadProjects, showToast, clearRegressDraft } from '../store.ts'
 import { progress, cancelProgress, isCancelled } from '../progress.ts'
 import { loadSettings, deleteProject } from '../api.ts'
 import ParamsCard from '../components/ParamsCard.vue'
-import { dedupeByName, sameNameSiblings, type ProjectMeta } from '../types.ts'
-import { stripDocx, fmtTime, pickedFile, checkDocx, useConfirmTimer, useFold } from '../ui.ts'
+import { dedupeByName, type ProjectMeta } from '../types.ts'
+import { stripDocx, fmtTime, pickedFile, fileNameHead as nameHead, fileNameTail as nameTail, useConfirmTimer, useFold } from '../ui.ts'
+import { useFileSlot } from '../composables/useFileSlot.ts'
+import { useProjectDeleter } from '../composables/useProjectDeleter.ts'
 import UploadZone from '../components/UploadZone.vue'
 import IssueList from '../components/IssueList.vue'
 
@@ -16,10 +18,10 @@ const phase = ref<'idle' | 'parsing' | 'done' | 'staged'>('idle')
 const fileName = ref('')
 /** 解析失败原因常驻显示在上传区下方 */
 const parseError = ref('')
-/** 配对的大纲：项目库或新上传 */
-const alignProject = ref<ProjectMeta | null>(null)
-const alignFileName = ref('')
-const alignErr = ref('')
+// 配对大纲槽（项目库选中或新上传；候选 = 大纲项目）
+const slot = useFileSlot()
+const { project: alignProject, fileName: alignFileName, err: alignErr, ready: alignReady, label: alignLabel, fileRef: outlineFileRef, candidates: outlineProjects } = slot
+const { delArmed, remove } = useProjectDeleter()
 /** 记录先到、大纲未选时：配对区红框脉冲两拍，把视线引到缺的那一项 */
 const alignPulse = ref(false)
 let alignPulseTimer: ReturnType<typeof setTimeout> | undefined
@@ -29,15 +31,7 @@ function pulseAlign(): void {
   requestAnimationFrame(() => { alignPulse.value = true })
   alignPulseTimer = setTimeout(() => { alignPulse.value = false }, 1800)
 }
-/** 上传的大纲 File 暂存（不能进 reactive，File 代理会丢） */
-let outlineFileRef: File | null = null
 
-const alignReady = computed(() => alignProject.value !== null || alignFileName.value !== '')
-const alignLabel = computed(() => alignProject.value?.name ?? alignFileName.value)
-/** 文件名中间截断：前半段可省略，后半段（带扩展名与版本号）始终显示 */
-function nameHead(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(0, -6) : '' }
-function nameTail(n: string): string { const s = stripDocx(n); return s.length > 8 ? s.slice(-6) : s }
-const outlineProjects = computed(() => dedupeByName(store.projects.filter(p => (p.sourceType ?? 'outline') === 'outline')))
 const recordProjects = computed(() => dedupeByName(store.projects.filter(p => p.sourceType === 'record')))
 /** 配对候选与最近记录默认各列前 8 个，其余收在「展开全部」后面 */
 const { shown: shownOutlines, hidden: hiddenOutlines, expanded: outlinesExpanded, toggle: toggleOutlines } = useFold(() => outlineProjects.value, 8)
@@ -104,32 +98,18 @@ function invalidateDraftOnAlignChange(nextHash?: string): void {
 }
 function pickAlign(p: ProjectMeta): void {
   invalidateDraftOnAlignChange(p.hash)
-  alignErr.value = ''
-  alignProject.value = p
-  alignFileName.value = ''
-  outlineFileRef = null
+  slot.pick(p)
   tryPending()
 }
 function resetAlign(): void {
   invalidateDraftOnAlignChange()
-  alignProject.value = null
-  alignFileName.value = ''
-  outlineFileRef = null
+  slot.reset()
 }
 async function onOutlineFile(e: Event): Promise<void> {
-  const f = pickedFile(e)
-  if (f === null) return
-  const err = await checkDocx(f)
-  if (err !== null) {
-    alignErr.value = err
-    return
+  if (await slot.take(pickedFile(e))) {
+    invalidateDraftOnAlignChange()
+    tryPending()
   }
-  alignErr.value = ''
-  invalidateDraftOnAlignChange()
-  alignProject.value = null
-  alignFileName.value = f.name
-  outlineFileRef = f
-  tryPending()
 }
 
 async function startParse(f: File): Promise<void> {
@@ -137,7 +117,7 @@ async function startParse(f: File): Promise<void> {
   fileName.value = f.name
   parseError.value = ''
   phase.value = 'parsing'
-  const outline = alignProject.value ? { hash: alignProject.value.hash } : outlineFileRef !== null ? { file: outlineFileRef } : undefined
+  const outline = alignProject.value ? { hash: alignProject.value.hash } : outlineFileRef.value !== null ? { file: outlineFileRef.value } : undefined
   try {
     parseError.value = (await doRegressParse({ file: f }, outline)) ?? ''
   } catch (e) {
@@ -158,7 +138,7 @@ async function openOne(p: ProjectMeta): Promise<void> {
   fileName.value = p.name
   parseError.value = ''
   phase.value = 'parsing'
-  const outline = alignProject.value ? { hash: alignProject.value.hash } : outlineFileRef !== null ? { file: outlineFileRef } : undefined
+  const outline = alignProject.value ? { hash: alignProject.value.hash } : outlineFileRef.value !== null ? { file: outlineFileRef.value } : undefined
   try {
     parseError.value = (await doRegressParse({ hash: p.hash }, outline)) ?? ''
   } catch (e) {
@@ -192,80 +172,34 @@ onMounted(async () => {
 })
 
 const clearArmed = ref(false)
-const delArmed = ref<string | null>(null)
-const confirm = useConfirmTimer(() => {
-  clearArmed.value = false
-  delArmed.value = null
-})
-function armConfirm(): void {
-  confirm.start()
-}
-/** 删掉同名同类型里被去重藏起来的旧版本（否则旧版会立刻顶上来，看起来像没删掉） */
-async function deleteSiblings(p: ProjectMeta): Promise<ProjectMeta[]> {
-  const extra: ProjectMeta[] = []
-  for (const x of sameNameSiblings(store.projects, p)) {
-    if (await deleteProject(x.id).catch(() => false)) extra.push(x)
-  }
-  return extra
-}
+const clearConfirm = useConfirmTimer(() => { clearArmed.value = false })
 async function removeOne(p: ProjectMeta): Promise<void> {
-  if (delArmed.value !== p.id) {
-    delArmed.value = p.id
-    armConfirm()
-    return
-  }
-  confirm.stop()
-  delArmed.value = null
-  const ok = await deleteProject(p.id).catch(() => false)
-  if (!ok) {
-    showError('删除失败')
-    return
-  }
-  const extra = await deleteSiblings(p)
-  const goneHashes = new Set([p.hash, ...extra.map(x => x.hash)])
-  await loadProjects()
-  // 删的就是当前解析的那份记录：解析结果与告警区同步清空
-  if (store.regressPrimary.hash !== '' && goneHashes.has(store.regressPrimary.hash)) {
-    clearRegressDraft()
-    phase.value = 'idle'
-    fileName.value = ''
-    showToast(extra.length > 0 ? `已删除项目（含 ${extra.length} 个同名旧版本，当前解析记录结果已清空）` : '已删除项目（当前解析记录，结果已清空）')
-  } else {
-    showToast(extra.length > 0 ? `已删除项目（含 ${extra.length} 个同名旧版本）` : '已删除项目')
-  }
+  await remove(p.id, p, (gone) => {
+    const goneHashes = new Set(gone.map(x => x.hash))
+    // 删的就是当前解析的那份记录：解析结果与告警区同步清空
+    if (store.regressPrimary.hash !== '' && goneHashes.has(store.regressPrimary.hash)) {
+      clearRegressDraft()
+      phase.value = 'idle'
+      fileName.value = ''
+      return gone.length > 1 ? `已删除项目（含 ${gone.length - 1} 个同名旧版本，当前解析记录结果已清空）` : '已删除项目（当前解析记录，结果已清空）'
+    }
+    return gone.length > 1 ? `已删除项目（含 ${gone.length - 1} 个同名旧版本）` : '已删除项目'
+  })
 }
 /** 删除配对大纲项目（chips 的 ×，两击确认与记录删除同款） */
 async function removeOutline(p: ProjectMeta): Promise<void> {
-  const key = 'o:' + p.id
-  if (delArmed.value !== key) {
-    delArmed.value = key
-    armConfirm()
-    return
-  }
-  confirm.stop()
-  delArmed.value = null
-  const ok = await deleteProject(p.id).catch(() => false)
-  if (!ok) {
-    showError('删除失败')
-    return
-  }
-  const extra = await deleteSiblings(p)
-  const goneIds = new Set([p.id, ...extra.map(x => x.id)])
-  if (alignProject.value !== null && goneIds.has(alignProject.value.id)) {
-    alignProject.value = null
-    alignFileName.value = ''
-    invalidateDraftOnAlignChange()
-  }
-  await loadProjects()
-  showToast(extra.length > 0 ? `已删除大纲项目（含 ${extra.length} 个同名旧版本）` : '已删除大纲项目')
+  await remove('o:' + p.id, p, (gone, goneIds) => {
+    if (slot.clearIfGone(goneIds, true)) invalidateDraftOnAlignChange()
+    return gone.length > 1 ? `已删除大纲项目（含 ${gone.length - 1} 个同名旧版本）` : '已删除大纲项目'
+  })
 }
 async function clearAll(): Promise<void> {
   if (!clearArmed.value) {
     clearArmed.value = true
-    armConfirm()
+    clearConfirm.start()
     return
   }
-  confirm.stop()
+  clearConfirm.stop()
   clearArmed.value = false
   const curHash = store.regressPrimary.hash
   // 按原表清（不上 dedupe 列表）：同名旧版本被去重藏起来，漏掉它们清空后会再冒出来
